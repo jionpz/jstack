@@ -81,6 +81,8 @@ cd jstack
 
 升级已有项目时，用 `./jstack refresh --repo /path/to/project-a --repo /path/to/project-b`。每个项目保留 lock 中已有的 harness。加 `--dry-run` 预览，加 `--user` 同时对本机检测到的 harness 执行用户级安装或更新。项目改动仍由各仓库单独提交。
 
+用 `./jstack updates --repo /path/to/project` 检查是否有官方稳定版可用。按发布 tag 检出安装源，再运行 `refresh`。参见[发布、升级和回滚](docs/releasing.md)。
+
 Pi 的项目接线默认不声明子 agent 扩展包。需要该功能时，用 `--with-pi-recommended` 添加声明，Pi 按原生机制加载。用 `--no-pi-recommended` 可移除归属已记录在 lock 的声明。
 
 清退项目接线前，先预览：

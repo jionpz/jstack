@@ -13,6 +13,8 @@
 #                                                  用户级 --all 探测并安装本机已有 harness
 #   ./jstack refresh [--repo <dir> ...] [--user] [--dry-run]
 #                                                  刷新项目 lock 中已有的接线；--user 同时刷新本机 harness
+#   ./jstack release --check|--publish              验收主分支候选；--publish 验收后发布稳定版
+#   ./jstack updates [--repo <dir>] [--json]         检查项目安装是否落后于官方稳定版
 #   ./jstack uninstall --scope project [--repo <dir>] [--dry-run] [--harnesses <a,b>]
 #   ./jstack install-pi [--no-pi-recommended]       安装 Pi package，并把 pstack agents 接到 ~/.pi/agent/agents
 #   ./jstack install-cursor                        把 pstack、spec、flow 复制到 ~/.cursor/plugins/local/
@@ -2479,8 +2481,8 @@ check_project_refresh() (
 )
 
 check_must_stop_upgrade() (
-	local repo="$WORK/legacy-must-stop" cli="$ROOT/jstack"
-	mkdir -p "$repo/.jstack" "$repo/.cursor" && git -C "$repo" init -q || return
+	local repo="$WORK/legacy-must-stop" cli="$ROOT/jstack" isolated="$WORK/legacy-must-stop-home"
+	mkdir -p "$repo/.jstack" "$repo/.cursor" "$isolated" && git -C "$repo" init -q || return
 	printf '%s\n' '{"version":1,"hooks":{"beforeShellExecution":[{"command":"printf independent-hook"}]}}' >"$repo/.cursor/hooks.json" || return
 	printf '%s\n' '{"must_stop_enabled":true,"must_stop":[{"action":"test rule","regex":"^printf test$"}]}' >"$repo/.jstack/config.json" || return
 	"$cli" install --scope project --harnesses claude-code,cursor,codex --repo "$repo" >/dev/null || return
@@ -2495,7 +2497,9 @@ check_must_stop_upgrade() (
 		jq -e '.hooks | has("PreToolUse") | not' "$repo/.codex/hooks.json" >/dev/null &&
 		jq -e '.hooks | (has("preToolUse") | not) and (.beforeShellExecution == [{"command":"printf independent-hook"}])' "$repo/.cursor/hooks.json" >/dev/null &&
 		cmp "$WORK/legacy-must-stop-config" "$repo/.jstack/config.json" &&
-		"$cli" doctor --repo "$repo" >/dev/null || return
+		HOME="$isolated" CLAUDE_CONFIG_DIR="$isolated/.claude" PI_AGENT_DIR="$isolated/.pi" \
+			OMP_PLUGINS_DIR="$isolated/.omp" CURSOR_PLUGINS_DIR="$isolated/.cursor" CODEX_HOME="$isolated/.codex" \
+			"$cli" doctor --repo "$repo" >/dev/null || return
 	say "✓ must-stop：升级关闭旧审批，保留用户 hook 和项目规则"
 )
 
@@ -2882,6 +2886,20 @@ cmd_check() {
 		grep -v '^✓' "$WORK/hooks" | sed 's/^/  /'
 		rc=1
 	fi
+	if python3 -IB "$ROOT/tests/updates.py" >"$WORK/updates" 2>&1; then
+		say "✓ 项目升级检查与提示"
+	else
+		cat "$WORK/updates"
+		rc=1
+	fi
+
+	if bash "$ROOT/tests/release.sh" >"$WORK/release" 2>&1; then
+		say "✓ 稳定发布验收与门禁"
+	else
+		cat "$WORK/release"
+		rc=1
+	fi
+
 	if python3 -I "$ROOT/tests/flow-reports.py" >"$WORK/reports" 2>&1; then
 		say "✓ flow 收尾摘要通过 GitHub 和本地 Markdown 发布测试"
 	else
@@ -4481,7 +4499,7 @@ project_install_tool() {
 }
 
 stage_project_lock() { # <暂存目录> <harness>...
-	local repo=$1 vendor tree ver commit= upstream upstream_repositories plugins harnesses h recs source
+	local repo=$1 vendor tree ver commit= tag= upstream upstream_repositories plugins harnesses h recs source origin
 	shift
 	vendor="$repo/.jstack/vendor"
 	tree=$(tree_hash "$vendor")
@@ -4489,6 +4507,15 @@ stage_project_lock() { # <暂存目录> <harness>...
 	source=$(git -C "$ROOT" rev-parse --show-toplevel 2>/dev/null || true)
 	if [ "$source" = "$ROOT" ]; then
 		commit=$(git -C "$ROOT" rev-parse --verify 'HEAD^{commit}' 2>/dev/null || true)
+		origin=$(git -C "$ROOT" config --get remote.origin.url || true)
+		case "$origin" in
+		https://github.com/jionpz/jstack|https://github.com/jionpz/jstack.git|git@github.com:jionpz/jstack.git|ssh://git@github.com/jionpz/jstack.git)
+			if [ -n "$commit" ] && [ "$(git -C "$ROOT" rev-parse --verify "refs/tags/v${ver}^{commit}" 2>/dev/null || true)" = "$commit" ] &&
+				[ -z "$(git -C "$ROOT" status --porcelain)" ]; then
+				tag="v${ver}"
+			fi
+			;;
+		esac
 	fi
 	upstream=$(for h in pstack spec; do
 		[ -f "$ROOT/upstream/$h.lock.json" ] || continue
@@ -4507,11 +4534,11 @@ stage_project_lock() { # <暂存目录> <harness>...
 		harnesses=$(printf '%s\n' "$harnesses" |
 			jq --arg h "$h" --argjson r "$recs" '. + {($h): {scope: "project", records: $r}}')
 	done
-	printf '%s\n' "$harnesses" | jq --arg ver "$ver" --arg commit "$commit" --arg tree "$tree" \
+	printf '%s\n' "$harnesses" | jq --arg ver "$ver" --arg commit "$commit" --arg tag "$tag" --arg tree "$tree" \
 		--argjson upstream "$upstream" --argjson upstream_repositories "$upstream_repositories" --argjson plugins "$plugins" '
 		{
 			version: 2,
-			jstack: ({version: $ver} + (if $commit == "" then {} else {commit: $commit} end)),
+			jstack: ({version: $ver} + (if $commit == "" then {} else {commit: $commit} end) + (if $tag == "" then {} else {tag: $tag} end)),
 			vendor: {tree: $tree},
 			upstream: $upstream,
 			upstream_repositories: $upstream_repositories,
@@ -5032,6 +5059,8 @@ managed-export) shift; exec python3 -B "$ROOT/scripts/managed-export.py" "$@" ;;
 tools) shift; exec python3 -B "$ROOT/scripts/tool-policy.py" "$@" ;;
 install) shift; cmd_install "$@" ;;
 refresh) shift; cmd_refresh "$@" ;;
+release) shift; bash "$ROOT/scripts/release.sh" "$ROOT" "$@" ;;
+updates) shift; exec python3 -IB "$ROOT/plugins/flow/hooks/updates.py" check "$@" ;;
 uninstall) shift; cmd_uninstall "$@" ;;
 install-pi) shift; cmd_install_pi "$@" ;;
 install-cursor) shift; cmd_install_cursor "$@" ;;

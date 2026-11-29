@@ -63,6 +63,8 @@ Claude Code 有 `--scope project`，其余 harness 只有用户级安装；四�
 
 从 Git checkout 安装时，lock 写入完整的 `jstack.commit`。`doctor` 在当前 JStack 安装源的本地 Git 历史中验证该提交，旧 lock 的短 SHA 也可验证。浅克隆或其他来源缺少该对象时会报告无法验证。上游仓库 URL 与 SHA 分别保存在 `upstream_repositories` 和 `upstream` 中。
 
+从官方仓库的干净 tag checkout 安装时，lock 可同时记录本地 `jstack.tag`。`updates` 从官方稳定 Release 独立解析目标提交，用本地 Git 历史判断版本关系。安装与 lock 一致仍由 `doctor` 判断。会话提示只读取本机最近的已确认检查结果。
+
 ### 4. 两级配置，单一来源
 
 | 层 | 文件 | 只放 | 不放 |
