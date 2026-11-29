@@ -75,6 +75,8 @@ cd jstack
 
 在 Claude Code 的项目级安装中，可以从目标仓库使用 `/route` 入口。其他工具的调用方式见下方[兼容性说明](#支持的运行环境)。
 
+安装会在会话启动说明中要求工程任务先走 `route`。Claude Code 读取 `.claude/rules/jstack-route.md`。Pi、OMP、Cursor 和 Codex 共用根 `AGENTS.md` 中带标记的 JStack 区块。提交这些说明文件后，协作者 clone 仓库即可读取。
+
 安装前可加 `--dry-run` 查看计划。**同一种工具不要同时启用用户级和项目级的 JStack**，以免插件或门禁重复加载。安装后用 `doctor` 核对版本、入口归属及 Git 忽略规则。
 
 升级已有项目时，用 `./jstack refresh --repo /path/to/project-a --repo /path/to/project-b`。每个项目保留 lock 中已有的 harness。加 `--dry-run` 预览，加 `--user` 同时对本机检测到的 harness 执行用户级安装或更新。项目改动仍由各仓库单独提交。
@@ -87,7 +89,7 @@ Pi 的项目接线默认不声明子 agent 扩展包。需要该功能时，用 
 ./jstack uninstall --scope project --repo /absolute/path/to/your-project --dry-run
 ```
 
-核对预览后去掉 `--dry-run`。加 `--harnesses cursor,pi` 可只清退指定工具。卸载按 lock 移除已有归属证明的接线，并保留仍在使用的共享入口。第一版 lock 需要先重跑项目级安装。详见[项目级安装设计](docs/adr/0006-project-level-install.md)。
+核对预览后去掉 `--dry-run`。加 `--harnesses cursor,pi` 可只清退指定工具。卸载按 lock 移除已有归属证明的接线，并保留仍在使用的共享入口。第一版 lock 可先用 `refresh --dry-run` 预览升级。安装器会用校验过的旧 vendor 核对旧版 Claude Code agent 副本。若预览报告内容冲突，先备份并移走报出的入口，再运行 `refresh`，将所需的自定义内容迁到自有入口。详见[项目级安装设计](docs/adr/0006-project-level-install.md)。
 
 > 环境要求：Git、Bash，以及相应的 AI 编程工具。部分安装或运行功能还需要 `jq`、`rg`、`gh`、`bun` 等依赖。当前仓库的静态 CI 覆盖 macOS 和 Linux；其他平台应先自行验证。
 

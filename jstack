@@ -2433,7 +2433,9 @@ check_project_lifecycle() (
 	printf '%s\n' "$fixture" >"$r/.codex/hooks.json"
 	"$cli" install --scope project --harnesses codex --repo "$r" || return
 	cp "$r/.jstack/lock.json" "$WORK/project-lifecycle.lock"
-	jq '.version = 1 | del(.managed, .vendor.integrity)' "$WORK/project-lifecycle.lock" >"$r/.jstack/lock.json"
+	jq '.version = 1 | del(.managed, .vendor.integrity) | .harnesses.codex.records -= ["AGENTS.md"]' \
+		"$WORK/project-lifecycle.lock" >"$r/.jstack/lock.json" || return
+	rm "$r/AGENTS.md" || return
 	cp "$r/.codex/hooks.json" "$WORK/project-lifecycle.hooks"
 	jq '.hooks.Stop[0].hooks[0].command = "\"/another clone/.jstack/vendor/plugins/flow\"/hooks/stop.sh"' \
 		"$WORK/project-lifecycle.hooks" >"$r/.codex/hooks.json"
@@ -2821,6 +2823,13 @@ cmd_check() {
 	check_omp_user || rc=1
 	check_install_project || rc=1
 	check_project_refresh || rc=1
+	if python3 -I -B "$ROOT/tests/project-install-v1.py" >"$WORK/project-install-v1" 2>&1; then
+		say "✓ v1 lock 升级：入口所有权重建、dry-run、用户修改保护"
+	else
+		say "✗ v1 lock 升级测试失败"
+		cat "$WORK/project-install-v1"
+		rc=1
+	fi
 	check_must_stop_upgrade || rc=1
 	if bash "$ROOT/tests/project-clone.sh" >"$WORK/project-clone" 2>&1; then
 		say "✓ 项目级安装产物在干净 Git clone 中可用"
@@ -4440,7 +4449,9 @@ harness_records() { # <harness>：lock 里记录、doctor 会核对的安装入�
 		done
 	done
 	if [ "$h" = claude-code ]; then
-		printf '%s\n' .claude/agents/poteto-agent.md .claude/agents/comment-sicko.md .claude/settings.json
+		printf '%s\n' .claude/agents/poteto-agent.md .claude/agents/comment-sicko.md .claude/settings.json .claude/rules/jstack-route.md
+	else
+		printf '%s\n' AGENTS.md
 	fi
 	if [ "$h" = pi ]; then
 		printf '%s\n' .pi/extensions/jstack-flow-gates.ts .agents/agents/poteto-agent.md .agents/agents/comment-sicko.md
