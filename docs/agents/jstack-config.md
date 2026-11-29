@@ -66,7 +66,7 @@
 | `src/flow/skills/route/stages.md`、`must-stop.md` | 插件内置的默认值；仓库级 `stages_file` 整表替换阶段表，`must_stop` 在读取时追加，都不改插件文件 |
 | `.jstack/vendor/`、`.jstack/lock.json` | 项目级安装的产物，只能由 `./jstack install --all --scope project` 写入；`./jstack doctor` 核对版本、vendor 树哈希和入口链接。不要手改 |
 | `.claude/settings.json`、`.cursor/hooks.json` | 项目级安装写入的 harness hooks：只追加 flow 的三类门禁（提示、guard、Stop），按 `.jstack/vendor/plugins/flow` 路径去重，文件里的其它 hooks 保留。guard 在 Claude/Codex 占 shell 与编辑工具两个 matcher，在 Cursor 占 `beforeShellExecution` 和 `preToolUse`；文件里其它 hooks 保留 |
-| 业务仓库自己的 `AGENTS.md` | jstack 不读不写。项目级接入只动 `.jstack/`、生成的 harness 配置和入口链接，不往 `AGENTS.md` 里塞内容 |
+| `.claude/rules/jstack-route.md`、根 `AGENTS.md` | 项目级安装为 Claude Code 生成独立规则，为 Pi、OMP、Cursor 和 Codex 写入 `AGENTS.md` 的 `jstack:route` 区块。`refresh` 只更新归属已核验的规则和区块。卸载移除对应规则或区块，保留区块外的文本。使用 `AGENTS.override.md` 的项目应在该覆盖文件里声明工作流 |
 
 ## 示例
 

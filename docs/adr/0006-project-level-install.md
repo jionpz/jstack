@@ -36,6 +36,7 @@ Claude Code 有 `--scope project`，其余 harness 只有用户级安装；四�
 - Claude Code 从 `.claude/skills` 加载入口，从 `.claude/agents` 加载两个 agent。flow 的三类 hook（提示、guard、Stop）写进项目 `.claude/settings.json`；guard 同时匹配 shell 与编辑工具。命令用 `${CLAUDE_PROJECT_DIR}` 指向 vendor。
 - Cursor 的三类 hook 写进 `.cursor/hooks.json`，其中 guard 接 `beforeShellExecution` 和 `preToolUse` 两个事件。命令用 `${CURSOR_PROJECT_DIR}` 指向 vendor。原生接线和 Claude 兼容导入共存时，项目 vendor 优先，用户级插件和导入副本在脚本入口退出；shell 只由 `beforeShellExecution` 处理，避免 `preToolUse` 重复调用。
 - Codex 的三类 hook 写进 `.codex/hooks.json`；guard 同时匹配 `Bash` 和 `apply_patch`。命令从会话目录定位当前 checkout 的 Git 根，再找 vendor。
+- 工程任务的启动说明随项目安装。Claude Code 使用 `.claude/rules/jstack-route.md`。Pi、OMP、Cursor 和 Codex 共用根 `AGENTS.md` 中带独立指纹的 `jstack:route` 区块。安装、刷新和卸载保留区块外的项目说明。单独卸载一个 harness 时，其他 harness 仍可使用共用区块。
 
 ### 3. lock：安装可核查
 

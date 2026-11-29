@@ -146,6 +146,16 @@ with tempfile.TemporaryDirectory(prefix="jstack project clone ") as temporary:
                 f"found paths outside clone: {[str(path) for path in located_paths if not path.is_relative_to(clone)]}",
             )
 
+            agents = clone / "AGENTS.md"
+            claude_rule = clone / ".claude/rules/jstack-route.md"
+            route_marker = b"<!-- BEGIN jstack:route -->"
+            route_instruction = b"Start every engineering task in this repository with the `route` skill"
+            check("clone has shared startup instructions", agents.is_file()
+                  and route_instruction in agents.read_bytes())
+            check("clone has a Claude Code startup rule without CLAUDE.md",
+                  claude_rule.is_file() and route_instruction in claude_rule.read_bytes()
+                  and not (clone / "CLAUDE.md").exists())
+
             for harness in ("pi", "omp"):
                 extension = clone / f".{harness}/extensions/jstack-flow-gates.ts"
                 import_line = next(
@@ -239,6 +249,49 @@ with tempfile.TemporaryDirectory(prefix="jstack project clone ") as temporary:
                         result.returncode == 0 and accepts(payload),
                         f"exit={result.returncode}, stdout={result.stdout!r}, stderr={result.stderr!r}",
                     )
+
+            if agents.is_file():
+                original = agents.read_bytes()
+                user_text = b"# Repository instructions\r\n\r\nKeep the local instructions."
+                expected = original.replace(b"\n", b"\r\n") + user_text
+                agents.write_bytes(expected)
+                cli = [str(repo_root / "jstack")]
+                refresh = run([*cli, "refresh", "--repo", str(clone)], env=env)
+                check("refresh preserves user bytes and keeps one route block",
+                      refresh.returncode == 0 and agents.read_bytes() == expected
+                      and expected.count(route_marker) == 1, refresh.stderr)
+
+                modified = expected.replace(route_instruction, b"Edited route instructions")
+                agents.write_bytes(modified)
+                for action in (["refresh", "--dry-run"], ["doctor"], ["uninstall", "--scope", "project"]):
+                    result = run([*cli, *action, "--repo", str(clone)], env=env)
+                    check(f"{action[0]} rejects an edited route block", result.returncode != 0
+                          and "JStack 区块已改动" in result.stderr and agents.read_bytes() == modified,
+                          result.stderr)
+                agents.write_bytes(expected)
+
+                uninstall = [*cli, "uninstall", "--scope", "project", "--repo", str(clone)]
+                partial = run([*uninstall, "--harnesses", "claude-code,codex"], env=env)
+                check("partial uninstall removes Claude rule and retains shared instructions",
+                      partial.returncode == 0 and not claude_rule.exists()
+                      and agents.read_bytes() == expected, partial.stderr)
+                remaining = run(uninstall, env=env)
+                check("final uninstall restores user instructions byte for byte",
+                      remaining.returncode == 0 and agents.read_bytes() == user_text,
+                      remaining.stderr)
+
+                header = b"\xef\xbb\xbf---\r\ndescription: Local instructions\r\n---\r\n"
+                long_document = header + user_text + b"\r\nKeep this instruction." * 2000
+                agents.write_bytes(long_document)
+                reinstall = run([*cli, "install", "--scope", "project", "--harnesses", "codex",
+                                 "--repo", str(clone)], env=env)
+                check("install puts the route block after frontmatter and before the existing body",
+                      reinstall.returncode == 0
+                      and agents.read_bytes().startswith(header + route_marker)
+                      and agents.read_bytes().endswith(long_document[len(header):]), reinstall.stderr)
+                remaining = run(uninstall, env=env)
+                check("uninstall restores a long preexisting document with frontmatter",
+                      remaining.returncode == 0 and agents.read_bytes() == long_document, remaining.stderr)
 
 if failures:
     print(f"\n{len(failures)} project clone regression assertion(s) failed.", file=sys.stderr)
