@@ -52,6 +52,20 @@ def remote_id(directory):
     return f"{host.lower()}/{path.removesuffix('.git')}"
 
 
+def looks_like_remote(value):
+    """True for a forge address that is not a plain filesystem path.
+
+    `scheme://…` and scp-style `[user@]host:path` are forge addresses even when remote_id cannot
+    parse them (one path segment, a query string). A drive letter is not a host, and a bare
+    relative or absolute path has no host part at all.
+    """
+    if "://" in value:
+        return True
+    if re.match(r"^[A-Za-z]:[\\/]", value):
+        return False
+    return bool(re.match(r"^(?:[^@/]+@)?[A-Za-z\d.-]+:", value))
+
+
 def state_directory():
     value = os.environ.get("JSTACK_STATE_DIR")
     if not value:
@@ -300,8 +314,9 @@ def publish(state_dir, run_id, explicit=None, environ=None):
                 f"远端 {host} 没有对应的 tracker：在 .jstack/config.json 的 tracker.type 里指定 github 或 local"
             )
         elif origin_url:
-            if "://" in origin_url or re.fullmatch(r"(?:[^@/]+@)?[A-Za-z\d.-]+:[^/?#]+", origin_url):
-                # 带 scheme 或 host:path 的是 forge 地址，只是形状认不出（例如只有一段路径）；不能当成没有 tracker。
+            if looks_like_remote(origin_url):
+                # 带 scheme 或 host:path 的是 forge 地址，只是形状认不出（例如只有一段路径、带查询串）；
+                # 不能当成没有 tracker 而静默落成本地 ticket。
                 raise ValueError(
                     f"认不出远端地址 {origin_url}：在 .jstack/config.json 的 tracker.type 里指定 github 或 local"
                 )

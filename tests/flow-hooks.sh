@@ -995,10 +995,12 @@ t "配置 verify.command 时按快照执行一次" silent assume_stop
 t "同一快照的成功回执可复用" silent assume_stop
 t "复用回执不重复执行命令" assume_count 1
 git -C "$ASSUME_REPO" update-index --assume-unchanged checked.txt
+git -C "$ASSUME_REPO" update-index --skip-worktree checked.txt
 printf 'fail\n' >"$ASSUME_REPO/checked.txt"
 t "assume-unchanged 掩盖的改动让旧回执失效并拦下" assume_blocks
 t "失效后按当前内容重新执行命令" assume_count 2
 git -C "$ASSUME_REPO" update-index --no-assume-unchanged checked.txt
+git -C "$ASSUME_REPO" update-index --no-skip-worktree checked.txt
 
 CHANGED_REPO="$T/changed-repo"
 changed_fixture() {
@@ -1077,6 +1079,15 @@ t "skip-worktree 掩盖的改动仍让 Stop 拦下" changed_blocks
 git -C "$CHANGED_REPO" update-index --no-skip-worktree src/two/item.txt
 git -C "$CHANGED_REPO" checkout -- src/two/item.txt
 t "还原 skip-worktree 的改动后 Stop 放行" silent changed_stop
+git -C "$CHANGED_REPO" update-index --skip-worktree src/two/item.txt
+git -C "$CHANGED_REPO" update-index --assume-unchanged src/two/item.txt
+printf 'hidden twice\n' >>"$CHANGED_REPO/src/two/item.txt"
+t "同一文件两个标记都设置时改动仍让 Stop 拦下" changed_blocks
+t "同一文件两个标记都设置时改动仍不能 end" changed_end_says '已过期'
+git -C "$CHANGED_REPO" update-index --no-assume-unchanged src/two/item.txt
+git -C "$CHANGED_REPO" update-index --no-skip-worktree src/two/item.txt
+git -C "$CHANGED_REPO" checkout -- src/two/item.txt
+t "清掉两个标记并还原后 Stop 放行" silent changed_stop
 t "verify、review、land、archive 都对应当前代码树后 Stop 放行" silent changed_stop
 t "凭据对应当前代码树后可结束" changed_stage end
 
@@ -1094,6 +1105,10 @@ changed_stage enter verify >/dev/null
 changed_stage evidence 'fixture verify -> ok' >/dev/null
 changed_stage enter land >/dev/null
 t "land commit 不存在的 SHA 在记录时就被拒" not changed_stage land commit deadbeef
+git -C "$CHANGED_REPO" branch deadbeef HEAD
+t "land commit 用同名分支冒充 SHA 在记录时被拒" not changed_stage land commit deadbeef
+t "被拒的分支名没有写进记录" not grep -q '^land commit deadbeef' "$RECHECK_STATE_DIR/$CHANGED_SID"
+git -C "$CHANGED_REPO" branch -D deadbeef >/dev/null
 printf 'land commit deadbeef\n' >>"$RECHECK_STATE_DIR/$CHANGED_SID"
 t "有改动时 land commit 不存在的 SHA 会阻止 Stop" changed_blocks
 t "有改动时 land commit 不存在的 SHA 会阻止 end" not changed_stage end

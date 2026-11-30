@@ -344,7 +344,11 @@ land)
     case $kind in
     commit)
         case $value in '' | *[!0-9a-fA-F]*) die "commit 必须是十六进制 SHA" ;; esac
-        [ "${#value}" -ge 7 ] && [ "${#value}" -le 64 ] || die "commit SHA 长度不合法"
+        # 只收完整的对象 id：短的十六进制串可能是分支名或别的引用，不是落地的那次提交。
+        case ${#value} in
+        40 | 64) ;;
+        *) die "commit 要写完整的提交 SHA（40 或 64 位十六进制），用 git rev-parse HEAD 取" ;;
+        esac
         # 写入时就核对，不留到门禁才报：SHA 必须是任务仓库里存在的提交（#135）。
         repo=$(jstack_get repo "$file")
         [ -n "$repo" ] || repo=${JSTACK_REPO:-$PWD}

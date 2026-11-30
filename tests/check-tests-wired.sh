@@ -98,6 +98,16 @@ wire_outside "$F" 'bash "$ROOT/tests/a.sh"'
 ROOT=$F
 t "只在 cmd_check 之外引用的不算接入" not check_tests_wired
 
+F="$T/print-only"
+fixture "$F"
+mkfile "$F/tests/a.sh"
+wire "$F" 'bash "$ROOT/tests/a.sh"'
+mkfile "$F/tests/nested/b.py"
+wire "$F" 'echo "$ROOT/tests/nested/b.py"'
+ROOT=$F
+t "只 echo 路径不会执行，不算接入" not check_tests_wired
+t "只 echo 路径时点名那个文件" names_missing
+
 F="$T/real-tree"
 ROOT=$REPO
 t "真实仓库的测试文件全部接入" check_tests_wired

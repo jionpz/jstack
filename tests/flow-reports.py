@@ -672,6 +672,25 @@ class FlowReportTests(unittest.TestCase):
         self.assertIn("认不出远端地址", result.stderr)
         self.assertEqual(ticket.read_text(encoding="utf-8"), original)
 
+        # scp 形状的单段路径（git@host:repo.git）同样是认不出的 forge 地址，不能静默落成本地。
+        scp = self.make_repo("one-segment-scp", github=True)
+        subprocess.run(
+            [
+                "git", "-C", str(scp), "remote", "set-url", "origin",
+                "git@forge.example.com:repo.git",
+            ],
+            check=True,
+        )
+        (scp / ".jstack/config.json").write_text("{}\n", encoding="utf-8")
+        scp_ticket = scp / "docs/agents/tickets/060.md"
+        scp_ticket.write_text(original, encoding="utf-8")
+        session = "report-one-segment-scp"
+        run_id = self.start_run(session, ticket="docs/agents/tickets/060.md", repo=scp)
+        result = self.publish(session, run_id, repo=scp)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("认不出远端地址", result.stderr)
+        self.assertEqual(scp_ticket.read_text(encoding="utf-8"), original)
+
     def test_pull_request_on_another_host_is_rejected_without_requests(self) -> None:
         enterprise = self.make_repo("cross-host", github=True)
         subprocess.run(
