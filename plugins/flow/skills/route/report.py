@@ -255,19 +255,21 @@ def pr_report(host, slug, number, row, summary):
         gh(host, "PATCH", endpoint, updated)
 
 
-def publish(state_dir, directory, run_id):
+def publish(state_dir, run_id, explicit=None, environ=None):
     path = state_dir.parent / "runs.jsonl"
     row = load_run(path, run_id)
     if not row or row.get("status") != "completed" or not row.get("report"):
         raise ValueError("没有可发布的已完成运行摘要")
-    # 仓库以运行记录里的为准：从别的目录重试也发回任务仓；只有显式指定的目录与记录不符才拒绝。
+    # 仓库以运行记录里的为准：从别的目录重试也发回任务仓。显式 --repo 指向别处才拒绝；
+    # 环境变量 JSTACK_REPO 只是调用环境的线索（harness 可能把它固定成当前目录），不拿它和记录比。
     recorded = row.get("repo")
     if isinstance(recorded, str) and recorded not in ("", "-") and Path(recorded).is_absolute():
         recorded_root = Path(recorded).resolve()
-        if directory is not None and Path(directory).resolve() != recorded_root:
+        if explicit is not None and Path(explicit).resolve() != recorded_root:
             raise ValueError("运行摘要属于另一个仓库")
         directory = recorded_root
-    directory = Path(directory or os.getcwd()).resolve()
+    else:
+        directory = Path(explicit or environ or os.getcwd()).resolve()
     if not same_repository(row, directory):
         raise ValueError("运行摘要属于另一个仓库")
 
@@ -280,21 +282,31 @@ def publish(state_dir, directory, run_id):
 
     root = repo_root(directory)
     config = tracker_config(root)
+    origin_url = git(root, "config", "--get", "remote.origin.url")
     remote = remote_id(root)
     host = slug = None
     if remote:
         host, slug = remote.split("/", 1)
     tracker_type = config.get("type")
     if not tracker_type:
-        # 主机名来自 remote，不比字面量：GitHub Enterprise 也是 GitHub。认不出的远端显式报错，不静默落成本地。
-        if remote is None:
-            tracker_type = "local"
-        elif host == "github.com":
+        # 主机名来自 origin，不比字面量：GitHub Enterprise 也是 GitHub。认不出的远端显式报错，不静默落成本地。
+        if remote is not None and host == "github.com":
             tracker_type = "github"
-        else:
+        elif remote is not None:
             raise ValueError(
                 f"远端 {host} 没有对应的 tracker：在 .jstack/config.json 的 tracker.type 里指定 github 或 local"
             )
+        elif origin_url:
+            # origin 是本地路径这类没有 forge 的地址：没有可发布的 tracker，只能写本地 ticket。
+            tracker_type = "local"
+        elif git(root, "remote").split():
+            names = ", ".join(git(root, "remote").split())
+            raise ValueError(
+                f"认不出远端：没有 origin（现有远端：{names}）。"
+                "在 .jstack/config.json 的 tracker.type 里指定 github 或 local"
+            )
+        else:
+            tracker_type = "local"
     local_files, issue_numbers, pull_requests = [], [], []
 
     if tracker_type == "local":
@@ -351,9 +363,8 @@ def main():
     parser.add_argument("run_id")
     parser.add_argument("--repo", help="任务仓库目录；默认用运行记录里的 repo")
     args = parser.parse_args()
-    directory = args.repo or os.environ.get("JSTACK_REPO") or None
     try:
-        publish(state_directory(), directory, args.run_id)
+        publish(state_directory(), args.run_id, explicit=args.repo, environ=os.environ.get("JSTACK_REPO"))
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         sys.exit(f"jstack: 发布运行摘要失败：{error}")
 

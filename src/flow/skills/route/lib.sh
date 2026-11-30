@@ -403,36 +403,41 @@ jstack_cfg_path_patterns() {
 # 当前工作树的代码快照 id：含未提交改动，与 HEAD 和 index 的暂存状态无关（临时 index 上 git add -A 再 write-tree）。
 # 同一份内容提交前后 id 不变，内容一变 id 就变。不是 git 仓库或没有 python3 时返回 1。
 jstack_run_tree() {
-	local repo=$1 sha
+	local repo=$1
 	[ -n "$repo" ] && [ -d "$repo" ] && command -v python3 >/dev/null 2>&1 || return 1
-	# 一次门禁要对 start_tree、tree verify、tree review 查三次当前树；同一进程里同一仓库只算一次。
-	if [ "${JSTACK_TREE_CACHE_REPO:-}" = "$repo" ]; then printf '%s\n' "$JSTACK_TREE_CACHE_SHA"; return 0; fi
 	git -C "$repo" rev-parse --is-inside-work-tree >/dev/null 2>&1 || return 1
-	sha=$(python3 -I "${BASH_SOURCE[0]%/*}/verify.py" tree "$repo" 2>/dev/null) || return 1
-	JSTACK_TREE_CACHE_REPO=$repo
-	JSTACK_TREE_CACHE_SHA=$sha
-	printf '%s\n' "$sha"
+	python3 -I "${BASH_SOURCE[0]%/*}/verify.py" tree "$repo" 2>/dev/null
+}
+
+# hook 输入 $1 所属会话的任务仓库（start 记下的绝对路径）；没有记录或没记 repo 时返回 1。
+# hook 从仓库外的目录被调用时 $PWD 不是任务仓，配置、must-stop 和门禁都要按这个仓库找（#133）。
+jstack_session_repo() {
+	local sid file repo
+	sid=$(jstack_hook_sid "$1") && [ -n "$sid" ] || return 1
+	file=$(jstack_state_file "$sid") && [ -f "$file" ] || return 1
+	repo=$(jstack_get repo "$file")
+	[ -n "$repo" ] && [ -d "$repo" ] || return 1
+	printf '%s\n' "$repo"
 }
 
 # 相对 start 时的代码树有没有改动。以 start 记下的 start_tree 为准，而不是以 base 和工作树脏不脏为准：
 # 任务开始前就存在的未提交改动不算这次运行的改动。没记 start_tree 或算不出当前树时返回 1。
+# 当前树 id 可由调用方算好后经 $2 传入，一次门禁只算一次树。
 jstack_run_changed() {
-	local file=$1 repo recorded current
+	local file=$1 tree=${2:-} repo recorded
 	recorded=$(jstack_get start_tree "$file")
 	[ -n "$recorded" ] || return 1
-	repo=$(jstack_get repo "$file")
-	current=$(jstack_run_tree "$repo") || return 1
-	[ "$recorded" != "$current" ]
+	[ -n "$tree" ] || { repo=$(jstack_get repo "$file"); tree=$(jstack_run_tree "$repo") || return 1; }
+	[ "$recorded" != "$tree" ]
 }
 
 # 阶段 $2 的凭据（verify 证据、review 结论）记在哪棵代码树上；树变了返回 0。没记树或算不出当前树时不判过期。
 jstack_receipt_stale() {
-	local file=$1 stage=$2 repo recorded current
+	local file=$1 stage=$2 tree=${3:-} repo recorded
 	recorded=$(sed -n "s/^tree $stage //p" "$file" | tail -1)
 	[ -n "$recorded" ] || return 1
-	repo=$(jstack_get repo "$file")
-	current=$(jstack_run_tree "$repo") || return 1
-	[ "$recorded" != "$current" ]
+	[ -n "$tree" ] || { repo=$(jstack_get repo "$file"); tree=$(jstack_run_tree "$repo") || return 1; }
+	[ "$recorded" != "$tree" ]
 }
 
 jstack_run_verify() {
@@ -467,7 +472,7 @@ jstack_run_verify() {
 # An unscoped evidence line from an older session is intentionally insufficient.
 # Hook and CLI call the same function so Stop and end cannot disagree.
 jstack_gate_missing() {
-    local file=$1 mode=${2:-wait} path stage repo verify_result verify_status
+    local file=$1 mode=${2:-wait} path stage repo tree verify_result verify_status
     [ -f "$file" ] || return 0
     path=$(jstack_get path "$file")
     stage=$(jstack_get stage "$file")
@@ -475,10 +480,15 @@ jstack_gate_missing() {
     # 仓库只读记录里的值：从仓库外的目录调用时，$PWD 不是任务仓（#133）。
     repo=$(jstack_get repo "$file")
     [ -n "$repo" ] || repo=${JSTACK_REPO:-$PWD}
+    # 当前代码树只算一次，下面三处判断共用；状态里没有任何树记录（旧记录、非 git 仓库）时不算。
+    tree=
+    if grep -qE '^(start_tree|tree (verify|review)) ' "$file"; then
+        tree=$(jstack_run_tree "$repo") || tree=
+    fi
     # 义务由改动决定，不由当前指针决定（#135）：相对 start 有代码改动时，路径上 execute 之后的阶段
     # 全部要有凭据，enter 回 clarify、不 enter execute 直接 end、--recheck-size 越级都不消除义务。
     # 没有改动时仍按指针位置判断：clarify 和 investigate 可以先结束一轮。
-    if ! jstack_run_changed "$file"; then
+    if ! jstack_run_changed "$file" "$tree"; then
         printf '%s\n' "$path" | tr ',' '\n' | awk -v s="$stage" '
             !($0 in i) { i[$0] = NR }
             END { exit !(("execute" in i) && (s in i) && i[s] >= i["execute"]) }
@@ -493,7 +503,7 @@ jstack_gate_missing() {
         10)
             # 配置了验证命令时回执按快照（含未跟踪文件）自动失效重跑，本身就是对当前内容的核验；
             # 没有命令、只靠文本证据时，证据必须记在当前代码树上（#135）：记完又改码就要重记。
-            if jstack_receipt_stale "$file" verify; then
+            if jstack_receipt_stale "$file" verify "$tree"; then
                 echo "verify 证据已过期：记录验证后代码有改动，重新 enter verify 并记录 evidence"
             fi
             grep -q '^evidence verify [^ ]' "$file" ||
@@ -505,7 +515,7 @@ jstack_gate_missing() {
     esac
     case ",$path," in
     *,review,*)
-        if jstack_receipt_stale "$file" review; then
+        if jstack_receipt_stale "$file" review "$tree"; then
             echo "review 结论已过期：审查后代码有改动，重新 enter review 并记录 review complete"
         fi
         grep -q '^review complete [^ ]' "$file" ||

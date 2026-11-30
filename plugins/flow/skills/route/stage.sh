@@ -8,13 +8,28 @@
 set -eu
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 . "$here/lib.sh"
+sid=${JSTACK_SESSION_ID:-${PI_SESSION_ID:-${CLAUDE_CODE_SESSION_ID:-${CURSOR_CONVERSATION_ID:-${CODEX_SESSION_ID:-${WORKLOOP_SESSION_ID:-}}}}}}
+if [ -z "$sid" ]; then
+	echo "jstack: 这个 harness 没有会话 id，阶段门禁不生效"
+	exit 0
+fi
+file=$(jstack_state_file "$sid") || { echo "jstack: 会话 id ${sid} 不能用作文件名，阶段门禁不生效"; exit 0; }
+dir=$(dirname "$file")
+# 任务启动后仓库以记录为准（#133）：仓库配置、阶段表、待补清单和收尾发布都按记录里的仓库解析，
+# 不再看当前目录或环境里的 JSTACK_REPO——从仓库外的目录调用时它们不是任务仓。
+if [ -f "$file" ]; then
+	recorded_repo=$(jstack_get repo "$file")
+	[ -z "$recorded_repo" ] || export JSTACK_REPO=$recorded_repo
+fi
 stages=${JSTACK_STAGES_FILE:-$here/stages.md}
 [ -n "${JSTACK_STAGES_FILE:-}" ] || stages=$(jstack_stages_path "$stages")
+pending=$(jstack_pending_file)
 
 usage() {
 	cat >&2 <<'EOF'
 用法：stage.sh start [--size <XS|S|M|L|XL|Question>] [--ticket <引用>] [--repo <任务仓库目录>] <阶段>,<阶段>,... [--recheck-size]
-                                      记录阶段路径并进入第一个阶段；仓库依次取 --repo、JSTACK_REPO、当前目录所在的 git 根、当前目录
+                                      记录阶段路径并进入第一个阶段；仓库依次取 --repo、JSTACK_REPO、当前目录所在的 git 根、当前目录。
+                                      已有记录的会话再 start 只能沿用它记下的仓库，--repo 不能换成别的仓库
       stage.sh enter <阶段> [--ticket <引用>] 进入路径上的某个阶段
       stage.sh size <XS|S|M|L|XL|Question> 更新任务规模
       stage.sh evidence <文本>           记录当前阶段证据；verify 证据写成 "<命令> -> <结果>"
@@ -30,8 +45,8 @@ usage() {
                                       所需阶段产出齐全后写运行记录并删除会话记录；
                                       有报告时同时尝试发布到 ticket / PR
       stage.sh show                      打印当前记录
-      stage.sh resume --ticket <引用>    查找本仓库未结束的运行
-      stage.sh resume <运行 ID> --from-session <旧会话 ID> --ticket <当前引用>
+      stage.sh resume [--repo <任务仓库目录>] --ticket <引用>    查找本仓库未结束的运行
+      stage.sh resume [--repo <任务仓库目录>] <运行 ID> --from-session <旧会话 ID> --ticket <当前引用>
                                       接管未结束的运行，清除当前票的旧门禁证据
       stage.sh pending [<PR URL> <文本>]  记一条合并后归档待补（PR 还没合）；不带参数时列出本仓库的待补
       stage.sh settled <PR URL>          合并后归档做完，删掉这条待补
@@ -39,16 +54,6 @@ EOF
 	exit 2
 }
 die() { printf 'jstack: %s\n' "$*" >&2; exit 1; }
-
-sid=${JSTACK_SESSION_ID:-${PI_SESSION_ID:-${CLAUDE_CODE_SESSION_ID:-${CURSOR_CONVERSATION_ID:-${CODEX_SESSION_ID:-${WORKLOOP_SESSION_ID:-}}}}}}
-if [ -z "$sid" ]; then
-	echo "jstack: 这个 harness 没有会话 id，阶段门禁不生效"
-	exit 0
-fi
-file=$(jstack_state_file "$sid") || { echo "jstack: 会话 id ${sid} 不能用作文件名，阶段门禁不生效"; exit 0; }
-dir=$(dirname "$file")
-
-pending=$(jstack_pending_file)
 
 need_state() { [ -f "$file" ] || die "还没有阶段记录，先运行 stage.sh start <阶段>,<阶段>,..."; }
 
@@ -103,6 +108,31 @@ start)
 	- | XS | S | M | L | XL | Question) ;;
 	*) die "未知任务规模：${size}（可用：XS、S、M、L、XL、Question）" ;;
 	esac
+	# 仓库依次取 --repo、JSTACK_REPO、当前目录所在的 git 根、当前目录，记成绝对路径；
+	# 之后门禁、收尾报告和 base 都只读记录里的 repo，不再回头读 $PWD（从仓库外的目录调用时 $PWD 不是任务仓）。
+	if [ -n "$repo_opt" ]; then
+		repo_opt=$(cd "$repo_opt" 2>/dev/null && pwd -P) || die "任务仓库不存在：$repo_opt"
+	fi
+	if [ -f "$file" ]; then
+		recorded_repo=$(jstack_get repo "$file")
+		if [ "$(jstack_get path "$file")" = "$1" ]; then
+			# 同一路径重复 start 保留进度；但显式给的 --repo 不能和记录里的仓库不同。
+			[ -z "$repo_opt" ] || [ "$repo_opt" = "$recorded_repo" ] ||
+				die "本会话的任务仓库已记为 ${recorded_repo}，不能用 --repo 换成 ${repo_opt}"
+			echo "jstack: 此路径已经启动，保留当前阶段与证据"
+			exit 0
+		fi
+		die "本会话已有未结束的阶段记录；先 stage.sh show，完成或处理原任务，不能 start 覆盖"
+	fi
+	repo=${repo_opt:-${JSTACK_REPO:-}}
+	if [ -z "$repo" ]; then
+		repo=$(git -C "$PWD" rev-parse --show-toplevel 2>/dev/null) || repo=$(pwd -P)
+	fi
+	repo=$(cd "$repo" 2>/dev/null && pwd -P) || die "任务仓库不存在：${repo_opt:-${JSTACK_REPO:-$PWD}}"
+	# start 之前没有记录可读，脚本开头按当前目录算的阶段表和待补清单可能不是任务仓的，按任务仓库再算一次。
+	[ -n "${JSTACK_STAGES_FILE:-}" ] || stages=$(JSTACK_REPO=$repo jstack_stages_path "$here/stages.md")
+	pending=$(JSTACK_REPO=$repo jstack_pending_file)
+	branch=$(git -C "$repo" branch --show-current 2>/dev/null || true)
 	[ -f "$stages" ] || die "找不到阶段表 ${stages}"
 	known=$(jstack_stage_rows "$stages" | cut -f1)
 	[ -n "$known" ] || die "阶段表 ${stages} 里没有解析出任何阶段"
@@ -117,18 +147,6 @@ start)
 	set +f
 	IFS=$old_ifs
 	[ -z "$bad" ] || die "不是 stages.md 里的阶段：${bad}。可用的阶段：$(echo $known)"
-	if [ -f "$file" ]; then
-		[ "$(jstack_get path "$file")" != "$1" ] || { echo "jstack: 此路径已经启动，保留当前阶段与证据"; exit 0; }
-		die "本会话已有未结束的阶段记录；先 stage.sh show，完成或处理原任务，不能 start 覆盖"
-	fi
-	# 仓库依次取 --repo、JSTACK_REPO、当前目录所在的 git 根、当前目录，记成绝对路径；
-	# 之后门禁、收尾报告和 base 都只读记录里的 repo，不再回头读 $PWD（从仓库外的目录调用时 $PWD 不是任务仓）。
-	repo=${repo_opt:-${JSTACK_REPO:-}}
-	if [ -z "$repo" ]; then
-		repo=$(git -C "$PWD" rev-parse --show-toplevel 2>/dev/null) || repo=$(pwd -P)
-	fi
-	repo=$(cd "$repo" 2>/dev/null && pwd -P) || die "任务仓库不存在：${repo_opt:-${JSTACK_REPO:-$PWD}}"
-	branch=$(git -C "$repo" branch --show-current 2>/dev/null || true)
 	baseline=
 	if [ $# -eq 2 ]; then
 		printf '%s\n' "$known" | grep -qx review || die "配置的阶段表里没有可追加的 review"
@@ -325,6 +343,11 @@ land)
     commit)
         case $value in '' | *[!0-9a-fA-F]*) die "commit 必须是十六进制 SHA" ;; esac
         [ "${#value}" -ge 7 ] && [ "${#value}" -le 64 ] || die "commit SHA 长度不合法"
+        # 写入时就核对，不留到门禁才报：SHA 必须是任务仓库里存在的提交（#135）。
+        repo=$(jstack_get repo "$file")
+        [ -n "$repo" ] || repo=${JSTACK_REPO:-$PWD}
+        git -C "$repo" cat-file -e "${value}^{commit}" 2>/dev/null ||
+            die "commit ${value} 在任务仓库 ${repo} 里不存在，先用 git log 核对"
         ;;
     pr)
         case $value in https://*/*/pull/[0-9]* | https://*/*/merge_requests/[0-9]*) ;; *) die "PR URL 应指向 pull 或 merge_requests" ;; esac
@@ -419,7 +442,14 @@ show)
 resume)
 	command -v python3 >/dev/null 2>&1 || die "续跑需要 Python 3.9 或更新版本"
 	state_dir=$(jstack_state_dir)
-	repo=${JSTACK_REPO:-$PWD}
+	# 可选的 --repo <目录>：从仓库外的目录续跑时点名任务仓库；不给时用 JSTACK_REPO 或当前目录（#133）。
+	repo=
+	if [ "${1:-}" = --repo ]; then
+		[ -n "${2:-}" ] || usage
+		repo=$(cd "$2" 2>/dev/null && pwd -P) || die "任务仓库不存在：$2"
+		shift 2
+	fi
+	repo=${repo:-${JSTACK_REPO:-$PWD}}
 	case $# in
 	2)
 		[ "$1" = --ticket ] && [ -n "$2" ] || usage

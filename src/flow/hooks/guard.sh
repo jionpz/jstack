@@ -316,7 +316,7 @@ match_edit() {
 }
 
 main() {
-	local input evt tool cmd kind= reason project_event= hook_cwd
+	local input evt tool cmd kind= reason project_event= hook_cwd repo
 	input=$(cat)
 	evt=$(jstack_json_str hook_event_name "$input")
 	case $evt in
@@ -370,8 +370,12 @@ main() {
 		fi
 	fi
 	[ "${1:-}" != --stage-only ] || return 0
+	# 有任务记录时仓库以记录为准：从仓库外的目录被调用时，must-stop 配置仍按任务仓找（#133）。
+	# 显式的 JSTACK_REPO 环境变量优先，留作手工覆盖。
 	hook_cwd=$(jstack_json_str cwd "$input")
-	local JSTACK_REPO=${JSTACK_REPO:-${CURSOR_PROJECT_DIR:-${CLAUDE_PROJECT_DIR:-${hook_cwd:-$PWD}}}}
+	repo=${JSTACK_REPO:-}
+	[ -n "$repo" ] || { repo=$(jstack_session_repo "$input") || true; }
+	local JSTACK_REPO=${repo:-${CURSOR_PROJECT_DIR:-${CLAUDE_PROJECT_DIR:-${hook_cwd:-$PWD}}}}
 	jstack_must_stop_enabled || return 0
 	if [ "$kind" = shell ]; then
 		match_shell "$cmd"

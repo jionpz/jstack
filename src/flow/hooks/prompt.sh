@@ -39,9 +39,15 @@ main() {
 	elif jstack_is_codex "$input"; then
 		proto=codex
 	fi
-	warn=$(jstack_config_warning)
 	sid=$(jstack_hook_sid "$input")
 	file=$(jstack_state_file "$sid") && receipt="jstack 提示门禁注入：session=${sid}（仅证明提示 hook 已运行，Stop/guard 未由此验证）"
+	# 有任务记录时仓库以记录为准（#133）：从仓库外的目录被调用，仓库配置和阶段表仍按任务仓找。
+	# 显式的 JSTACK_REPO 环境变量优先，留作手工覆盖。
+	if [ -n "$file" ] && [ -f "$file" ] && [ -z "${JSTACK_REPO:-}" ]; then
+		repo=$(jstack_get repo "$file")
+		[ -z "$repo" ] || JSTACK_REPO=$repo
+	fi
+	warn=$(jstack_config_warning)
 	if [ -n "$file" ] && repo=$(jstack_repo_root) && [ -f "$repo/.jstack/lock.json" ]; then
 		update=$(python3 -IB "${route}/../../hooks/updates.py" notice "$repo" "$file") || update=
 	fi
@@ -83,6 +89,7 @@ main() {
 			"进入 review 后对每条发现运行 review finding F1 \"<发现>\"，再 review resolution F1 fixed|dismissed \"<原因>\"" \
 			"审查结束运行 review complete \"<结论，含零发现>\"" \
 			"进入 land 后运行 land commit <SHA>；有 remote 时再记录 land pr <PR URL>" \
+			"进入 archive 后运行 evidence \"<做了什么、跳过了什么>\"；PR 还没合并时再 pending \"<PR URL> <还剩什么>\"" \
 			"有待决问题时运行 ask \"<具体问题？>\"，并在本轮回复中完整提出同一问题" \
 			"所有所需阶段完成后运行 end"
 		cfg=$(jstack_cfg_summary 2>/dev/null) || cfg=

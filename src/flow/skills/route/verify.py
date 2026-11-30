@@ -99,12 +99,13 @@ def tree(repo):
     Copies the index into a temporary file, runs `git add -A` against that copy and prints
     `git write-tree`. The result does not depend on HEAD or on what is staged, so committing
     the same content keeps the id and any content change alters it. The user's index is
-    never written.
+    never written. `assume-unchanged` makes git skip a file's working-tree changes; the flag
+    is cleared on the copy only, so such a change still alters the id.
     """
-    def git(*args, env=None):
+    def git(*args, env=None, stdin=None):
         return subprocess.run(
             ["git", "--no-optional-locks", *args], cwd=repo, env=env, check=True,
-            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            input=stdin, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
         ).stdout
 
     index = os.fsdecode(git("rev-parse", "--git-path", "index")).strip()
@@ -115,6 +116,13 @@ def tree(repo):
         if index and Path(index).is_file():
             shutil.copyfile(index, target)
         env = {**os.environ, "GIT_INDEX_FILE": str(target)}
+        # `git ls-files -v` tags assume-unchanged entries with a lowercase letter.
+        assumed = [entry[2:] for entry in git("ls-files", "-v", "-z", env=env).split(b"\0")
+                   if entry[:1].isalpha() and entry[:1].islower()]
+        if assumed:
+            # -z 必须排在 --stdin 前面：update-index 读到 --stdin 时立刻按当时的设置读输入。
+            git("update-index", "--no-assume-unchanged", "-z", "--stdin", env=env,
+                stdin=b"\0".join(assumed) + b"\0")
         git("add", "-A", env=env)
         return os.fsdecode(git("write-tree", env=env)).strip()
 

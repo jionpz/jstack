@@ -520,22 +520,13 @@ class FlowReportTests(unittest.TestCase):
             ],
         )
 
-    def test_report_rejects_explicit_repository_that_differs_from_the_run(self) -> None:
+    def test_report_rejects_explicit_repo_flag_that_differs_from_the_run(self) -> None:
         session = "report-wrong-repo"
         run_id = self.start_run(session, ticket="#60", with_pr=True)
         first = self.publish(session, run_id)
         self.assertEqual(first.returncode, 0, first.stderr)
         before = self.request_rows()
         other = self.make_repo("other", github=True)
-        result = self.cli(
-            "report",
-            run_id,
-            repo=other,
-            extra_env={"GH_FIXTURE_RUN_ID": run_id, "JSTACK_REPO": str(other)},
-        )
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("另一个仓库", result.stderr)
-        self.assertEqual(self.request_rows(), before)
         result = self.cli(
             "report",
             run_id,
@@ -547,6 +538,29 @@ class FlowReportTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("另一个仓库", result.stderr)
         self.assertEqual(self.request_rows(), before)
+
+    def test_report_ignores_repository_environment_variable_when_run_recorded_one(self) -> None:
+        # 环境变量 JSTACK_REPO 只是调用环境的线索（harness 可能把它固定导出成当前目录）：
+        # 运行记录里有仓库时以记录为准，不因它指向别处而拒绝。
+        session = "report-env-repo"
+        run_id = self.start_run(session, ticket="#60", with_pr=True)
+        first = self.publish(session, run_id)
+        self.assertEqual(first.returncode, 0, first.stderr)
+        before = len(self.request_rows())
+        other = self.make_repo("other", github=True)
+        result = self.cli(
+            "report",
+            run_id,
+            repo=other,
+            extra_env={"GH_FIXTURE_RUN_ID": run_id, "JSTACK_REPO": str(other)},
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        requests = self.request_rows()[before:]
+        self.assertTrue(requests)
+        self.assertTrue(all(row["host"] == "github.com" for row in requests))
+        self.assertTrue(
+            all(row["endpoint"].startswith("repos/example/repo/") for row in requests)
+        )
 
     def test_github_enterprise_remote_publishes_through_its_own_host(self) -> None:
         # #134: 是不是 GitHub 看 remote 主机名是否配置为 github，不比 "github.com/" 字面量。
@@ -653,6 +667,46 @@ class FlowReportTests(unittest.TestCase):
             [(row["method"], row["endpoint"], row["host"]) for row in writes],
             [("POST", "repos/example/repo/issues/60/comments", "git.example.test")],
         )
+
+    def test_remote_without_origin_is_rejected_instead_of_writing_local_ticket(self) -> None:
+        # 只有名叫 upstream 的远端、又没配 tracker.type 时不能静默写本地 ticket。
+        repo = self.make_repo("no-origin", github=True)
+        subprocess.run(
+            ["git", "-C", str(repo), "remote", "rename", "origin", "upstream"],
+            check=True,
+        )
+        (repo / ".jstack/config.json").write_text("{}\n", encoding="utf-8")
+        ticket = repo / "docs/agents/tickets/060.md"
+        original = "# Ticket 60\n\nStatus: open\n"
+        ticket.write_text(original, encoding="utf-8")
+        session = "report-no-origin"
+        run_id = self.start_run(session, ticket="docs/agents/tickets/060.md", repo=repo)
+        result = self.publish(session, run_id, repo=repo)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("认不出远端", result.stderr)
+        self.assertIn("upstream", result.stderr)
+        self.assertEqual(ticket.read_text(encoding="utf-8"), original)
+        self.assertEqual(self.request_rows(), [])
+        self.assertEqual(self.row(run_id, repo=repo)["report"], REPORT)
+
+    def test_local_path_origin_publishes_to_local_ticket_without_tracker_type(self) -> None:
+        # origin 是本地路径这类没有 forge 的地址时没有可用的 tracker，写本地 ticket，不需要显式配置。
+        repo = self.make_repo("path-origin", github=False)
+        (repo / ".jstack/config.json").write_text("{}\n", encoding="utf-8")
+        bare = self.base / "path-origin.git"
+        subprocess.run(["git", "clone", "-q", "--bare", str(repo), str(bare)], check=True)
+        subprocess.run(
+            ["git", "-C", str(repo), "remote", "add", "origin", str(bare)],
+            check=True,
+        )
+        ticket = repo / "docs/agents/tickets/060.md"
+        ticket.write_text("# Ticket 60\n\nStatus: open\n", encoding="utf-8")
+        session = "report-path-origin"
+        run_id = self.start_run(session, ticket="docs/agents/tickets/060.md", repo=repo)
+        result = self.publish(session, run_id, repo=repo)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(REPORT, ticket.read_text(encoding="utf-8"))
+        self.assertEqual(self.request_rows(), [])
 
     def test_scratch_issue_ticket_receives_report_when_local_dir_is_unset(self) -> None:
         # #137.1: 未配 tracker.local_dir 时，上游 spec:to-tickets 写的 .scratch/<slug>/issues/ 也认；两处之外仍拒绝。
