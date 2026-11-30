@@ -113,11 +113,13 @@ fixture "$F"
 mkfile "$F/tests/a.sh"
 mkfile "$F/tests/nested/b.py"
 mkfile "$F/tests/nested/c.py"
+mkfile "$F/tests/nested/d.py"
 wire "$F" 'bash "$ROOT/tests/a.sh"'
 wire "$F" 'command echo "$ROOT/tests/nested/b.py"'
-wire "$F" 'if echo "$ROOT/tests/nested/c.py"; then :; fi'
+wire "$F" 'test -f "$ROOT/tests/nested/c.py"'
+wire "$F" '/bin/cat "$ROOT/tests/nested/d.py"'
 ROOT=$F
-t "command echo / if echo 里的路径不算接入" not check_tests_wired
+t "打印、判断路径的行不算接入" not check_tests_wired
 t "被包装的打印也点名文件" names_missing
 
 F="$T/real-tree"

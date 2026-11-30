@@ -2643,10 +2643,11 @@ check_codex_manifest() {
 check_tests_wired() {
 	local f rel body line tok first found missing=0 opts=$-
 	[ -d "$ROOT/tests" ] || { say "✗ 找不到 $ROOT/tests，无法核对测试接线"; return 1; }
-	# 只看 cmd_check 函数体会执行的词：去掉整行注释、行尾注释（空白后的 # 词之后都算注释）、以 : 开头的空操作行，
-	# 以及第一个真正执行的词是 echo/printf/cat/ls 的行（`command echo`、`if echo` 这类包装也要看穿）；
+	# 只看 cmd_check 函数体里真正执行测试的行：跳过整行注释和行尾注释（空白后的 # 词之后都算注释），
+	# 跳过 shell 关键字（if/then/command/…）之后第一个词不是解释器（bash/sh/python/node）的行——
+	# echo/printf/cat/test/env 这类只打印、只判断或换层调用的行不算接入；解释器必须写在行首可见位置，
+	# 包一层 env 或函数就查不出来，这不是执行证明。
 	# 路径必须是完整的词（两侧是空白或引号），tests/a.sh.bak 不算引用了 tests/a.sh。
-	# 这是静态核对，只能证明在 check 里按路径引用，不能证明真的执行到；别的函数里引用不算。
 	# 管道会踩 pipefail（grep -q 提前退出让前面的进程收到 SIGPIPE），所以先落到变量里再用 here-string。
 	func=$(sed -n '/^cmd_check() {$/,/^}$/p' "$ROOT/jstack")
 	[ -n "$func" ] || { say "✗ 在 $ROOT/jstack 里找不到 cmd_check 函数，无法核对测试接线"; return 1; }
@@ -2661,9 +2662,9 @@ check_tests_wired() {
 				tok=${tok#\"}; tok=${tok%\"}; tok=${tok#\'}; tok=${tok%\'}
 				if [ "$first" -eq 1 ]; then
 					case $tok in
-					if | then | elif | else | while | until | do | ! | { | command | builtin | exec | time | env) continue ;;
-					: | true | echo | printf | cat | ls) break ;;
-					*) first=0 ;;
+					if | then | elif | else | while | until | do | ! | { | command | builtin | exec | time) continue ;;
+					*bash* | sh | sh-* | python* | node* | node) first=0 ;;
+					*) break ;;
 					esac
 				fi
 				tok=${tok#"\$ROOT"/}
@@ -2922,7 +2923,9 @@ cmd_check() {
 		cat "$WORK/pi-recommended"
 		rc=1
 	fi
-	if "$([ -x /bin/bash ] && echo /bin/bash || echo bash)" "$ROOT/tests/flow-hooks.sh" >"$WORK/hooks" 2>&1; then
+	bash_bin=/bin/bash
+	[ -x "$bash_bin" ] || bash_bin=bash
+	if "$bash_bin" "$ROOT/tests/flow-hooks.sh" >"$WORK/hooks" 2>&1; then
 		say "✓ flow 的 stage.sh 和 hooks 测试通过（$(grep -c '^✓' "$WORK/hooks") 项）"
 	else
 		say "✗ flow 的 stage.sh 和 hooks 测试未通过："
