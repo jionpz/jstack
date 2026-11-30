@@ -352,8 +352,13 @@ land)
         # 写入时就核对，不留到门禁才报：SHA 必须是任务仓库里存在的提交（#135）。
         repo=$(jstack_get repo "$file")
         [ -n "$repo" ] || repo=${JSTACK_REPO:-$PWD}
-        git -C "$repo" cat-file -e "${value}^{commit}" 2>/dev/null ||
+        kind=$(git -C "$repo" cat-file -t "$value" 2>/dev/null) ||
             die "commit ${value} 在任务仓库 ${repo} 里不存在，先用 git log 核对"
+        # 分支名、标签名（含附注标签对象自己的 SHA）都能解析出提交，但不是落地的那次提交：只收提交对象本身，
+        # 且必须是完整对象 id，短前缀在 SHA-256 仓库里也解析得出来。
+        [ "$kind" = commit ] || die "commit 必须是提交对象，${value} 是 ${kind}"
+        [ "$(git -C "$repo" rev-parse --verify "$value" 2>/dev/null)" = "$value" ] ||
+            die "commit 要写完整的提交 SHA，用 git rev-parse HEAD 取"
         ;;
     pr)
         case $value in https://*/*/pull/[0-9]* | https://*/*/merge_requests/[0-9]*) ;; *) die "PR URL 应指向 pull 或 merge_requests" ;; esac

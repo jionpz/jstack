@@ -1109,6 +1109,10 @@ git -C "$CHANGED_REPO" branch deadbeef HEAD
 t "land commit 用同名分支冒充 SHA 在记录时被拒" not changed_stage land commit deadbeef
 t "被拒的分支名没有写进记录" not grep -q '^land commit deadbeef' "$RECHECK_STATE_DIR/$CHANGED_SID"
 git -C "$CHANGED_REPO" branch -D deadbeef >/dev/null
+git -C "$CHANGED_REPO" tag -am fixture fixture-annotated HEAD
+TAG_OBJECT=$(git -C "$CHANGED_REPO" rev-parse fixture-annotated)
+t "land commit 用附注标签对象（解析出提交的 tag 对象）在记录时被拒" not changed_stage land commit "$TAG_OBJECT"
+t "被拒的标签对象没有写进记录" not grep -q "^land commit $TAG_OBJECT" "$RECHECK_STATE_DIR/$CHANGED_SID"
 printf 'land commit deadbeef\n' >>"$RECHECK_STATE_DIR/$CHANGED_SID"
 t "有改动时 land commit 不存在的 SHA 会阻止 Stop" changed_blocks
 t "有改动时 land commit 不存在的 SHA 会阻止 end" not changed_stage end

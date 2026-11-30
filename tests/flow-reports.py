@@ -691,6 +691,25 @@ class FlowReportTests(unittest.TestCase):
         self.assertIn("认不出远端地址", result.stderr)
         self.assertEqual(scp_ticket.read_text(encoding="utf-8"), original)
 
+        # 内网别名的主机名带下划线（internal_forge）也算 forge 地址。
+        alias = self.make_repo("one-segment-alias", github=True)
+        subprocess.run(
+            [
+                "git", "-C", str(alias), "remote", "set-url", "origin",
+                "git@internal_forge:owner/repo",
+            ],
+            check=True,
+        )
+        (alias / ".jstack/config.json").write_text("{}\n", encoding="utf-8")
+        alias_ticket = alias / "docs/agents/tickets/060.md"
+        alias_ticket.write_text(original, encoding="utf-8")
+        session = "report-one-segment-alias"
+        run_id = self.start_run(session, ticket="docs/agents/tickets/060.md", repo=alias)
+        result = self.publish(session, run_id, repo=alias)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("认不出远端地址", result.stderr)
+        self.assertEqual(alias_ticket.read_text(encoding="utf-8"), original)
+
     def test_pull_request_on_another_host_is_rejected_without_requests(self) -> None:
         enterprise = self.make_repo("cross-host", github=True)
         subprocess.run(

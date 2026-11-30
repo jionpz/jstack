@@ -108,6 +108,18 @@ ROOT=$F
 t "只 echo 路径不会执行，不算接入" not check_tests_wired
 t "只 echo 路径时点名那个文件" names_missing
 
+F="$T/wrapped-print"
+fixture "$F"
+mkfile "$F/tests/a.sh"
+mkfile "$F/tests/nested/b.py"
+mkfile "$F/tests/nested/c.py"
+wire "$F" 'bash "$ROOT/tests/a.sh"'
+wire "$F" 'command echo "$ROOT/tests/nested/b.py"'
+wire "$F" 'if echo "$ROOT/tests/nested/c.py"; then :; fi'
+ROOT=$F
+t "command echo / if echo 里的路径不算接入" not check_tests_wired
+t "被包装的打印也点名文件" names_missing
+
 F="$T/real-tree"
 ROOT=$REPO
 t "真实仓库的测试文件全部接入" check_tests_wired

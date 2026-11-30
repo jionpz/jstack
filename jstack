@@ -2644,8 +2644,8 @@ check_tests_wired() {
 	local f rel body line tok first found missing=0 opts=$-
 	[ -d "$ROOT/tests" ] || { say "✗ 找不到 $ROOT/tests，无法核对测试接线"; return 1; }
 	# 只看 cmd_check 函数体会执行的词：去掉整行注释、行尾注释（空白后的 # 词之后都算注释）、以 : 开头的空操作行，
-	# 以及 echo/printf/cat/ls 这类只打印路径、不会执行测试的行；路径必须是完整的词（两侧是空白或引号），
-	# tests/a.sh.bak 不算引用了 tests/a.sh。
+	# 以及第一个真正执行的词是 echo/printf/cat/ls 的行（`command echo`、`if echo` 这类包装也要看穿）；
+	# 路径必须是完整的词（两侧是空白或引号），tests/a.sh.bak 不算引用了 tests/a.sh。
 	# 这是静态核对，只能证明在 check 里按路径引用，不能证明真的执行到；别的函数里引用不算。
 	# 管道会踩 pipefail（grep -q 提前退出让前面的进程收到 SIGPIPE），所以先落到变量里再用 here-string。
 	func=$(sed -n '/^cmd_check() {$/,/^}$/p' "$ROOT/jstack")
@@ -2658,11 +2658,14 @@ check_tests_wired() {
 			set -f
 			first=1
 			for tok in $line; do
-				if [ "$first" -eq 1 ]; then
-					first=0
-					case $tok in : | true | echo | printf | cat | ls) break ;; esac
-				fi
 				tok=${tok#\"}; tok=${tok%\"}; tok=${tok#\'}; tok=${tok%\'}
+				if [ "$first" -eq 1 ]; then
+					case $tok in
+					if | then | elif | else | while | until | do | ! | { | command | builtin | exec | time | env) continue ;;
+					: | true | echo | printf | cat | ls) break ;;
+					*) first=0 ;;
+					esac
+				fi
 				tok=${tok#"\$ROOT"/}
 				if [ "$tok" = "$rel" ]; then found=1; break; fi
 			done

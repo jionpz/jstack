@@ -63,7 +63,8 @@ def looks_like_remote(value):
         return True
     if re.match(r"^[A-Za-z]:[\\/]", value):
         return False
-    return bool(re.match(r"^(?:[^@/]+@)?[A-Za-z\d.-]+:", value))
+    # 主机名里允许下划线：不少内网 forge 用 `internal_forge` 这种别名。
+    return bool(re.match(r"^(?:[^@/]+@)?[A-Za-z\d._-]+:", value))
 
 
 def state_directory():
