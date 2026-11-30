@@ -98,13 +98,33 @@ def tracker_config(root):
     return tracker
 
 
+DEFAULT_LOCAL_DIRS = ("docs/agents/tickets", ".scratch/<slug>/issues")
+
+
 def local_ticket(root, config, value):
-    directory = (root / config.get("local_dir", "docs/agents/tickets")).resolve()
     ticket = (root / value).resolve()
-    if not directory.is_relative_to(root):
-        raise ValueError("tracker.local_dir 必须位于仓库内")
-    if not ticket.is_relative_to(directory) or ticket.suffix != ".md":
-        raise ValueError("本地 ticket 须为 tracker.local_dir 下的 Markdown 路径")
+    if not ticket.is_relative_to(root):
+        raise ValueError("本地 ticket 须位于仓库内")
+    relative = ticket.relative_to(root)
+    configured = config.get("local_dir")
+    if configured:
+        directory = (root / configured).resolve()
+        if not directory.is_relative_to(root):
+            raise ValueError("tracker.local_dir 必须位于仓库内")
+        allowed = ticket.is_relative_to(directory)
+    else:
+        # 未配置时认两处：本仓原来的默认 docs/agents/tickets，以及上游 spec:to-tickets 写的
+        # .scratch/<feature-slug>/issues/<NN>-<slug>.md。jstack 适配上游，不改上游。
+        allowed = ticket.is_relative_to((root / "docs/agents/tickets").resolve()) or (
+            relative.parts[:1] == (".scratch",)
+            and len(relative.parts) >= 4
+            and relative.parts[-2] == "issues"
+        )
+    if not allowed or ticket.suffix != ".md":
+        raise ValueError(
+            f"本地 ticket 须为 {' 或 '.join(DEFAULT_LOCAL_DIRS)} 下的 Markdown 路径"
+            + ("（或 tracker.local_dir 下）" if configured else "")
+        )
     if not ticket.is_file():
         raise ValueError(f"本地 ticket 不存在：{value}")
     return ticket
@@ -240,6 +260,14 @@ def publish(state_dir, directory, run_id):
     row = load_run(path, run_id)
     if not row or row.get("status") != "completed" or not row.get("report"):
         raise ValueError("没有可发布的已完成运行摘要")
+    # 仓库以运行记录里的为准：从别的目录重试也发回任务仓；只有显式指定的目录与记录不符才拒绝。
+    recorded = row.get("repo")
+    if isinstance(recorded, str) and recorded not in ("", "-") and Path(recorded).is_absolute():
+        recorded_root = Path(recorded).resolve()
+        if directory is not None and Path(directory).resolve() != recorded_root:
+            raise ValueError("运行摘要属于另一个仓库")
+        directory = recorded_root
+    directory = Path(directory or os.getcwd()).resolve()
     if not same_repository(row, directory):
         raise ValueError("运行摘要属于另一个仓库")
 
@@ -253,26 +281,39 @@ def publish(state_dir, directory, run_id):
     root = repo_root(directory)
     config = tracker_config(root)
     remote = remote_id(root)
-    github = remote if remote and remote.startswith("github.com/") else None
-    tracker_type = config.get("type") or ("github" if github else "local")
+    host = slug = None
+    if remote:
+        host, slug = remote.split("/", 1)
+    tracker_type = config.get("type")
+    if not tracker_type:
+        # 主机名来自 remote，不比字面量：GitHub Enterprise 也是 GitHub。认不出的远端显式报错，不静默落成本地。
+        if remote is None:
+            tracker_type = "local"
+        elif host == "github.com":
+            tracker_type = "github"
+        else:
+            raise ValueError(
+                f"远端 {host} 没有对应的 tracker：在 .jstack/config.json 的 tracker.type 里指定 github 或 local"
+            )
     local_files, issue_numbers, pull_requests = [], [], []
 
     if tracker_type == "local":
         local_files = [local_ticket(root, config, value) for value in tickets]
     elif tracker_type == "github":
-        if not github:
+        if not remote:
             raise ValueError("tracker.type=github 需要 GitHub remote")
         for value in tickets:
             if not re.fullmatch(r"#[1-9][0-9]*", value):
                 raise ValueError("GitHub issue 须使用本仓库的 #编号")
             issue_numbers.append(value[1:])
+    elif tracker_type == "gitlab":
+        raise ValueError("tracker.type=gitlab 暂不支持：glab 适配未实现，请先用 local")
     else:
         raise ValueError(f"不支持的 tracker 类型：{tracker_type}")
 
-    if prs and not github:
+    if prs and not remote:
         raise ValueError("报告只发往当前仓库的 GitHub PR")
-    if github:
-        host, slug = github.split("/", 1)
+    if remote:
         for url in prs:
             parsed = urlsplit(url)
             parts = parsed.path.strip("/").split("/")
@@ -295,8 +336,7 @@ def publish(state_dir, directory, run_id):
             updated = section_for(current, row, summary)
             if updated != current:
                 replace_text(ticket_path, updated, stat.S_IMODE(ticket_path.stat().st_mode))
-        if github:
-            host, slug = github.split("/", 1)
+        if remote:
             for number in dict.fromkeys(issue_numbers):
                 issue_report(host, slug, number, row, summary)
             for number in dict.fromkeys(pull_requests):
@@ -309,8 +349,9 @@ def main():
         sys.exit("jstack: 子代理不能发布运行摘要")
     parser = argparse.ArgumentParser(prog="./jstack report")
     parser.add_argument("run_id")
+    parser.add_argument("--repo", help="任务仓库目录；默认用运行记录里的 repo")
     args = parser.parse_args()
-    directory = os.environ.get("JSTACK_REPO") or os.getcwd()
+    directory = args.repo or os.environ.get("JSTACK_REPO") or None
     try:
         publish(state_directory(), directory, args.run_id)
     except (OSError, ValueError, subprocess.SubprocessError) as error:

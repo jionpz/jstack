@@ -2638,6 +2638,20 @@ check_codex_manifest() {
 	return $rc
 }
 
+# tests/ 里每个测试文件都要被本脚本的 check 跑到：有文件没被引用就失败，防止测试悄悄掉出门禁（#136）。
+check_tests_wired() {
+	local f missing=0
+	for f in "$ROOT"/tests/*.sh "$ROOT"/tests/*.py; do
+		[ -e "$f" ] || continue
+		grep -qF "tests/$(basename "$f")" "$ROOT/jstack" || {
+			say "✗ tests/$(basename "$f") 没有被 ./jstack check 执行"
+			missing=1
+		}
+	done
+	[ "$missing" -eq 0 ] && say "✓ tests/ 下的测试文件全部接入 ./jstack check"
+	return $missing
+}
+
 # bash 3.2 的两个坑，只在执行到那一行时才炸，开发机不一定复现，所以静态扫一遍：
 # 1. 变量后紧跟中文标点：UTF-8 locale 下把标点的首字节算进变量名，报 "VAR?: unbound variable"。
 # 2. local/declare 同一行里后一个赋值引用前一个：bash 3.2 先声明再赋值，前一个还是空的
@@ -2886,6 +2900,14 @@ cmd_check() {
 		grep -v '^✓' "$WORK/hooks" | sed 's/^/  /'
 		rc=1
 	fi
+	if bash "$ROOT/tests/eval-pi.sh" >"$WORK/eval-pi" 2>&1; then
+		say "✓ eval runner 的无模型测试通过（$(grep -c '^✓' "$WORK/eval-pi") 项）"
+	else
+		say "✗ eval runner 无模型测试未通过："
+		grep -v '^✓' "$WORK/eval-pi" | sed 's/^/  /'
+		rc=1
+	fi
+	check_tests_wired || rc=1
 	if python3 -IB "$ROOT/tests/updates.py" >"$WORK/updates" 2>&1; then
 		say "✓ 项目升级检查与提示"
 	else

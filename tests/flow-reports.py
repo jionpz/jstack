@@ -253,6 +253,7 @@ class FlowReportTests(unittest.TestCase):
         ticket: str | None = None,
         with_pr: bool = False,
         repo: Path | None = None,
+        pr_url: str = PR_URL,
     ) -> str:
         target = repo or self.repo
         path = "execute,verify,land" if with_pr else "execute,verify"
@@ -276,7 +277,7 @@ class FlowReportTests(unittest.TestCase):
             for args in (
                 ("enter", "land"),
                 ("land", "commit", head),
-                ("land", "pr", PR_URL),
+                ("land", "pr", pr_url),
             ):
                 result = self.stage(session, *args, repo=target)
                 self.assertEqual(result.returncode, 0, result.stderr)
@@ -489,7 +490,37 @@ class FlowReportTests(unittest.TestCase):
         self.assertEqual(self.row(run_id)["report"], REPORT)
         self.assertEqual(self.request_rows(), [])
 
-    def test_report_from_another_repository_is_rejected_without_writes(self) -> None:
+    def test_report_uses_recorded_repository_when_called_from_another_directory(self) -> None:
+        # #133: 发布失败后的重试常发生在别的目录。仓库以运行记录为准，不因当前目录不同而拒绝。
+        session = "report-other-cwd"
+        run_id = self.start_run(session, ticket="#60", with_pr=True)
+        failed = self.publish(
+            session,
+            run_id,
+            extra_env={"GH_FIXTURE_FAIL_MATCH": "/pulls/7", "GH_FIXTURE_FAIL_METHOD": "PATCH"},
+        )
+        self.assertNotEqual(failed.returncode, 0)
+        before = len(self.request_rows())
+        other = self.make_repo("other", github=True)
+        retry = self.cli(
+            "report",
+            run_id,
+            repo=other,
+            extra_env={"GH_FIXTURE_RUN_ID": run_id, "JSTACK_REPO": ""},
+        )
+        self.assertEqual(retry.returncode, 0, retry.stderr)
+        # 假 gh 把失败那次 PATCH 的正文也当成已写入，所以重试只读不写；读的仍是记录仓库的 host 和 slug。
+        requests = self.request_rows()[before:]
+        self.assertTrue(requests)
+        self.assertEqual(
+            sorted((row["method"], row["host"], row["endpoint"]) for row in requests),
+            [
+                ("GET", "github.com", "repos/example/repo/issues/60/comments"),
+                ("GET", "github.com", "repos/example/repo/pulls/7"),
+            ],
+        )
+
+    def test_report_rejects_explicit_repository_that_differs_from_the_run(self) -> None:
         session = "report-wrong-repo"
         run_id = self.start_run(session, ticket="#60", with_pr=True)
         first = self.publish(session, run_id)
@@ -500,10 +531,156 @@ class FlowReportTests(unittest.TestCase):
             "report",
             run_id,
             repo=other,
-            extra_env={"GH_FIXTURE_RUN_ID": run_id},
+            extra_env={"GH_FIXTURE_RUN_ID": run_id, "JSTACK_REPO": str(other)},
         )
         self.assertNotEqual(result.returncode, 0)
+        self.assertIn("另一个仓库", result.stderr)
         self.assertEqual(self.request_rows(), before)
+        result = self.cli(
+            "report",
+            run_id,
+            "--repo",
+            str(other),
+            repo=other,
+            extra_env={"GH_FIXTURE_RUN_ID": run_id, "JSTACK_REPO": ""},
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("另一个仓库", result.stderr)
+        self.assertEqual(self.request_rows(), before)
+
+    def test_github_enterprise_remote_publishes_through_its_own_host(self) -> None:
+        # #134: 是不是 GitHub 看 remote 主机名是否配置为 github，不比 "github.com/" 字面量。
+        enterprise = self.make_repo("enterprise", github=True)
+        subprocess.run(
+            [
+                "git",
+                "-C",
+                str(enterprise),
+                "remote",
+                "set-url",
+                "origin",
+                "https://ghe.example.test/example/repo.git",
+            ],
+            check=True,
+        )
+        session = "report-ghe"
+        run_id = self.start_run(
+            session,
+            ticket="#60",
+            with_pr=True,
+            repo=enterprise,
+            pr_url="https://ghe.example.test/example/repo/pull/7",
+        )
+        result = self.publish(session, run_id, repo=enterprise)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        requests = self.request_rows()
+        self.assertTrue(all(row["host"] == "ghe.example.test" for row in requests))
+        self.assertEqual(
+            sorted((row["method"], row["endpoint"]) for row in requests if row["method"] != "GET"),
+            [
+                ("PATCH", "repos/example/repo/pulls/7"),
+                ("POST", "repos/example/repo/issues/60/comments"),
+            ],
+        )
+
+    def test_pull_request_on_another_host_is_rejected_without_requests(self) -> None:
+        enterprise = self.make_repo("cross-host", github=True)
+        subprocess.run(
+            [
+                "git",
+                "-C",
+                str(enterprise),
+                "remote",
+                "set-url",
+                "origin",
+                "https://ghe.example.test/example/repo.git",
+            ],
+            check=True,
+        )
+        session = "report-cross-host"
+        run_id = self.start_run(session, with_pr=True, repo=enterprise)
+        result = self.publish(session, run_id, repo=enterprise)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("报告只发往当前仓库", result.stderr)
+        self.assertEqual(self.row(run_id, repo=enterprise)["report"], REPORT)
+        retry = self.cli(
+            "report",
+            run_id,
+            repo=enterprise,
+            extra_env={"GH_FIXTURE_RUN_ID": run_id, "JSTACK_REPO": str(enterprise)},
+        )
+        self.assertNotEqual(retry.returncode, 0)
+        self.assertIn("报告只发往当前仓库", retry.stderr)
+        self.assertEqual(self.request_rows(), [])
+
+    def test_unrecognized_remote_needs_an_explicit_tracker_type(self) -> None:
+        # #134: 认不出的远端不静默落成本地 ticket；tracker.type 指定 github 就按 GitHub 走。
+        repo = self.make_repo("untracked-host", github=True)
+        subprocess.run(
+            [
+                "git",
+                "-C",
+                str(repo),
+                "remote",
+                "set-url",
+                "origin",
+                "https://git.example.test/example/repo.git",
+            ],
+            check=True,
+        )
+        (repo / ".jstack/config.json").write_text("{}\n", encoding="utf-8")
+        session = "report-unknown-host"
+        run_id = self.start_run(session, ticket="#60", repo=repo)
+        result = self.publish(session, run_id, repo=repo)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("没有对应的 tracker", result.stderr)
+        self.assertEqual(self.request_rows(), [])
+        retry_env = {"GH_FIXTURE_RUN_ID": run_id, "JSTACK_REPO": str(repo)}
+        (repo / ".jstack/config.json").write_text(
+            json.dumps({"tracker": {"type": "gitlab"}}), encoding="utf-8"
+        )
+        retry = self.cli("report", run_id, repo=repo, extra_env=retry_env)
+        self.assertNotEqual(retry.returncode, 0)
+        self.assertIn("暂不支持", retry.stderr)
+        self.assertEqual(self.request_rows(), [])
+        (repo / ".jstack/config.json").write_text(
+            json.dumps({"tracker": {"type": "github"}}), encoding="utf-8"
+        )
+        retry = self.cli("report", run_id, repo=repo, extra_env=retry_env)
+        self.assertEqual(retry.returncode, 0, retry.stderr)
+        writes = [row for row in self.request_rows() if row["method"] != "GET"]
+        self.assertEqual(
+            [(row["method"], row["endpoint"], row["host"]) for row in writes],
+            [("POST", "repos/example/repo/issues/60/comments", "git.example.test")],
+        )
+
+    def test_scratch_issue_ticket_receives_report_when_local_dir_is_unset(self) -> None:
+        # #137.1: 未配 tracker.local_dir 时，上游 spec:to-tickets 写的 .scratch/<slug>/issues/ 也认；两处之外仍拒绝。
+        repo = self.make_repo("scratch", github=False)
+        (repo / ".jstack/config.json").write_text(
+            json.dumps({"tracker": {"type": "local"}}), encoding="utf-8"
+        )
+        name = ".scratch/phase-ledger/issues/138-rewrite-ledger.md"
+        ticket = repo / name
+        ticket.parent.mkdir(parents=True)
+        ticket.write_text("# 138 rewrite ledger\n\nStatus: open\n", encoding="utf-8")
+        session = "report-scratch"
+        run_id = self.start_run(session, ticket=name, repo=repo)
+        result = self.publish(session, run_id, repo=repo)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        text = ticket.read_text(encoding="utf-8")
+        self.assertTrue(text.startswith("# 138 rewrite ledger\n\nStatus: open\n"))
+        self.assertIn(REPORT, text)
+        self.assertEqual(self.request_rows(), [])
+
+        stray = repo / "notes/plan.md"
+        stray.parent.mkdir()
+        stray.write_text("not a ticket\n", encoding="utf-8")
+        session = "report-stray"
+        run_id = self.start_run(session, ticket="notes/plan.md", repo=repo)
+        result = self.publish(session, run_id, repo=repo)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(stray.read_text(encoding="utf-8"), "not a ticket\n")
 
 
 if __name__ == "__main__":

@@ -22,7 +22,7 @@ t() {
 	shift
 	if "$@" >/dev/null 2>&1; then echo "✓ $name"; else echo "✗ $name"; fails=$((fails + 1)); fi
 }
-state_body() { sed -E '/^(started|started_epoch|run|repo|ticket|ticket_explicit|size|asks|base|visited) /d' "$STATE"; }
+state_body() { sed -E '/^(started|started_epoch|run|repo|ticket|ticket_explicit|size|asks|base|start_tree|tree|visited) /d' "$STATE"; }
 state_is() { [ "$(state_body)" = "$(printf '%s\n' "$@")" ]; }
 stage() { CLAUDE_CODE_SESSION_ID=$SID "$BASH" "$ST" "$@"; }
 hook() {
@@ -406,7 +406,7 @@ if command -v jq >/dev/null; then
 	run_stage ask '排序按 due 还是按标题？' >/dev/null
 	t "未完成任务出现在 jstack runs" sh -c '
 		JSTACK_STATE_DIR="$3" "$1" runs --repo "$2" --json |
-		jq -e "select(.status == \"unfinished\" and .size == \"S\" and .asks == 1 and .needs_human == true and (.evidence | length) == 1 and (.defaults | length) == 1)"' _ "$ROOT/jstack" "$RUN_REPO" "$RUN_STATE"
+		jq -se "any(.status == \"unfinished\" and .size == \"S\" and .asks == 1 and .needs_human == true and (.evidence | length) == 1 and (.defaults | length) == 1)"' _ "$ROOT/jstack" "$RUN_REPO" "$RUN_STATE"
 	t "jstack runs 表格列出未完成任务" sh -c '
 		JSTACK_STATE_DIR="$3" "$1" runs --repo "$2" | grep -q "unfinished.*execute→verify"' _ "$ROOT/jstack" "$RUN_REPO" "$RUN_STATE"
 	run_stage enter verify >/dev/null
@@ -415,13 +415,13 @@ if command -v jq >/dev/null; then
 	RUN_ID=$(JSTACK_STATE_DIR="$RUN_STATE" "$ROOT/jstack" runs --repo "$RUN_REPO" --json | jq -r 'select(.status == "completed") | .run_id')
 	t "完成任务写入 jstack runs" sh -c '
 		JSTACK_STATE_DIR="$3" "$1" runs --repo "$2" --json |
-		jq -e "select(.status == \"completed\" and .size == \"S\" and (.evidence | length) == 2 and (.defaults | length) == 1)"' _ "$ROOT/jstack" "$RUN_REPO" "$RUN_STATE"
+		jq -se "any(.status == \"completed\" and .size == \"S\" and (.evidence | length) == 2 and (.defaults | length) == 1)"' _ "$ROOT/jstack" "$RUN_REPO" "$RUN_STATE"
 	t "jstack runs --show 能查到证据和默认决定" sh -c '
 		JSTACK_STATE_DIR="$3" "$1" runs --show "$4" --json |
-		jq -e "select((.evidence | any(. == \"verify ./verify-check -> ok\")) and (.defaults | any(. == \"按标题排序 -> 任务只要求排序\")))"' _ "$ROOT/jstack" "$RUN_REPO" "$RUN_STATE" "$RUN_ID"
+		jq -se "any((.evidence | any(. == \"verify ./verify-check -> ok\")) and (.defaults | any(. == \"按标题排序 -> 任务只要求排序\")))"' _ "$ROOT/jstack" "$RUN_REPO" "$RUN_STATE" "$RUN_ID"
 	t "jstack runs --decision 按默认决定筛选" sh -c '
 		JSTACK_STATE_DIR="$3" "$1" runs --repo "$2" --decision "按标题" --json |
-		jq -e --arg id "$4" "select(.run_id == \$id)"' _ "$ROOT/jstack" "$RUN_REPO" "$RUN_STATE" "$RUN_ID"
+		jq -se --arg id "$4" "any(.run_id == \$id)"' _ "$ROOT/jstack" "$RUN_REPO" "$RUN_STATE" "$RUN_ID"
 	t "jstack runs --decision 不在证据里搜索" sh -c '
 		[ "$(JSTACK_STATE_DIR="$3" "$1" runs --repo "$2" --decision "verify-check")" = "没有匹配的运行记录" ]' \
 		_ "$ROOT/jstack" "$RUN_REPO" "$RUN_STATE"
@@ -429,7 +429,7 @@ if command -v jq >/dev/null; then
 	run_stage start --size M execute,verify >/dev/null
 	t "未 end 的任务在 jstack runs 中标为未完成" sh -c '
 		JSTACK_STATE_DIR="$3" "$1" runs --repo "$2" --json |
-		jq -e "select(.status == \"unfinished\" and .size == \"M\")"' _ "$ROOT/jstack" "$RUN_REPO" "$RUN_STATE"
+		jq -se "any(.status == \"unfinished\" and .size == \"M\")"' _ "$ROOT/jstack" "$RUN_REPO" "$RUN_STATE"
 else
 	echo "- 没有 jq，跳过 jstack runs 测试"
 fi
@@ -757,6 +757,13 @@ t "没有 jq 时仓库追加的 must-stop 不生效" sh -c '
 GATE_REPO="$T/gate-repo"
 mkdir -p "$GATE_REPO"
 git -C "$GATE_REPO" init -q
+git -C "$GATE_REPO" config user.name "jstack fixture"
+git -C "$GATE_REPO" config user.email "jstack-fixture@example.test"
+git -C "$GATE_REPO" config core.hooksPath /dev/null
+git -C "$GATE_REPO" config commit.gpgsign false
+printf 'fixture baseline\n' >"$GATE_REPO/README.md"
+git -C "$GATE_REPO" add README.md
+git -C "$GATE_REPO" commit -qm baseline
 git -C "$GATE_REPO" remote add origin https://github.com/example/fixture.git
 export JSTACK_REPO="$GATE_REPO"
 SID=gate-session-0058
@@ -797,6 +804,9 @@ t "未处置的 review finding 会阻止结束" not stage end
 stage review resolution F1 fixed '增加锁与并发回归测试' >/dev/null
 stage enter land >/dev/null
 stage land commit deadbeef >/dev/null
+t "land commit 写了不存在的 SHA 会阻止 Stop" blocks "$(stop_in)"
+t "land commit 写了不存在的 SHA 会阻止 end" not stage end
+stage land commit "$(git -C "$GATE_REPO" rev-parse HEAD)" >/dev/null
 t "有 remote 但缺少 PR URL 会阻止 Stop" blocks "$(stop_in)"
 t "有 remote 但缺少 PR URL 会阻止 end" not stage end
 stage land pr https://github.com/example/fixture/pull/42 >/dev/null
@@ -840,6 +850,7 @@ recheck_end_requires_review() {
 }
 recheck_finish() {
 	recheck_stage "$1" "$2" enter archive >/dev/null &&
+		recheck_stage "$1" "$2" evidence 'archive done -> kept local' >/dev/null &&
 		recheck_stage "$1" "$2" end >/dev/null &&
 		[ ! -e "$RECHECK_STATE_DIR/$2" ]
 }
@@ -911,5 +922,91 @@ for name in a b c d; do printf 'new\n' >"$MANY_REPO/src/one/$name.txt"; done
 recheck_stage "$MANY_REPO" "$MANY_SID" enter verify >/dev/null
 t "同模块超过三个改动路径也补 review" \
 	recheck_path_is "$MANY_REPO" "$MANY_SID" 'execute,verify,review,land,archive'
+
+# #135: 改动决定义务。相对 start 的代码树有改动时，verify/review/land/archive 的凭据按内容算，
+# 不按当前指针算：enter 回 clarify、沿用改码前的 verify、审查后改码、没有记录的 archive 都不能让 Stop 放行。
+CHANGED_REPO="$T/changed-repo"
+changed_fixture() {
+	local sid=$1 path=$2
+	rm -rf "$CHANGED_REPO"
+	new_recheck_fixture "$CHANGED_REPO"
+	CHANGED_SID=$sid
+	recheck_stage "$CHANGED_REPO" "$sid" start "$path" >/dev/null
+}
+changed_stage() { recheck_stage "$CHANGED_REPO" "$CHANGED_SID" "$@"; }
+changed_stop() {
+	(cd "$CHANGED_REPO" && printf '%s' "$(stop_in false "$CHANGED_SID")" |
+		CLAUDE_CODE_SESSION_ID="$CHANGED_SID" JSTACK_STATE_DIR="$RECHECK_STATE_DIR" "$BASH" "$H/stop.sh")
+}
+changed_blocks() {
+	local out
+	out=$(changed_stop)
+	valid_json "$out" && printf '%s' "$out" | grep -qF '"decision":"block"' &&
+		printf '%s' "$out" | grep -qF 'jstack verify' && printf '%s' "$out" | grep -qF "$ST"
+}
+changed_end_says() {
+	local out
+	if out=$(changed_stage end 2>&1); then return 1; fi
+	printf '%s' "$out" | grep -qF "$1"
+}
+changed_head() {
+	git -C "$CHANGED_REPO" add -A
+	git -C "$CHANGED_REPO" commit -qm 'task change' >/dev/null
+	git -C "$CHANGED_REPO" rev-parse HEAD
+}
+
+changed_fixture changed-verify clarify,execute,verify,review,land,archive
+printf 'task change\n' >"$CHANGED_REPO/src/one/item.txt"
+changed_stage enter execute >/dev/null
+changed_stage enter clarify >/dev/null
+t "有改动时 enter 回 clarify 仍被 Stop 拦下" changed_blocks
+t "有改动时 enter 回 clarify 仍不能 end" not changed_stage end
+changed_stage enter execute >/dev/null
+changed_stage evidence 'fixture verify -> ok' >/dev/null
+t "有改动时 execute 的 evidence 不能冒充 verify" changed_blocks
+changed_stage enter verify >/dev/null
+changed_stage evidence 'fixture verify -> ok' >/dev/null
+printf 'verify-time change\n' >>"$CHANGED_REPO/src/one/item.txt"
+t "记录 verify 后改码，Stop 重新拦下" changed_blocks
+t "end 指出 verify 证据已过期" changed_end_says 'verify 证据已过期'
+changed_stage enter review >/dev/null
+changed_stage review complete 'checked stale code' >/dev/null
+t "verify 过期时 review 结论不能让 Stop 放行" changed_blocks
+changed_stage enter verify >/dev/null
+changed_stage evidence 'fixture verify -> ok' >/dev/null
+changed_stage enter review >/dev/null
+changed_stage review complete 'checked' >/dev/null
+printf 'post-review change\n' >>"$CHANGED_REPO/src/one/item.txt"
+t "审查后改码，Stop 重新拦下" changed_blocks
+t "end 指出 review 结论已过期" changed_end_says 'review 结论已过期'
+changed_stage enter verify >/dev/null
+changed_stage evidence 'fixture verify -> ok' >/dev/null
+changed_stage enter review >/dev/null
+changed_stage review complete 'checked final code' >/dev/null
+changed_stage enter land >/dev/null
+changed_stage land commit "$(changed_head)" >/dev/null
+changed_stage enter archive >/dev/null
+t "没有 archive 记录时 Stop 拦下" changed_blocks
+t "没有 archive 记录时 end 被拒" not changed_stage end
+changed_stage evidence 'archive done -> kept local' >/dev/null
+t "verify、review、land、archive 都对应当前代码树后 Stop 放行" silent changed_stop
+t "凭据对应当前代码树后可结束" changed_stage end
+
+changed_fixture changed-noreview execute,verify,review,land,archive
+printf 'task change\n' >"$CHANGED_REPO/src/one/item.txt"
+changed_stage enter verify >/dev/null
+changed_stage evidence 'fixture verify -> ok' >/dev/null
+changed_stage enter land >/dev/null
+t "跳过 review 直接进 land，Stop 仍拦下" changed_blocks
+t "跳过 review 直接进 land，end 被拒并点名 review" changed_end_says 'review 缺少审查结论'
+
+changed_fixture changed-fakesha execute,verify,land
+printf 'task change\n' >"$CHANGED_REPO/src/one/item.txt"
+changed_stage enter verify >/dev/null
+changed_stage evidence 'fixture verify -> ok' >/dev/null
+changed_stage enter land >/dev/null
+changed_stage land commit deadbeef >/dev/null
+t "有改动时 land commit 不存在的 SHA 会阻止 Stop" changed_blocks
+t "有改动时 land commit 不存在的 SHA 会阻止 end" not changed_stage end
 
 [ "$fails" -eq 0 ]

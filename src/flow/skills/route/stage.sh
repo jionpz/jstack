@@ -13,8 +13,8 @@ stages=${JSTACK_STAGES_FILE:-$here/stages.md}
 
 usage() {
 	cat >&2 <<'EOF'
-用法：stage.sh start [--size <XS|S|M|L|XL|Question>] [--ticket <引用>] <阶段>,<阶段>,... [--recheck-size]
-                                      记录阶段路径并进入第一个阶段
+用法：stage.sh start [--size <XS|S|M|L|XL|Question>] [--ticket <引用>] [--repo <任务仓库目录>] <阶段>,<阶段>,... [--recheck-size]
+                                      记录阶段路径并进入第一个阶段；仓库依次取 --repo、JSTACK_REPO、当前目录所在的 git 根、当前目录
       stage.sh enter <阶段> [--ticket <引用>] 进入路径上的某个阶段
       stage.sh size <XS|S|M|L|XL|Question> 更新任务规模
       stage.sh evidence <文本>           记录当前阶段证据；verify 证据写成 "<命令> -> <结果>"
@@ -52,6 +52,14 @@ pending=$(jstack_pending_file)
 
 need_state() { [ -f "$file" ] || die "还没有阶段记录，先运行 stage.sh start <阶段>,<阶段>,..."; }
 
+# 把当前代码树 id 记成阶段 $1 的凭据快照（tree <阶段> <id>），门禁据此判断凭据是否过期。算不出树时什么也不记。
+record_tree() {
+	local stage=$1 sha
+	sha=$(jstack_run_tree "$(jstack_get repo "$file")") || return 0
+	# 同一阶段只留最新一棵树：重进 verify 再记 evidence 时替换旧行，旧凭据不再冒充当前代码的凭据。
+	{ sed "/^tree $stage /d" "$file"; printf 'tree %s %s\n' "$stage" "$sha"; } | jstack_replace "$file"
+}
+
 cmd=${1:-}
 [ $# -gt 0 ] && shift
 # Extensions and tool hooks can mark a delegated worker. No worker may change
@@ -66,6 +74,7 @@ start)
 	size=${JSTACK_SIZE:--}
 	ticket=${JSTACK_TICKET:-}
 	ticket_explicit=0
+	repo_opt=
 	[ -z "$ticket" ] || ticket_explicit=1
 	while [ $# -gt 0 ]; do
 		case $1 in
@@ -78,6 +87,11 @@ start)
 			[ $# -ge 2 ] && [ -n "$2" ] || usage
 			ticket=$2
 			ticket_explicit=1
+			shift 2
+			;;
+		--repo)
+			[ $# -ge 2 ] && [ -n "$2" ] || usage
+			repo_opt=$2
 			shift 2
 			;;
 		-*) usage ;;
@@ -107,6 +121,14 @@ start)
 		[ "$(jstack_get path "$file")" != "$1" ] || { echo "jstack: 此路径已经启动，保留当前阶段与证据"; exit 0; }
 		die "本会话已有未结束的阶段记录；先 stage.sh show，完成或处理原任务，不能 start 覆盖"
 	fi
+	# 仓库依次取 --repo、JSTACK_REPO、当前目录所在的 git 根、当前目录，记成绝对路径；
+	# 之后门禁、收尾报告和 base 都只读记录里的 repo，不再回头读 $PWD（从仓库外的目录调用时 $PWD 不是任务仓）。
+	repo=${repo_opt:-${JSTACK_REPO:-}}
+	if [ -z "$repo" ]; then
+		repo=$(git -C "$PWD" rev-parse --show-toplevel 2>/dev/null) || repo=$(pwd -P)
+	fi
+	repo=$(cd "$repo" 2>/dev/null && pwd -P) || die "任务仓库不存在：${repo_opt:-${JSTACK_REPO:-$PWD}}"
+	branch=$(git -C "$repo" branch --show-current 2>/dev/null || true)
 	baseline=
 	if [ $# -eq 2 ]; then
 		printf '%s\n' "$known" | grep -qx review || die "配置的阶段表里没有可追加的 review"
@@ -114,13 +136,10 @@ start)
 		*,execute,verify,land,*) ;;
 		*) die "--recheck-size 需要 execute,verify,land 连续相邻的短路径" ;;
 		esac
-		baseline=$(python3 "$here/recheck.py" capture "${JSTACK_REPO:-$PWD}") || die "无法记录改动范围基线"
+		baseline=$(python3 "$here/recheck.py" capture "$repo") || die "无法记录改动范围基线"
 	fi
 	mkdir -p "$dir"
 	find "$dir" -type f -mmin +10080 -delete 2>/dev/null || true
-	repo=$(git -C "$PWD" rev-parse --show-toplevel 2>/dev/null) || repo=$(pwd -P)
-	repo=$(cd "$repo" 2>/dev/null && pwd -P) || repo=$PWD
-	branch=$(git -C "$PWD" branch --show-current 2>/dev/null || true)
 	if [ -z "$ticket" ]; then
 		ticket=$(printf '%s\n' "$branch" | sed -n 's/.*[Ii]ssue-\([0-9][0-9]*\).*/#\1/p')
 		[ -z "$ticket" ] || ticket_explicit=1
@@ -131,10 +150,13 @@ start)
 	started_epoch=$(date +%s)
 	run=$(date -u +%Y%m%dT%H%M%SZ)-$sid
 	base=$(git -C "$repo" rev-parse HEAD 2>/dev/null || true)
-	verify_repo=$(jstack_repo_root) || verify_repo=$repo
+	verify_repo=$(JSTACK_REPO=$repo jstack_repo_root) || verify_repo=$repo
+	# 代码树基线：门禁用它判断这次运行有没有改动、凭据是否过期。算不出来时门禁退回按阶段指针判断。
+	start_tree=$(jstack_run_tree "$repo") || start_tree=
 	{
 		printf 'path %s\nstage %s\nstarted %s\nstarted_epoch %s\nrun %s\nrepo %s\nticket %s\nticket_explicit %s\nsize %s\nasks 0\nbase %s\n' \
 			"$1" "${1%%,*}" "$started" "$started_epoch" "$run" "$repo" "$ticket" "$ticket_explicit" "$size" "${base:--}"
+		[ -z "$start_tree" ] || printf 'start_tree %s\n' "$start_tree"
 		[ -z "$baseline" ] || printf 'scope-baseline %s\n' "$baseline"
 		[ "$verify_repo" = "$repo" ] || printf 'verify_repo %s\n' "$verify_repo"
 		verify_status=0
@@ -174,7 +196,7 @@ enter)
 	path=$(jstack_get path "$file")
 	if { [ "$stage_name" = verify ] || [ "$stage_name" = land ]; } &&
 		grep -q '^scope-baseline ' "$file" && [[ ",$path," != *,review,* ]]; then
-		reason=$(python3 "$here/recheck.py" compare "${JSTACK_REPO:-$PWD}" "$file") || die "未完成范围复核"
+		reason=$(python3 "$here/recheck.py" compare "$(jstack_get repo "$file")" "$file") || die "未完成范围复核"
 		if [ -n "$reason" ]; then
 			path=${path/verify,land/verify,review,land}
 			{ printf 'path %s\n' "$path"; sed '/^path /d' "$file"; } | jstack_replace "$file"
@@ -211,7 +233,7 @@ enter)
 		awk -v s="$stage_name" '
 			/^stage / { print "stage " s; next }
 			/^ask / { next }
-			s == "execute" && (/^evidence / || /^review / || /^land /) { print "prior " $0; next }
+			s == "execute" && (/^evidence / || /^review / || /^land / || /^tree /) { print "prior " $0; next }
 			{ print }
 		' "$file"
 		printf 'visited %s\n' "$stage_name"
@@ -236,6 +258,8 @@ evidence)
 	need_state
 	stage=$(jstack_get stage "$file")
 	{ cat "$file"; printf 'evidence %s %s\n' "$stage" "$text"; } | jstack_replace "$file"
+	# verify 证据绑定记录时的代码树：之后代码一变，这条证据就不再算数。
+	[ "$stage" != verify ] || record_tree verify
 	jstack_run_snapshot "$file"
 	echo "jstack: 已记录 ${stage} 阶段证据：${text}"
 	;;
@@ -287,6 +311,8 @@ review)
     complete) entry="review complete $text" ;;
     esac
     { cat "$file"; printf '%s\n' "$entry"; } | jstack_replace "$file"
+    # 审查结论绑定记录时的代码树：之后代码一变，结论就不再算数。
+    [ "$kind" != complete ] || record_tree review
     jstack_run_snapshot "$file"
     echo "jstack: 已记录 $entry"
     ;;
@@ -322,6 +348,11 @@ ask)
     need_state
     text=$(printf '%s' "$*" | tr '\r\n' '  ' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
     case $text in *\?* | *？*) ;; *) die "ask 必须包含一条具体问句（? 或 ？）" ;; esac
+    # 只有标点的问题（如 "?"）会让 Stop hook 对任何含问号的回复放行；问题里至少要有一个词。
+    if command -v python3 >/dev/null 2>&1; then
+        python3 -I -c 'import re, sys; sys.exit(0 if re.search(r"\w", sys.argv[1]) else 1)' "$text" ||
+            die "ask 必须包含一条具体问句，不能只有标点"
+    fi
     if ! grep -qxF "ask $text" "$file"; then
         asks=$(jstack_get asks "$file")
         case $asks in

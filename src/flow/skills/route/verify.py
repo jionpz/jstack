@@ -93,6 +93,32 @@ def snapshot(repo, command, timeout):
     return digest.hexdigest(), commit or None, bool(status)
 
 
+def tree(repo):
+    """Content id of the working tree, uncommitted changes included.
+
+    Copies the index into a temporary file, runs `git add -A` against that copy and prints
+    `git write-tree`. The result does not depend on HEAD or on what is staged, so committing
+    the same content keeps the id and any content change alters it. The user's index is
+    never written.
+    """
+    def git(*args, env=None):
+        return subprocess.run(
+            ["git", "--no-optional-locks", *args], cwd=repo, env=env, check=True,
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        ).stdout
+
+    index = os.fsdecode(git("rev-parse", "--git-path", "index")).strip()
+    if index and not os.path.isabs(index):
+        index = os.path.join(repo, index)
+    with tempfile.TemporaryDirectory(prefix="jstack-tree-") as scratch:
+        target = Path(scratch) / "index"
+        if index and Path(index).is_file():
+            shutil.copyfile(index, target)
+        env = {**os.environ, "GIT_INDEX_FILE": str(target)}
+        git("add", "-A", env=env)
+        return os.fsdecode(git("write-tree", env=env)).strip()
+
+
 def run_command(repo, command, timeout):
     plugin = Path(__file__).resolve().parents[2]
     event = json.dumps({"hook_event_name": "PreToolUse", "tool_name": "Bash",
@@ -175,9 +201,15 @@ def verify(repo, state, mode):
 
 
 def main():
-    mode, root, state_path = sys.argv[1:]
-    repo, state = Path(root).resolve(), Path(state_path).resolve()
+    argv = sys.argv[1:]
     try:
+        if argv and argv[0] == "tree":
+            if len(argv) != 2:
+                raise ValueError("用法：verify.py tree <仓库目录>")
+            print(tree(Path(argv[1]).resolve()))
+            return 0
+        mode, root, state_path = argv
+        repo, state = Path(root).resolve(), Path(state_path).resolve()
         if mode == "configured":
             return 0 if settings(repo) is not None else NO_COMMAND
         if verification_request(repo, state) is None:
