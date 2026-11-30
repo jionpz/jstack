@@ -2643,10 +2643,13 @@ check_codex_manifest() {
 check_tests_wired() {
 	local f rel body line tok first found missing=0 opts=$-
 	[ -d "$ROOT/tests" ] || { say "✗ 找不到 $ROOT/tests，无法核对测试接线"; return 1; }
-	# 只看会执行的词：去掉整行注释、行尾注释（空白后的 # 词之后都算注释）和以 : 开头的空操作行，
+	# 只看 cmd_check 函数体会执行的词：去掉整行注释、行尾注释（空白后的 # 词之后都算注释）和以 : 开头的空操作行，
 	# 路径必须是完整的词（两侧是空白或引号），tests/a.sh.bak 不算引用了 tests/a.sh。
+	# 这是静态核对，只能证明在 check 里按路径引用，不能证明真的执行到；别的函数里引用不算。
 	# 管道会踩 pipefail（grep -q 提前退出让前面的进程收到 SIGPIPE），所以先落到变量里再用 here-string。
-	body=$(grep -v '^[[:space:]]*#' "$ROOT/jstack" | sed 's/[[:space:]]#.*$//' | grep -F tests/)
+	func=$(sed -n '/^cmd_check() {$/,/^}$/p' "$ROOT/jstack")
+	[ -n "$func" ] || { say "✗ 在 $ROOT/jstack 里找不到 cmd_check 函数，无法核对测试接线"; return 1; }
+	body=$(printf '%s\n' "$func" | grep -v '^[[:space:]]*#' | sed 's/[[:space:]]#.*$//' | grep -F tests/)
 	while IFS= read -r f; do
 		rel=${f#"$ROOT"/}
 		found=0

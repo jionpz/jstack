@@ -956,6 +956,50 @@ t "同模块超过三个改动路径也补 review" \
 
 # #135: 改动决定义务。相对 start 的代码树有改动时，verify/review/land/archive 的凭据按内容算，
 # 不按当前指针算：enter 回 clarify、沿用改码前的 verify、审查后改码、没有记录的 archive 都不能让 Stop 放行。
+# 配了 verify.command 时回执按快照复用。assume-unchanged 会把改动从 status/diff 里藏起来，
+# 快照必须再按工作树内容算一次，否则旧的成功回执会继续放行。
+ASSUME_REPO="$T/assume-repo"
+ASSUME_SID=assume-verify
+export ASSUME_COUNTER="$T/assume-count"
+mkdir -p "$ASSUME_REPO/.jstack" "$ASSUME_REPO/scripts"
+git -C "$ASSUME_REPO" init -q
+git -C "$ASSUME_REPO" config user.name "jstack fixture"
+git -C "$ASSUME_REPO" config user.email "jstack-fixture@example.test"
+git -C "$ASSUME_REPO" config commit.gpgsign false
+printf '{"tracker":{"type":"local"},"verify":{"command":"./scripts/verify.sh"}}\n' \
+	>"$ASSUME_REPO/.jstack/config.json"
+printf 'pass\n' >"$ASSUME_REPO/checked.txt"
+cat >"$ASSUME_REPO/scripts/verify.sh" <<'SH'
+#!/bin/bash
+printf 'run\n' >>"$ASSUME_COUNTER"
+grep -qx pass checked.txt
+SH
+chmod +x "$ASSUME_REPO/scripts/verify.sh"
+git -C "$ASSUME_REPO" add -A
+git -C "$ASSUME_REPO" commit -qm baseline
+assume_stage() { (cd "$ASSUME_REPO" && CLAUDE_CODE_SESSION_ID="$ASSUME_SID" JSTACK_STATE_DIR="$RECHECK_STATE_DIR" "$BASH" "$ST" "$@"); }
+assume_stop() {
+	(cd "$ASSUME_REPO" && printf '%s' "$(stop_in false "$ASSUME_SID")" |
+		JSTACK_STATE_DIR="$RECHECK_STATE_DIR" "$BASH" "$H/stop.sh")
+}
+assume_count() { test "$(wc -l <"$ASSUME_COUNTER" | tr -d ' ')" = "$1"; }
+assume_blocks() {
+	local out
+	out=$(assume_stop)
+	valid_json "$out" && printf '%s' "$out" | grep -qF '"decision":"block"'
+}
+assume_stage start execute,verify >/dev/null
+assume_stage enter verify >/dev/null
+assume_stage evidence './scripts/verify.sh -> claimed pass' >/dev/null
+t "配置 verify.command 时按快照执行一次" silent assume_stop
+t "同一快照的成功回执可复用" silent assume_stop
+t "复用回执不重复执行命令" assume_count 1
+git -C "$ASSUME_REPO" update-index --assume-unchanged checked.txt
+printf 'fail\n' >"$ASSUME_REPO/checked.txt"
+t "assume-unchanged 掩盖的改动让旧回执失效并拦下" assume_blocks
+t "失效后按当前内容重新执行命令" assume_count 2
+git -C "$ASSUME_REPO" update-index --no-assume-unchanged checked.txt
+
 CHANGED_REPO="$T/changed-repo"
 changed_fixture() {
 	local sid=$1 path=$2

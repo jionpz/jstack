@@ -267,7 +267,8 @@ def publish(state_dir, run_id, explicit=None, environ=None):
     recorded = row.get("repo")
     if isinstance(recorded, str) and recorded not in ("", "-") and Path(recorded).is_absolute():
         recorded_root = Path(recorded).resolve()
-        if explicit is not None and Path(explicit).resolve() != recorded_root:
+        # --repo 给任务仓的子目录也算同一个仓库：两边都按 git 根比。
+        if explicit is not None and repo_root(Path(explicit)) != recorded_root:
             raise ValueError("运行摘要属于另一个仓库")
         directory = recorded_root
     else:
@@ -299,6 +300,11 @@ def publish(state_dir, run_id, explicit=None, environ=None):
                 f"远端 {host} 没有对应的 tracker：在 .jstack/config.json 的 tracker.type 里指定 github 或 local"
             )
         elif origin_url:
+            if "://" in origin_url or re.fullmatch(r"(?:[^@/]+@)?[A-Za-z\d.-]+:[^/?#]+", origin_url):
+                # 带 scheme 或 host:path 的是 forge 地址，只是形状认不出（例如只有一段路径）；不能当成没有 tracker。
+                raise ValueError(
+                    f"认不出远端地址 {origin_url}：在 .jstack/config.json 的 tracker.type 里指定 github 或 local"
+                )
             # origin 是本地路径这类没有 forge 的地址：没有可发布的 tracker，只能写本地 ticket。
             tracker_type = "local"
         elif git(root, "remote").split():

@@ -636,6 +636,42 @@ class FlowReportTests(unittest.TestCase):
         self.assertIn("没有对应的 tracker", result.stderr)
         self.assertEqual(ticket.read_text(encoding="utf-8"), original)
 
+    def test_report_accepts_a_subdirectory_of_the_recorded_repository(self) -> None:
+        # --repo 给任务仓的子目录也算同一个仓库：两边都按 git 根比。
+        session = "report-subdir-flag"
+        run_id = self.start_run(session, ticket="#60", with_pr=True)
+        first = self.publish(session, run_id)
+        self.assertEqual(first.returncode, 0, first.stderr)
+        result = self.cli(
+            "report",
+            run_id,
+            "--repo",
+            str(self.repo / "docs"),
+            extra_env={"GH_FIXTURE_RUN_ID": run_id, "JSTACK_REPO": ""},
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_url_origin_with_an_unknown_shape_is_rejected(self) -> None:
+        # 带 scheme 的 forge 地址即使形状认不出（只有一段路径），也不能当成“没有 tracker”而静默写本地 ticket。
+        repo = self.make_repo("one-segment", github=True)
+        subprocess.run(
+            [
+                "git", "-C", str(repo), "remote", "set-url", "origin",
+                "https://forge.example.com/repo.git",
+            ],
+            check=True,
+        )
+        (repo / ".jstack/config.json").write_text("{}\n", encoding="utf-8")
+        ticket = repo / "docs/agents/tickets/060.md"
+        original = "# Ticket 60\n\nStatus: open\n"
+        ticket.write_text(original, encoding="utf-8")
+        session = "report-one-segment"
+        run_id = self.start_run(session, ticket="docs/agents/tickets/060.md", repo=repo)
+        result = self.publish(session, run_id, repo=repo)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("认不出远端地址", result.stderr)
+        self.assertEqual(ticket.read_text(encoding="utf-8"), original)
+
     def test_pull_request_on_another_host_is_rejected_without_requests(self) -> None:
         enterprise = self.make_repo("cross-host", github=True)
         subprocess.run(

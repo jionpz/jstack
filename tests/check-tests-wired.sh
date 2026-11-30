@@ -23,14 +23,21 @@ names_missing() {
 	return 1
 }
 
-# 夹具：根目录下只有 jstack 脚本和 tests/。
+# 夹具：根目录下只有 jstack 脚本和 tests/。脚本只有一个空的 cmd_check 函数，接线行都写进它的函数体。
 fixture() {
 	rm -rf "$1"
 	mkdir -p "$1/tests/nested"
-	printf '#!/usr/bin/env bash\n' >"$1/jstack"
+	printf '#!/usr/bin/env bash\ncmd_check() {\n}\n' >"$1/jstack"
 }
-wire() { printf '%s\n' "$2" >>"$1/jstack"; }
+# 把一行写进 cmd_check 的函数体（也就是最后一个 } 之前）。
+wire() {
+	{ sed '$d' "$1/jstack"; printf '%s\n' "$2"; tail -n 1 "$1/jstack"; } >"$1/jstack.new" &&
+		mv "$1/jstack.new" "$1/jstack"
+}
+# 把一行写在 cmd_check 之前，也就是函数体之外。
+wire_outside() { { printf '%s\n' "$2"; cat "$1/jstack"; } >"$1/jstack.new" && mv "$1/jstack.new" "$1/jstack"; }
 mkfile() { mkdir -p "$(dirname "$1")"; printf '# test\n' >"$1"; }
+
 
 F="$T/all-wired"
 fixture "$F"
@@ -83,6 +90,13 @@ mkfile "$F/tests/a.sh"
 wire "$F" 'bash "$ROOT/tests/a.sh.bak"'
 ROOT=$F
 t "更长的路径（a.sh.bak）不算引用了 a.sh" not check_tests_wired
+
+F="$T/outside-function"
+fixture "$F"
+mkfile "$F/tests/a.sh"
+wire_outside "$F" 'bash "$ROOT/tests/a.sh"'
+ROOT=$F
+t "只在 cmd_check 之外引用的不算接入" not check_tests_wired
 
 F="$T/real-tree"
 ROOT=$REPO

@@ -73,6 +73,8 @@ def snapshot(repo, command, timeout):
     add(status)
     add(git("ls-files", "--stage", "-z"))
     add(git("diff", "--binary", "--no-ext-diff", "--no-textconv"))
+    # status 和 diff 都看不到 assume-unchanged / skip-worktree 标记掩盖的改动，再按工作树内容快照补一笔。
+    add(os.fsencode(tree(repo)))
     for name in git("ls-files", "--others", "--exclude-standard", "-z").split(b"\0"):
         if not name:
             continue
