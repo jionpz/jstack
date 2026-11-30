@@ -2659,14 +2659,22 @@ check_tests_wired() {
 			set -f
 			first=1
 			for tok in $line; do
-				tok=${tok#\"}; tok=${tok%\"}; tok=${tok#\'}; tok=${tok%\'}
+				tok=${tok//\"/}
+				tok=${tok//\'/}
 				if [ "$first" -eq 1 ]; then
 					case $tok in
 					if | then | elif | else | while | until | do | ! | { | command | builtin | exec | time) continue ;;
-					*bash* | sh | sh-* | python* | node* | node) first=0 ;;
+					bash | /bin/bash | /usr/bin/bash | */bash | '$bash_bin' | sh | /bin/sh | */sh | python | python[0-9.]* | */python[0-9.]* | node | /usr/bin/node | */node) first=0 ;;
 					*) break ;;
 					esac
 				fi
+				# 路径后面紧跟 ; ) | & 时也算这个词：`if bash x.sh; then` 里的 x.sh;。
+				while :; do
+					case $tok in
+					*';' | *')' | *'|' | *'&') tok=${tok%?} ;;
+					*) break ;;
+					esac
+				done
 				tok=${tok#"\$ROOT"/}
 				if [ "$tok" = "$rel" ]; then found=1; break; fi
 			done

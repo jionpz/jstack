@@ -122,6 +122,25 @@ ROOT=$F
 t "打印、判断路径的行不算接入" not check_tests_wired
 t "被包装的打印也点名文件" names_missing
 
+F="$T/interpreter-lookalike"
+fixture "$F"
+mkfile "$F/tests/a.sh"
+mkfile "$F/tests/nested/b.py"
+mkfile "$F/tests/nested/c.py"
+wire "$F" 'bash "$ROOT/tests/a.sh"'
+wire "$F" 'notbash "$ROOT/tests/nested/b.py"'
+wire "$F" 'command node-gyp "$ROOT/tests/nested/c.py"'
+ROOT=$F
+t "名字里含 bash 或 node 的命令不算解释器" not check_tests_wired
+t "名字近似的命令也点名文件" names_missing
+
+F="$T/semicolon"
+fixture "$F"
+mkfile "$F/tests/a.sh"
+wire "$F" 'if bash "$ROOT/tests/a.sh"; then :; fi'
+ROOT=$F
+t "路径后紧跟分号也算接入" check_tests_wired
+
 F="$T/real-tree"
 ROOT=$REPO
 t "真实仓库的测试文件全部接入" check_tests_wired

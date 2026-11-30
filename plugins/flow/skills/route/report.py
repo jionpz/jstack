@@ -63,6 +63,9 @@ def looks_like_remote(value):
         return True
     if re.match(r"^[A-Za-z]:[\\/]", value):
         return False
+    if re.match(r"^(?:[^@/]+@)?\[[^\]]+\]:", value):
+        # 方括号里的 IPv6 主机：git@[2001:db8::1]:owner/repo。
+        return True
     # 主机名里允许下划线：不少内网 forge 用 `internal_forge` 这种别名。
     return bool(re.match(r"^(?:[^@/]+@)?[A-Za-z\d._-]+:", value))
 
