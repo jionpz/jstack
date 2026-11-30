@@ -796,6 +796,13 @@ t "重复 start 换 --repo 会被拒" sh -c '
 	mkdir -p "$1" && out=$(cd "$2" && CLAUDE_CODE_SESSION_ID="$3" "$4" "$5" start --repo "$1" execute,verify,review,land 2>&1 || true) &&
 	[ -n "$out" ] && printf "%s" "$out" | grep -qF "不能用 --repo 换成"' _ "$T/other-repo" "$GATE_REPO" "$SID" "$BASH" "$ST"
 t "被拒的 --repo 不改变记录" test "$(cat "$STATE")" = "$previous"
+t "start --repo 指向仓库子目录时记成 git 根" sh -c '
+	mkdir -p "$1/src" && git -C "$1" init -q && git -C "$1" -c user.name=Fixture -c user.email=f@example.invalid commit -q --allow-empty -m base &&
+	cd "$1" && CLAUDE_CODE_SESSION_ID=subdir-session "$2" "$3" start --repo "$1/src" execute >/dev/null &&
+	grep -qx "repo $(cd "$1" && pwd -P)" "$4/subdir-session"' _ "$T/subdir-repo" "$BASH" "$ST" "$JSTACK_STATE_DIR"
+t "start --repo 指向不存在的目录时点名路径" sh -c '
+	out=$(cd "$1" && CLAUDE_CODE_SESSION_ID=missing-repo-session "$2" "$3" start --repo "$1/missing" execute 2>&1 || true)
+	[ -n "$out" ] && printf "%s" "$out" | grep -qF "任务仓库不存在：$1/missing"' _ "$T/subdir-repo" "$BASH" "$ST"
 t "未记录具体问题不能用 ask 绕过门禁" not stage ask '稍后再问'
 stage ask '要采用方案二吗？' >/dev/null
 previous=$(cat "$STATE")
@@ -1020,6 +1027,12 @@ t "assume-unchanged 掩盖的改动仍不能 end" changed_end_says '已过期'
 git -C "$CHANGED_REPO" update-index --no-assume-unchanged src/two/item.txt
 git -C "$CHANGED_REPO" checkout -- src/two/item.txt
 t "还原被掩盖的改动后 Stop 放行" silent changed_stop
+git -C "$CHANGED_REPO" update-index --skip-worktree src/two/item.txt
+printf 'hidden again\n' >>"$CHANGED_REPO/src/two/item.txt"
+t "skip-worktree 掩盖的改动仍让 Stop 拦下" changed_blocks
+git -C "$CHANGED_REPO" update-index --no-skip-worktree src/two/item.txt
+git -C "$CHANGED_REPO" checkout -- src/two/item.txt
+t "还原 skip-worktree 的改动后 Stop 放行" silent changed_stop
 t "verify、review、land、archive 都对应当前代码树后 Stop 放行" silent changed_stop
 t "凭据对应当前代码树后可结束" changed_stage end
 

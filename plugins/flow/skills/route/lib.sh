@@ -325,6 +325,18 @@ jstack_repo_root() {
 	done
 }
 
+# 目录 $1 的任务仓库：在 git 工作树里就是 git 根（物理路径），否则是目录本身。目录不存在时返回 1。
+# start / resume 记录和比对的都是这个值：report.py 和 resume.py 拿 git 根和记录比，记成子目录会对不上。
+jstack_repo_normalize() {
+	local dir root
+	dir=$(cd "$1" 2>/dev/null && pwd -P) || return 1
+	if root=$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null) && root=$(cd "$root" && pwd -P); then
+		printf '%s\n' "$root"
+	else
+		printf '%s\n' "$dir"
+	fi
+}
+
 # 仓库级配置的路径；没有配置文件时返回 1。
 jstack_repo_config() {
 	local root

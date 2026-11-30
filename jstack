@@ -2641,19 +2641,37 @@ check_codex_manifest() {
 # tests/ 里每个测试文件（含子目录）都要被本脚本的 check 跑到：有文件没在非注释行里按路径引用就失败，
 # 防止测试悄悄掉出门禁（#136）。注释里提到不算；tests/ 下不放非测试的 .sh/.py，放了就要在这里按路径引用。
 check_tests_wired() {
-	local f rel body missing=0
+	local f rel body line tok first found missing=0 opts=$-
 	[ -d "$ROOT/tests" ] || { say "✗ 找不到 $ROOT/tests，无法核对测试接线"; return 1; }
-	body=$(grep -v '^[[:space:]]*#' "$ROOT/jstack")
-	# 用 here-string 而不是管道：本脚本开了 pipefail，grep -q 提前退出会让前面的 printf 收到 SIGPIPE。
+	# 只看会执行的词：去掉整行注释、行尾注释（空白后的 # 词之后都算注释）和以 : 开头的空操作行，
+	# 路径必须是完整的词（两侧是空白或引号），tests/a.sh.bak 不算引用了 tests/a.sh。
+	# 管道会踩 pipefail（grep -q 提前退出让前面的进程收到 SIGPIPE），所以先落到变量里再用 here-string。
+	body=$(grep -v '^[[:space:]]*#' "$ROOT/jstack" | sed 's/[[:space:]]#.*$//' | grep -F tests/)
 	while IFS= read -r f; do
 		rel=${f#"$ROOT"/}
-		grep -qF -- "$rel" <<<"$body" || {
+		found=0
+		while IFS= read -r line; do
+			set -f
+			first=1
+			for tok in $line; do
+				if [ "$first" -eq 1 ]; then
+					first=0
+					case $tok in : | true) break ;; esac
+				fi
+				tok=${tok#\"}; tok=${tok%\"}; tok=${tok#\'}; tok=${tok%\'}
+				tok=${tok#"\$ROOT"/}
+				if [ "$tok" = "$rel" ]; then found=1; break; fi
+			done
+			case $opts in *f*) set -f ;; *) set +f ;; esac
+			[ "$found" -eq 1 ] && break
+		done <<<"$body"
+		if [ "$found" -eq 0 ]; then
 			say "✗ $rel 没有被 ./jstack check 执行"
 			missing=1
-		}
+		fi
 	done < <(find "$ROOT/tests" -type f \( -name '*.sh' -o -name '*.py' \) | sort)
 	[ "$missing" -eq 0 ] && say "✓ tests/ 下的测试文件全部接入 ./jstack check"
-	return $missing
+	return "$missing"
 }
 
 # bash 3.2 的两个坑，只在执行到那一行时才炸，开发机不一定复现，所以静态扫一遍：

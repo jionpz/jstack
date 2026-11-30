@@ -597,6 +597,45 @@ class FlowReportTests(unittest.TestCase):
             ],
         )
 
+    def test_remote_url_with_trailing_slash_is_the_same_repository(self) -> None:
+        # https://host/owner/repo/ 与 host:owner/repo.git 是同一个仓库，尾斜杠不能让它变成“认不出的远端”。
+        repo = self.make_repo("trailing-slash", github=True)
+        subprocess.run(
+            [
+                "git", "-C", str(repo), "remote", "set-url", "origin",
+                "https://ghe.example.test/example/repo/",
+            ],
+            check=True,
+        )
+        session = "report-trailing-slash"
+        run_id = self.start_run(session, ticket="#60", repo=repo)
+        result = self.publish(session, run_id, repo=repo)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        writes = [row for row in self.request_rows() if row["method"] != "GET"]
+        self.assertEqual(
+            [(row["method"], row["endpoint"], row["host"]) for row in writes],
+            [("POST", "repos/example/repo/issues/60/comments", "ghe.example.test")],
+        )
+        # 未配 tracker.type 且主机不是 GitHub：要明确报错，不能因为尾斜杠静默写本地 ticket。
+        other = self.make_repo("trailing-slash-untyped", github=True)
+        subprocess.run(
+            [
+                "git", "-C", str(other), "remote", "set-url", "origin",
+                "https://git.example.test/example/repo/",
+            ],
+            check=True,
+        )
+        (other / ".jstack/config.json").write_text("{}\n", encoding="utf-8")
+        ticket = other / "docs/agents/tickets/060.md"
+        original = "# Ticket 60\n\nStatus: open\n"
+        ticket.write_text(original, encoding="utf-8")
+        session = "report-trailing-slash-untyped"
+        run_id = self.start_run(session, ticket="docs/agents/tickets/060.md", repo=other)
+        result = self.publish(session, run_id, repo=other)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("没有对应的 tracker", result.stderr)
+        self.assertEqual(ticket.read_text(encoding="utf-8"), original)
+
     def test_pull_request_on_another_host_is_rejected_without_requests(self) -> None:
         enterprise = self.make_repo("cross-host", github=True)
         subprocess.run(

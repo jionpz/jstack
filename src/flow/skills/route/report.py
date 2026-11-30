@@ -36,15 +36,17 @@ def repo_root(directory):
 
 def remote_id(directory):
     value = git(directory, "config", "--get", "remote.origin.url")
+    # 两侧的斜杠和 .git 后缀都不算仓库标识的一部分：https://host/owner/repo/ 与 host:owner/repo.git 是同一个仓库。
     if "://" in value:
         try:
             parsed = urlsplit(value)
-            host, path = parsed.hostname, parsed.path.lstrip("/")
+            host, path = parsed.hostname, parsed.path.strip("/")
         except ValueError:
             return None
     else:
         match = re.fullmatch(r"(?:[^@/]+@)?([A-Za-z\d.-]+):([^?#]+)", value)
         host, path = match.groups() if match else (None, "")
+        path = path.strip("/")
     if not host or not re.fullmatch(r"[A-Za-z\d_.-]+(?:/[A-Za-z\d_.-]+)+", path):
         return None
     return f"{host.lower()}/{path.removesuffix('.git')}"

@@ -59,4 +59,33 @@ wire "$F" 'python3 -I "$ROOT/tests/b.py"'
 ROOT=$F
 t "只写文件名不写子目录路径算未接入" not check_tests_wired
 
+F="$T/trailing-comment"
+fixture "$F"
+mkfile "$F/tests/a.sh"
+mkfile "$F/tests/nested/b.py"
+wire "$F" 'bash "$ROOT/tests/a.sh" # 以后接 python3 -I "$ROOT/tests/nested/b.py"'
+ROOT=$F
+t "行尾注释里提到的不算接入" not check_tests_wired
+t "行尾注释时点名那个文件" names_missing
+
+F="$T/noop"
+fixture "$F"
+mkfile "$F/tests/a.sh"
+mkfile "$F/tests/nested/b.py"
+wire "$F" 'bash "$ROOT/tests/a.sh"'
+wire "$F" ': "$ROOT/tests/nested/b.py"'
+ROOT=$F
+t "以 : 开头的空操作行不算接入" not check_tests_wired
+
+F="$T/suffix"
+fixture "$F"
+mkfile "$F/tests/a.sh"
+wire "$F" 'bash "$ROOT/tests/a.sh.bak"'
+ROOT=$F
+t "更长的路径（a.sh.bak）不算引用了 a.sh" not check_tests_wired
+
+F="$T/real-tree"
+ROOT=$REPO
+t "真实仓库的测试文件全部接入" check_tests_wired
+
 [ "$fails" -eq 0 ]

@@ -110,8 +110,10 @@ start)
 	esac
 	# 仓库依次取 --repo、JSTACK_REPO、当前目录所在的 git 根、当前目录，记成绝对路径；
 	# 之后门禁、收尾报告和 base 都只读记录里的 repo，不再回头读 $PWD（从仓库外的目录调用时 $PWD 不是任务仓）。
+	# --repo 给的是仓库里的子目录时也归一化到 git 根：report 和 resume 都拿 git 根和记录比，记成子目录会让它们永远对不上。
 	if [ -n "$repo_opt" ]; then
-		repo_opt=$(cd "$repo_opt" 2>/dev/null && pwd -P) || die "任务仓库不存在：$repo_opt"
+		repo=$(cd "$repo_opt" 2>/dev/null && pwd -P) || die "任务仓库不存在：$repo_opt"
+		repo_opt=$(jstack_repo_normalize "$repo")
 	fi
 	if [ -f "$file" ]; then
 		recorded_repo=$(jstack_get repo "$file")
@@ -126,9 +128,9 @@ start)
 	fi
 	repo=${repo_opt:-${JSTACK_REPO:-}}
 	if [ -z "$repo" ]; then
-		repo=$(git -C "$PWD" rev-parse --show-toplevel 2>/dev/null) || repo=$(pwd -P)
+		repo=$PWD
 	fi
-	repo=$(cd "$repo" 2>/dev/null && pwd -P) || die "任务仓库不存在：${repo_opt:-${JSTACK_REPO:-$PWD}}"
+	repo=$(jstack_repo_normalize "$repo") || die "任务仓库不存在：${repo_opt:-${JSTACK_REPO:-$PWD}}"
 	# start 之前没有记录可读，脚本开头按当前目录算的阶段表和待补清单可能不是任务仓的，按任务仓库再算一次。
 	[ -n "${JSTACK_STAGES_FILE:-}" ] || stages=$(JSTACK_REPO=$repo jstack_stages_path "$here/stages.md")
 	pending=$(JSTACK_REPO=$repo jstack_pending_file)
@@ -446,7 +448,7 @@ resume)
 	repo=
 	if [ "${1:-}" = --repo ]; then
 		[ -n "${2:-}" ] || usage
-		repo=$(cd "$2" 2>/dev/null && pwd -P) || die "任务仓库不存在：$2"
+		repo=$(jstack_repo_normalize "$2") || die "任务仓库不存在：$2"
 		shift 2
 	fi
 	repo=${repo:-${JSTACK_REPO:-$PWD}}
