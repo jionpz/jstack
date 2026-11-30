@@ -163,6 +163,22 @@ wire "$F" 'python3-not-an-interpreter "$ROOT/tests/a.sh"'
 ROOT=$F
 t "名字里带连字符的 python 变体不算解释器" not check_tests_wired
 
+F="$T/prefix-path"
+fixture "$F"
+mkfile "$F/tests/a.sh"
+mkfile "$F/tests/nested/b.py"
+wire "$F" 'command bash "prefix$ROOT/tests/nested/b.py"'
+ROOT=$F
+t "路径前面还粘着别的字符不算接入" not check_tests_wired
+t "前缀粘连也点名文件" names_missing
+
+F="$T/hash-in-name"
+fixture "$F"
+mkfile "$F/tests/valid # name.py"
+wire "$F" 'command python3 "$ROOT/tests/valid # name.py"'
+ROOT=$F
+t "文件名里的 # 不被当成注释" check_tests_wired
+
 F="$T/real-tree"
 ROOT=$REPO
 t "真实仓库的测试文件全部接入" check_tests_wired

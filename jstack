@@ -2652,8 +2652,26 @@ check_tests_wired() {
 	# 管道会踩 pipefail（grep -q 提前退出让前面的进程收到 SIGPIPE），所以先落到变量里再用 here-string。
 	func=$(sed -n '/^cmd_check() {$/,/^}$/p' "$ROOT/jstack")
 	[ -n "$func" ] || { say "✗ 在 $ROOT/jstack 里找不到 cmd_check 函数，无法核对测试接线"; return 1; }
-	body=$(printf '%s
-' "$func" | grep -v '^[[:space:]]*#' | sed 's/[[:space:]]#.*$//' | grep -F tests/)
+	# 注释按引号外的 # 判断：路径里带 # 的文件名（"valid # name.py"）不能被当成注释截断。
+	body=$(
+		printf '%s\n' "$func" | while IFS= read -r line; do
+			out= sq=0 dq=0 prev=" " i=0
+			while [ "$i" -lt "${#line}" ]; do
+				ch=${line:i:1}
+				if [ "$ch" = '"' ]; then
+					[ "$sq" -eq 1 ] || dq=$((1 - dq))
+				elif [ "$ch" = "'" ]; then
+					[ "$dq" -eq 1 ] || sq=$((1 - sq))
+				elif [ "$ch" = "#" ] && [ "$sq" -eq 0 ] && [ "$dq" -eq 0 ]; then
+					if [ "$prev" = " " ] || [ "$prev" = "	" ]; then break; fi
+				fi
+				out=$out$ch
+				prev=$ch
+				i=$((i + 1))
+			done
+			if [ "${out#*tests/}" != "$out" ]; then printf '%s\n' "$out"; fi
+		done
+	)
 	while IFS= read -r f; do
 		rel=${f#"$ROOT"/}
 		found=0
@@ -2680,7 +2698,7 @@ check_tests_wired() {
 			normalized=${line//\"/}
 			normalized=${normalized//\'/}
 			case $normalized in
-			*"\$ROOT/$rel"[!A-Za-z0-9._/-]* | *"\$ROOT/$rel") found=1 ;;
+			*[!A-Za-z0-9._/-]"\$ROOT/$rel"[!A-Za-z0-9._/-]* | *[!A-Za-z0-9._/-]"\$ROOT/$rel") found=1 ;;
 			esac
 			[ "$found" -eq 1 ] && break
 		done <<<"$body"

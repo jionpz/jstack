@@ -137,7 +137,8 @@ def tree(repo):
         clear_flags("--no-assume-unchanged", assumed)
         entries = [entry for entry in git("ls-files", "-v", "-z", env=env).split(b"\0") if entry]
         clear_flags("--no-skip-worktree", tagged(entries, b"S"))
-        git("add", "-A", env=env)
+        # --sparse：稀疏检出外观测不到的未跟踪文件也要能加进来，否则 add 直接报错、快照整条失败。
+        git("add", "-A", "--sparse", env=env)
         return os.fsdecode(git("write-tree", env=env)).strip()
 
 
