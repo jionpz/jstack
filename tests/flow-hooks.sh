@@ -1105,6 +1105,8 @@ changed_stage enter verify >/dev/null
 changed_stage evidence 'fixture verify -> ok' >/dev/null
 changed_stage enter land >/dev/null
 t "land commit 不存在的 SHA 在记录时就被拒" not changed_stage land commit deadbeef
+# 大写也是同一个对象 id：git rev-parse 只输出小写，比较前要统一大小写。
+t "大写完整 SHA 也能记录" changed_stage land commit "$(git -C "$CHANGED_REPO" rev-parse HEAD | tr 'a-f' 'A-F')"
 git -C "$CHANGED_REPO" branch deadbeef HEAD
 t "land commit 用同名分支冒充 SHA 在记录时被拒" not changed_stage land commit deadbeef
 t "被拒的分支名没有写进记录" not grep -q '^land commit deadbeef' "$RECHECK_STATE_DIR/$CHANGED_SID"

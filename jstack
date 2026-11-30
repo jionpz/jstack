@@ -2641,44 +2641,47 @@ check_codex_manifest() {
 # tests/ 里每个测试文件（含子目录）都要被本脚本的 check 跑到：有文件没在非注释行里按路径引用就失败，
 # 防止测试悄悄掉出门禁（#136）。注释里提到不算；tests/ 下不放非测试的 .sh/.py，放了就要在这里按路径引用。
 check_tests_wired() {
-	local f rel body line tok first found missing=0 opts=$-
+	local f rel body line tok first runner found missing=0 opts=$-
 	[ -d "$ROOT/tests" ] || { say "✗ 找不到 $ROOT/tests，无法核对测试接线"; return 1; }
 	# 只看 cmd_check 函数体里真正执行测试的行：跳过整行注释和行尾注释（空白后的 # 词之后都算注释），
 	# 跳过 shell 关键字（if/then/command/…）之后第一个词不是解释器（bash/sh/python/node）的行——
 	# echo/printf/cat/test/env 这类只打印、只判断或换层调用的行不算接入；解释器必须写在行首可见位置，
 	# 包一层 env 或函数就查不出来，这不是执行证明。
-	# 路径必须是完整的词（两侧是空白或引号），tests/a.sh.bak 不算引用了 tests/a.sh。
+	# 路径必须是完整的词：行里要出现 "$ROOT/tests/…" 这样的绝对路径，后面跟空白、; ) > 等边界；
+	# 只写 tests/a.sh 的相对路径、tests/a.sh.bak 这样的更长路径都不算引用了 tests/a.sh。
 	# 管道会踩 pipefail（grep -q 提前退出让前面的进程收到 SIGPIPE），所以先落到变量里再用 here-string。
 	func=$(sed -n '/^cmd_check() {$/,/^}$/p' "$ROOT/jstack")
 	[ -n "$func" ] || { say "✗ 在 $ROOT/jstack 里找不到 cmd_check 函数，无法核对测试接线"; return 1; }
-	body=$(printf '%s\n' "$func" | grep -v '^[[:space:]]*#' | sed 's/[[:space:]]#.*$//' | grep -F tests/)
+	body=$(printf '%s
+' "$func" | grep -v '^[[:space:]]*#' | sed 's/[[:space:]]#.*$//' | grep -F tests/)
 	while IFS= read -r f; do
 		rel=${f#"$ROOT"/}
 		found=0
 		while IFS= read -r line; do
 			set -f
 			first=1
+			runner=0
 			for tok in $line; do
 				tok=${tok//\"/}
 				tok=${tok//\'/}
 				if [ "$first" -eq 1 ]; then
 					case $tok in
 					if | then | elif | else | while | until | do | ! | { | command | builtin | exec | time) continue ;;
-					bash | /bin/bash | /usr/bin/bash | */bash | '$bash_bin' | sh | /bin/sh | */sh | python | python[0-9.]* | */python[0-9.]* | node | /usr/bin/node | */node) first=0 ;;
-					*) break ;;
 					esac
-				fi
-				# 路径后面紧跟 ; ) | & 时也算这个词：`if bash x.sh; then` 里的 x.sh;。
-				while :; do
+					case $tok in *-*) break ;; esac
 					case $tok in
-					*';' | *')' | *'|' | *'&') tok=${tok%?} ;;
-					*) break ;;
+					bash | /bin/bash | /usr/bin/bash | */bash | sh | /bin/sh | */sh | python | python[0-9] | python[0-9].[0-9]* | */python | */python[0-9] | */python[0-9].[0-9]* | node | /usr/bin/node | */node) runner=1 ;;
 					esac
-				done
-				tok=${tok#"\$ROOT"/}
-				if [ "$tok" = "$rel" ]; then found=1; break; fi
+					break
+				fi
 			done
 			case $opts in *f*) set -f ;; *) set +f ;; esac
+			[ "$runner" -eq 1 ] || continue
+			normalized=${line//\"/}
+			normalized=${normalized//\'/}
+			case $normalized in
+			*"\$ROOT/$rel"[!A-Za-z0-9._/-]* | *"\$ROOT/$rel") found=1 ;;
+			esac
 			[ "$found" -eq 1 ] && break
 		done <<<"$body"
 		if [ "$found" -eq 0 ]; then
@@ -2931,9 +2934,7 @@ cmd_check() {
 		cat "$WORK/pi-recommended"
 		rc=1
 	fi
-	bash_bin=/bin/bash
-	[ -x "$bash_bin" ] || bash_bin=bash
-	if "$bash_bin" "$ROOT/tests/flow-hooks.sh" >"$WORK/hooks" 2>&1; then
+	if bash "$ROOT/tests/flow-hooks.sh" >"$WORK/hooks" 2>&1; then
 		say "✓ flow 的 stage.sh 和 hooks 测试通过（$(grep -c '^✓' "$WORK/hooks") 项）"
 	else
 		say "✗ flow 的 stage.sh 和 hooks 测试未通过："

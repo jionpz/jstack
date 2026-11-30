@@ -141,6 +141,28 @@ wire "$F" 'if bash "$ROOT/tests/a.sh"; then :; fi'
 ROOT=$F
 t "路径后紧跟分号也算接入" check_tests_wired
 
+F="$T/relative-path"
+fixture "$F"
+mkfile "$F/tests/a.sh"
+wire "$F" 'bash tests/a.sh'
+ROOT=$F
+t "只写相对路径不算接入" not check_tests_wired
+
+F="$T/path-with-space"
+fixture "$F"
+mkdir -p "$F/tests/sub dir"
+mkfile "$F/tests/sub dir/a.sh"
+wire "$F" 'if command bash "$ROOT/tests/sub dir/a.sh"; then :; fi'
+ROOT=$F
+t "带空格的路径按完整路径接入" check_tests_wired
+
+F="$T/lookalike-python"
+fixture "$F"
+mkfile "$F/tests/a.sh"
+wire "$F" 'python3-not-an-interpreter "$ROOT/tests/a.sh"'
+ROOT=$F
+t "名字里带连字符的 python 变体不算解释器" not check_tests_wired
+
 F="$T/real-tree"
 ROOT=$REPO
 t "真实仓库的测试文件全部接入" check_tests_wired
