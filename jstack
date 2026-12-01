@@ -3014,7 +3014,15 @@ cmd_check() {
 		cat "$WORK/pi-recommended"
 		rc=1
 	fi
-	if /bin/bash "$ROOT/tests/flow-hooks.sh" >"$WORK/hooks" 2>&1; then
+	# 优先 /bin/bash：macOS 上 PATH 里的 bash 可能是 Homebrew 5，测不到自带 3.2 的兼容性。
+	# 没有 /bin/bash 的系统（NixOS 等）退回 PATH 里的 bash；两条都写成字面解释器开头，接线守卫才看得见。
+	hooks_rc=0
+	if [ -x /bin/bash ]; then
+		/bin/bash "$ROOT/tests/flow-hooks.sh" >"$WORK/hooks" 2>&1 || hooks_rc=$?
+	else
+		bash "$ROOT/tests/flow-hooks.sh" >"$WORK/hooks" 2>&1 || hooks_rc=$?
+	fi
+	if [ "$hooks_rc" -eq 0 ]; then
 		say "✓ flow 的 stage.sh 和 hooks 测试通过（$(grep -c '^✓' "$WORK/hooks") 项）"
 	else
 		say "✗ flow 的 stage.sh 和 hooks 测试未通过："
