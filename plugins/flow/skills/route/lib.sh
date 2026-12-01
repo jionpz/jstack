@@ -543,10 +543,14 @@ jstack_gate_missing() {
     esac
     case ",$path," in
     *,land,*)
-        if ! grep -Eq '^land commit [0-9a-fA-F]{7,64}$' "$file"; then
-            echo "land 缺少 commit SHA：先 enter land，再 land commit <SHA>"
-        elif ! git -C "$repo" cat-file -e "$(sed -n 's/^land commit //p' "$file" | tail -1)^{commit}" 2>/dev/null; then
-            echo "land commit $(sed -n 's/^land commit //p' "$file" | tail -1) 在任务仓库 ${repo} 里不存在，先用 git log 核对"
+        land_commit=$(sed -n 's/^land commit //p' "$file" | tail -1)
+        if ! printf '%s' "$land_commit" | grep -Eq '^[0-9a-fA-F]{40}$|^[0-9a-fA-F]{64}$'; then
+            echo "land 缺少完整 commit SHA（40 或 64 位十六进制）：先 enter land，再 land commit <SHA>"
+        elif [ "$(git -C "$repo" cat-file -t "$land_commit" 2>/dev/null)" != commit ]; then
+            echo "land commit ${land_commit} 在任务仓库 ${repo} 里不是提交对象，先用 git log 核对"
+        elif [ "$(printf '%s' "$land_commit" | tr 'A-F' 'a-f')" != "$(git -C "$repo" rev-parse --verify "$land_commit" 2>/dev/null)" ]; then
+            # 旧记录里 7 位十六进制串可能被同名分支解析出来；只认完整对象 id 本身。
+            echo "land commit ${land_commit} 不是完整对象 id（可能是分支名或短前缀），先在 land 阶段重记"
         fi
         if git -C "$repo" remote 2>/dev/null | grep -q .; then
             grep -Eq '^land pr https://[^ ]+' "$file" ||

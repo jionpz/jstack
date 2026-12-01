@@ -218,6 +218,48 @@ ROOT=$F
 t "嵌套函数里的引用不算接入" not check_tests_wired
 t "嵌套函数也点名文件" names_missing
 
+F="$T/hash-suffix"
+fixture "$F"
+mkfile "$F/tests/a.sh"
+mkfile "$F/tests/nested/b.py"
+wire "$F" 'command bash "$ROOT/tests/nested/b.py#old"'
+ROOT=$F
+t "路径后面粘着 #old 不算接入" not check_tests_wired
+t "带 #old 后缀时也点名文件" names_missing
+
+F="$T/python-extra"
+fixture "$F"
+mkfile "$F/tests/a.sh"
+mkfile "$F/tests/nested/b.py"
+wire "$F" 'python3.12extra "$ROOT/tests/nested/b.py"'
+ROOT=$F
+t "python3.12extra 不是解释器" not check_tests_wired
+t "解释器名带尾巴时也点名文件" names_missing
+
+F="$T/function-form"
+fixture "$F"
+mkfile "$F/tests/a.sh"
+mkfile "$F/tests/nested/b.py"
+wire "$F" 'bash "$ROOT/tests/a.sh"'
+wire "$F" 'function unused {'
+wire "$F" 'python3 -I "$ROOT/tests/nested/b.py"'
+wire "$F" '}'
+ROOT=$F
+t "function 形式定义的嵌套函数也不算接入" not check_tests_wired
+t "function 形式也点名文件" names_missing
+
+F="$T/def-with-comment"
+fixture "$F"
+mkfile "$F/tests/a.sh"
+mkfile "$F/tests/nested/b.py"
+wire "$F" 'bash "$ROOT/tests/a.sh"'
+wire "$F" 'unused() { # helper'
+wire "$F" 'python3 -I "$ROOT/tests/nested/b.py"'
+wire "$F" '}'
+ROOT=$F
+t "函数定义行带注释仍然识别为嵌套函数" not check_tests_wired
+t "带注释的嵌套函数也点名文件" names_missing
+
 F="$T/real-tree"
 ROOT=$REPO
 t "真实仓库的测试文件全部接入" check_tests_wired

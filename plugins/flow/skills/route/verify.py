@@ -98,13 +98,11 @@ def snapshot(repo, command, timeout):
 def tree(repo):
     """Content id of the working tree, uncommitted changes included.
 
-    Copies the index into a temporary file, runs `git add -A` against that copy and prints
-    `git write-tree`. The result does not depend on HEAD or on what is staged, so committing
-    the same content keeps the id and any content change alters it. The user's index is never
-    written. `assume-unchanged` / `skip-worktree` make git skip a file's working-tree changes;
-    both flags are cleared on the copy only, so such a change still alters the id. The id
-    describes the working tree only: a change staged and then reverted in the working tree is
-    not a working-tree change (land is where the commit's content has to match).
+    Rebuilds a temporary index from HEAD (file-level entries, no stat cache), marks the paths
+    that sparse checkout leaves absent as skip-worktree so they are not mistaken for deletions,
+    then runs `git add -A --sparse` against that copy and prints `git write-tree`. The result
+    describes the working tree, not the index: staged-then-reverted content does not count, and
+    committing the same content keeps the id. The user's index is never written.
     """
     def git(*args, env=None, stdin=None):
         return subprocess.run(
@@ -115,50 +113,38 @@ def tree(repo):
     index = os.fsdecode(git("rev-parse", "--git-path", "index")).strip()
     if index and not os.path.isabs(index):
         index = os.path.join(repo, index)
+    has_index = bool(index) and Path(index).is_file()
     with tempfile.TemporaryDirectory(prefix="jstack-tree-") as scratch:
         target = Path(scratch) / "index"
-        if index and Path(index).is_file():
+        if has_index:
             shutil.copyfile(index, target)
         env = {**os.environ, "GIT_INDEX_FILE": str(target)}
-        # `git ls-files -v` tags assume-unchanged entries with a lowercase letter, skip-worktree with S。
-        # 两种标记同时设置时 -v 只显示小写（s），看不出还有 skip-worktree，所以清完 assume-unchanged
-        # 要再查一次：这时只剩 skip-worktree 的条目才会显示 S。
         # -z 必须排在 --stdin 前面：update-index 读到 --stdin 时立刻按当时的设置读输入。
 
-        def clear_flags(flag, paths):
+        def update(flag, paths):
             if paths:
                 git("update-index", flag, "-z", "--stdin", env=env, stdin=b"\0".join(paths) + b"\0")
 
-        def tagged(paths, tag):
-            return [entry[2:] for entry in paths if entry[:1] == tag]
-
+        # 原索引里哪些路径是稀疏检出没出来的：`ls-files -v` 两个标记同设时只显示小写，
+        # 所以先清 assume-unchanged 再查一次，只剩下 skip-worktree 的条目才显示 S。
         entries = [entry for entry in git("ls-files", "-v", "-z", env=env).split(b"\0") if entry]
         assumed = [entry[2:] for entry in entries if entry[:1].isalpha() and entry[:1].islower()]
-        clear_flags("--no-assume-unchanged", assumed)
+        update("--no-assume-unchanged", assumed)
         entries = [entry for entry in git("ls-files", "-v", "-z", env=env).split(b"\0") if entry]
-        # 稀疏检出没检出的受跟踪路径保留 skip-worktree：清掉标记会让 add -A 把它记成删除，
-        # 快照就随检出范围变化；保留标记时索引里仍是原内容，扩缩容稀疏检出都不改变快照。
-        skipped = tagged(entries, b"S")
-        present = [path for path in skipped if os.path.exists(os.path.join(repo, os.fsdecode(path)))]
-        clear_flags("--no-skip-worktree", present)
-        # 没检出的路径 add -A 仍会记成删除，先把它们的索引条目原样留一份，add 之后再放回去。
-        absent = [path for path in skipped if path not in present]
-        restore = b""
-        if absent:
-            needle = {b"\0" + path + b"\0" for path in absent}
-            for entry in git("ls-files", "-s", "-z", env=env).split(b"\0"):
-                if entry and (b"\0" + entry.split(b"\t", 1)[-1] + b"\0") in needle:
-                    restore += entry + b"\0"
-        # 清掉标记还不够：索引里的 stat 缓存（mtime/size）和内容一致时 add 不会重算哈希，
-        # 等长改写再恢复 mtime 就会被当成没变。对这些路径强制重新归一化，按内容重算。
-        revisited = list(dict.fromkeys(assumed + present))
-        if revisited:
-            git("add", "--renormalize", "--pathspec-from-file=-", "--pathspec-file-nul",
-                env=env, stdin=b"\0".join(revisited) + b"\0")
+        skipped = {entry[2:] for entry in entries if entry[:1] == b"S"}
+        absent = sorted(path for path in skipped if not os.path.lexists(os.path.join(repo, os.fsdecode(path))))
+        if has_index:
+            head = subprocess.run(["git", "--no-optional-locks", "rev-parse", "--verify", "HEAD"],
+                                  cwd=repo, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                  stderr=subprocess.DEVNULL)
+            if head.returncode == 0:
+                # HEAD 重建：条目是完整文件级记录（稀疏索引的目录项随之展开），也没有 stat 缓存，
+                # 后面的 add 会按磁盘内容重新哈希；等长改写再恢复 mtime 也藏不住。
+                git("read-tree", "HEAD", env=env)
+                # 没检出的路径标回 skip-worktree，add 就不会把它记成删除；扩缩容稀疏检出都不改快照。
+                update("--skip-worktree", absent)
         # --sparse：稀疏检出外观测不到的未跟踪文件也要能加进来，否则 add 直接报错、快照整条失败。
         git("add", "-A", "--sparse", env=env)
-        if restore:
-            git("update-index", "-z", "--index-info", env=env, stdin=restore)
         return os.fsdecode(git("write-tree", env=env)).strip()
 
 

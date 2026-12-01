@@ -2650,7 +2650,30 @@ check_tests_wired() {
 	# 路径必须是完整的词：行里要出现 "$ROOT/tests/…" 这样的绝对路径，后面跟空白、; ) > 等边界；
 	# 只写 tests/a.sh 的相对路径、tests/a.sh.bak 这样的更长路径都不算引用了 tests/a.sh。
 	# 管道会踩 pipefail（grep -q 提前退出让前面的进程收到 SIGPIPE），所以先落到变量里再用 here-string。
-	func=$(sed -n '/^cmd_check() {$/,/^}$/p' "$ROOT/jstack")
+	func= started=0 depth=0
+	while IFS= read -r line; do
+		if [ "$started" -eq 0 ]; then
+			if [ "$line" = "cmd_check() {" ]; then started=1; func=$line; depth=1; fi
+			continue
+		fi
+		func="$func
+$line"
+		sq=0 dq=0 esc=0 i=0
+		while [ "$i" -lt "${#line}" ]; do
+			ch=${line:i:1}
+			if [ "$esc" -eq 1 ]; then esc=0
+			elif [ "$ch" = "\\" ]; then esc=1
+			elif [ "$ch" = '"' ] && [ "$sq" -eq 0 ]; then dq=$((1 - dq))
+			elif [ "$ch" = "'" ] && [ "$dq" -eq 0 ]; then sq=$((1 - sq))
+			elif [ "$sq" -eq 0 ] && [ "$dq" -eq 0 ]; then
+				if [ "$ch" = "{" ]; then depth=$((depth + 1))
+				elif [ "$ch" = "}" ]; then depth=$((depth - 1))
+				fi
+			fi
+			i=$((i + 1))
+		done
+		[ "$depth" -le 0 ] && break
+	done <"$ROOT/jstack"
 	[ -n "$func" ] || { say "✗ 在 $ROOT/jstack 里找不到 cmd_check 函数，无法核对测试接线"; return 1; }
 	# 注释按引号外的 # 判断：路径里带 # 的文件名（"valid # name.py"）不能被当成注释截断。
 	body=$(
@@ -2660,10 +2683,10 @@ check_tests_wired() {
 			# 嵌套定义的函数只有被调用才算接入；静态核对按“不算”处理（口径见 gates.md）。
 			if [ "$depth" -gt 0 ]; then
 				# 嵌套函数的收尾就是单独一行、比 cmd_check 缩进一级的 }。
-				if grep -Eq '^[[:space:]]*\}[[:space:]]*$' <<<"$line"; then depth=0; fi
+				if grep -Eq '^[[:space:]]*\}([[:space:]]*#.*)?[[:space:]]*$' <<<"$line"; then depth=0; fi
 				continue
 			fi
-			if [ "$n" -gt 1 ] && grep -Eq '^[[:space:]]*[A-Za-z_][A-Za-z0-9_]*[[:space:]]*\(\)[[:space:]]*\{[[:space:]]*$' <<<"$line"; then
+			if [ "$n" -gt 1 ] && grep -Eq '^[[:space:]]*(function[[:space:]]+[A-Za-z_][A-Za-z0-9_]*[[:space:]]*\{|[A-Za-z_][A-Za-z0-9_]*[[:space:]]*\(\)[[:space:]]*\{)([[:space:]]*#.*)?$' <<<"$line"; then
 				depth=1
 				continue
 			fi
@@ -2703,7 +2726,7 @@ check_tests_wired() {
 					esac
 					case $tok in *-*) break ;; esac
 					case $tok in
-					bash | /bin/bash | /usr/bin/bash | */bash | sh | /bin/sh | */sh | python | python[0-9] | python[0-9].[0-9]* | */python | */python[0-9] | */python[0-9].[0-9]* | node | /usr/bin/node | */node) runner=1 ;;
+					bash | /bin/bash | /usr/bin/bash | */bash | sh | /bin/sh | */sh | python | python[0-9] | python[0-9].[0-9] | python[0-9].[0-9][0-9] | */python | */python[0-9] | */python[0-9].[0-9] | */python[0-9].[0-9][0-9] | node | /usr/bin/node | */node) runner=1 ;;
 					esac
 					break
 				fi
@@ -2713,7 +2736,7 @@ check_tests_wired() {
 			normalized=${line//\"/}
 			normalized=${normalized//\'/}
 			case $normalized in
-			*[!A-Za-z0-9._/@+-]"\$ROOT/$rel"[!A-Za-z0-9._/@+-]* | *[!A-Za-z0-9._/@+-]"\$ROOT/$rel") found=1 ;;
+			*[!A-Za-z0-9._/@+#-]"\$ROOT/$rel"[!A-Za-z0-9._/@+#-]* | *[!A-Za-z0-9._/@+#-]"\$ROOT/$rel") found=1 ;;
 			esac
 			[ "$found" -eq 1 ] && break
 		done <<<"$body"
