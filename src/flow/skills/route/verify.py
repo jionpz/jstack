@@ -125,24 +125,56 @@ def tree(repo):
             if paths:
                 git("update-index", flag, "-z", "--stdin", env=env, stdin=b"\0".join(paths) + b"\0")
 
-        # 原索引里哪些路径是稀疏检出没出来的：`ls-files -v` 两个标记同设时只显示小写，
-        # 所以先清 assume-unchanged 再查一次，只剩下 skip-worktree 的条目才显示 S。
-        entries = [entry for entry in git("ls-files", "-v", "-z", env=env).split(b"\0") if entry]
-        assumed = [entry[2:] for entry in entries if entry[:1].isalpha() and entry[:1].islower()]
-        update("--no-assume-unchanged", assumed)
-        entries = [entry for entry in git("ls-files", "-v", "-z", env=env).split(b"\0") if entry]
-        skipped = {entry[2:] for entry in entries if entry[:1] == b"S"}
-        absent = sorted(path for path in skipped if not os.path.lexists(os.path.join(repo, os.fsdecode(path))))
+        head_ok = False
+        absent = []
         if has_index:
             head = subprocess.run(["git", "--no-optional-locks", "rev-parse", "--verify", "HEAD"],
                                   cwd=repo, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                   stderr=subprocess.DEVNULL)
             if head.returncode == 0:
-                # HEAD 重建：条目是完整文件级记录（稀疏索引的目录项随之展开），也没有 stat 缓存，
-                # 后面的 add 会按磁盘内容重新哈希；等长改写再恢复 mtime 也藏不住。
-                git("read-tree", "HEAD", env=env)
-                # 没检出的路径标回 skip-worktree，add 就不会把它记成删除；扩缩容稀疏检出都不改快照。
-                update("--skip-worktree", absent)
+                head_ok = True
+                # 稀疏检出没检出的路径由稀疏规则判断，不看索引：`git rm --cached` 一个没检出的
+                # 路径不该让快照把工作树里本来就没有的文件记成删除。
+                patterns = []
+                try:
+                    sparse_on = os.fsdecode(git("config", "--bool", "core.sparseCheckout",
+                                                env=env)).strip() == "true"
+                except subprocess.CalledProcessError:
+                    sparse_on = False
+                if sparse_on:
+                    info = os.fsdecode(git("rev-parse", "--git-path", "info/sparse-checkout",
+                                           env=env)).strip()
+                    if not os.path.isabs(info):
+                        info = os.path.join(repo, info)
+                    try:
+                        patterns = [line for line in Path(info).read_text(encoding="utf-8").splitlines() if line]
+                    except OSError:
+                        patterns = []
+                # 锥形模式的产物是「/* + 每个目录的正向条目 + !parent/*/」；一个路径只有在它的
+                # 每一级父目录都被正向列出来时才算“应该检出”，否则是稀疏范围外，不算删除。
+                cones = {line.lstrip("/") for line in patterns if line.startswith("/") and line.endswith("/")}
+                root_files = "/*" in patterns
+
+                def in_cone(path):
+                    if not cones and not root_files:
+                        return True  # 没开稀疏检出：不在工作树里就是删除了
+                    text = os.fsdecode(path)
+                    parts = text.split("/")
+                    if len(parts) == 1:
+                        return root_files
+                    return all("/".join(parts[:index]) + "/" in cones for index in range(1, len(parts)))
+
+                tracked_paths = [entry for entry in git("ls-tree", "-r", "-z", "--name-only", "HEAD",
+                                                        env=env).split(b"\0") if entry]
+                absent = sorted(path for path in tracked_paths
+                                if not os.path.lexists(os.path.join(repo, os.fsdecode(path)))
+                                and not in_cone(path))
+        if head_ok:
+            # HEAD 重建：条目是完整文件级记录（稀疏索引的目录项随之展开），也没有 stat 缓存，
+            # 后面的 add 会按磁盘内容重新哈希；等长改写再恢复 mtime 也藏不住。
+            git("read-tree", "HEAD", env=env)
+            # 没检出的路径标回 skip-worktree，add 就不会把它记成删除；扩缩容稀疏检出都不改快照。
+            update("--skip-worktree", absent)
         # --sparse：稀疏检出外观测不到的未跟踪文件也要能加进来，否则 add 直接报错、快照整条失败。
         git("add", "-A", "--sparse", env=env)
         return os.fsdecode(git("write-tree", env=env)).strip()

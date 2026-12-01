@@ -42,7 +42,7 @@
 #   ./jstack doctor [--json] [--no-fail] [--repo <dir>]  只读列出各 harness × 作用域的安装、版本、来源与 lock 状态
 #   ./jstack runs [--repo <dir>] [--decision <text>] [--limit N] [--json] [--show <run-id>]
 #                                                  列出任务运行记录；完成和未完成的都有路径、证据与默认决定
-#   ./jstack report <run-id>                        在当前仓库重试发布已保存的收尾摘要
+#   ./jstack report <run-id>                        按运行记录里的仓库重试发布已保存的收尾摘要
 #   ./jstack retire trellis [--repo <dir>] [--task-map <file>] [--json] [--apply]
 #                                                  先预览 Trellis 清退，--apply 应用已通过检查的项目变更
 #   ./jstack managed-export [--root <dir>] [--route] [--ticket-id ID ...] [--with-stage-tiers]
@@ -3011,7 +3011,7 @@ cmd_check() {
 		cat "$WORK/pi-recommended"
 		rc=1
 	fi
-	if bash "$ROOT/tests/flow-hooks.sh" >"$WORK/hooks" 2>&1; then
+	if /bin/bash "$ROOT/tests/flow-hooks.sh" >"$WORK/hooks" 2>&1; then
 		say "✓ flow 的 stage.sh 和 hooks 测试通过（$(grep -c '^✓' "$WORK/hooks") 项）"
 	else
 		say "✗ flow 的 stage.sh 和 hooks 测试未通过："

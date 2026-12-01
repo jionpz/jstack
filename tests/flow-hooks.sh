@@ -1094,6 +1094,8 @@ t "凭据对应当前代码树后可结束" changed_stage end
 changed_fixture sparse-exec clarify,execute
 git -C "$CHANGED_REPO" sparse-checkout set --cone src/one >/dev/null 2>&1
 t "只改稀疏检出范围不算代码改动" silent changed_stop
+git -C "$CHANGED_REPO" rm --cached --sparse src/two/item.txt >/dev/null 2>&1
+t "把没检出的路径移出索引也不算代码改动" silent changed_stop
 
 changed_fixture changed-noreview execute,verify,review,land,archive
 printf 'task change\n' >"$CHANGED_REPO/src/one/item.txt"

@@ -484,7 +484,7 @@ jstack_run_verify() {
 # An unscoped evidence line from an older session is intentionally insufficient.
 # Hook and CLI call the same function so Stop and end cannot disagree.
 jstack_gate_missing() {
-    local file=$1 mode=${2:-wait} path stage repo tree verify_result verify_status
+    local file=$1 mode=${2:-wait} path stage repo tree verify_result verify_status land_commit
     [ -f "$file" ] || return 0
     path=$(jstack_get path "$file")
     stage=$(jstack_get stage "$file")
