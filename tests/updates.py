@@ -106,6 +106,6 @@ def cli():
 cli()
 with tempfile.TemporaryDirectory() as directory:
     workspace = Path(directory).resolve()
-    with patch.dict(os.environ, {"XDG_CACHE_HOME": str(workspace / "cache"), "JSTACK_STATE_DIR": str(workspace / "sessions")}):
+    with patch.dict(os.environ, {"JSTACK_STATE_DIR": str(workspace / "sessions")}):
         exercise(workspace)
 print("升级检查：CLI、旧 lock、相同、领先、分叉、无记录、离线通过")

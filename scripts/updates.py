@@ -1,12 +1,10 @@
 import argparse
-import hashlib
 import json
 import os
 from pathlib import Path
 import re
 import subprocess
 import sys
-import tempfile
 import time
 
 
@@ -118,26 +116,6 @@ def compare(source, installed, release):
     raise ValueError("本地 JStack 历史不足以确认版本关系")
 
 
-def cache_path(repo):
-    key = hashlib.sha256(os.fsencode(repo)).hexdigest()
-    base = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
-    return base / "jstack" / "updates" / f"{key}.json"
-
-
-def save_result(repo, result):
-    path = cache_path(repo)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    pending = None
-    try:
-        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as stream:
-            pending = Path(stream.name)
-            json.dump(result, stream, ensure_ascii=False)
-        os.replace(pending, path)
-    finally:
-        if pending is not None:
-            pending.unlink(missing_ok=True)
-
-
 def check(source, repo, json_output):
     result = {"status": "unknown", "installed": None, "release": None, "checked_at": int(time.time())}
     try:
@@ -150,11 +128,6 @@ def check(source, repo, json_output):
         result["reason"] = "无法获取官方稳定发布或读取本地 Git 历史"
     except (AttributeError, TypeError, ValueError) as error:
         result["reason"] = str(error)
-    try:
-        save_result(repo, result)
-    except OSError:
-        print("jstack: 无法保存本机升级检查结果", file=sys.stderr)
-
     if json_output:
         print(json.dumps(result, ensure_ascii=False))
     elif result["status"] == "unknown":
