@@ -63,13 +63,13 @@ Claude Code 有 `--scope project`，其余 harness 只有用户级安装；四�
 
 从 Git checkout 安装时，lock 写入完整的 `jstack.commit`。`doctor` 在当前 JStack 安装源的本地 Git 历史中验证该提交，旧 lock 的短 SHA 也可验证。浅克隆或其他来源缺少该对象时会报告无法验证。上游仓库 URL 与 SHA 分别保存在 `upstream_repositories` 和 `upstream` 中。
 
-从官方仓库的干净 tag checkout 安装时，lock 可同时记录本地 `jstack.tag`。`updates` 从官方稳定 Release 独立解析目标提交，用本地 Git 历史判断版本关系。安装与 lock 一致仍由 `doctor` 判断。会话提示只读取本机最近的已确认检查结果。
+从官方仓库的干净 tag checkout 安装时，lock 可同时记录本地 `jstack.tag`。`jstack doctor --updates` 从官方稳定 Release 独立解析目标提交，用本地 Git 历史判断版本关系。安装与 lock 一致仍由普通 `doctor` 判断；prompt hook 不再读取检查结果或注入升级提醒。
 
 ### 4. 两级配置，单一来源
 
 | 层 | 文件 | 只放 | 不放 |
 |---|---|---|---|
-| 用户级 | `~/.jstack/config.json` | 跨仓库不变项：模型分层（premium / bulk / 角色覆盖）、预算与并发上限、通知字段（留给 #13） | 任何仓库相关内容 |
+| 用户级 | `~/.jstack/config.json` | 跨仓库不变项：通知字段（留给 #13） | 任何仓库相关内容；模型与预算（ADR-0009） |
 | 仓库级 | `<repo>/.jstack/config.json` | 随仓库变化项：tracker、领域文档位置、must-stop 开关及规则、阶段表文件、验证命令 | 模型名、provider、凭据 |
 
 - 格式统一为 JSON：`jq` 已是运行时依赖，不引入 YAML 解析器。
@@ -77,7 +77,7 @@ Claude Code 有 `--scope project`，其余 harness 只有用户级安装；四�
 - 字段表是 `docs/agents/jstack-config.md`，每个字段写明归属、默认值和读取方。
 - **模型名只出现在用户级**。仓库级配置里出现 `models` 视为错误，`./jstack check` 拒绝，避免把数据流向写进业务仓库。
 - **阶段表只有一个覆盖机制**：`stages_file` 指向一份同格式的表，整表替换。按阶段合并 provider 的写法被否——同一种需求两套机制，还要处理"覆盖后阶段的产出与门禁从哪来"的歧义；整表文件共用同一份解析器和校验，换提供者、加阶段、删阶段都只改一个文件。route 生成路线时丢掉表里不存在的阶段。
-- 现有 `~/.config/jstack/models.json` 是过渡形态：`./jstack models` 在新文件不存在时自动迁移并备份旧文件，写入一律落到 `~/.jstack/config.json` 的 `models` 段（#24 已落地，旧路径保留只读兼容一个版本周期）。
+- `~/.config/jstack/models.json` 是旧版 `jstack models` 的过渡文件；该命令已删除（ADR-0009），jstack 不再读取或迁移它。
 
 ### 5. 不新建第五套安装器
 
@@ -89,7 +89,7 @@ flow 的三个 hook（阶段注入、Stop 证据、must-stop guard）目前有 C
 
 ### 7. 模型变更仍是数据流向变更
 
-`install` 和 `doctor` 永不修改模型映射；只有 `./jstack models apply` 写各 harness 的模型配置，且按全局红线在落地前取得用户确认（ADR-0003 的 Consequences 不变）。
+`install` 和 `doctor` 不写模型映射；jstack 不再有写各 harness 模型配置的命令，模型由 harness 和用户决定（ADR-0009）。
 
 ## 字段表（摘要，完整版见 docs/agents/jstack-config.md）
 
@@ -100,10 +100,9 @@ flow 的三个 hook（阶段注入、Stop 证据、must-stop guard）目前有 C
 | must-stop 开关与追加规则 | 仓库级 `must_stop_enabled` 和 `must_stop[]` |
 | 阶段表（整表替换：换提供者、加阶段、删阶段） | 仓库级 `stages_file` |
 | 项目验证命令 | 仓库级 `verify` |
-| 模型分层与角色映射 | 用户级 `models` |
-| 预算 / 并发上限 | 用户级 `budget` |
+| 模型分层与角色映射 | harness 与用户；jstack 不再配置（ADR-0009） |
 | 通知渠道（预留） | 用户级 `notifications` |
-| 各 harness 的模型规则文件（`~/.claude/rules/pstack-models.md`、`~/.cursor/rules/pstack-models.mdc`、Pi/OMP rules） | 由用户级 `models` 生成，不单独维护 |
+| 各 harness 的模型规则文件（`~/.claude/rules/pstack-models.md`、`~/.cursor/rules/pstack-models.mdc`、Pi/OMP rules） | 旧版生成的遗留文件，不再更新；`doctor` 提示可手动清理 |
 | `docs/agents/*.md`、`CLAUDE.md` 的 `## Agent skills` | 保留为 spec 上游可读的 prose；jstack 脚本以仓库级配置为准，`doctor` 报告两者不一致 |
 
 ## 待验证事实

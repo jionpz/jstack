@@ -6,33 +6,28 @@
 
 | 层 | 路径 | 内容 |
 |---|---|---|
-| 用户级 | `~/.jstack/config.json` | 跨仓库不变项（模型、预算、通知预留） |
+| 用户级 | `~/.jstack/config.json` | 跨仓库不变项（目前只有通知预留；模型与预算自 #139 起删除） |
 | 仓库级 | `<repo>/.jstack/config.json` | 随仓库变化项（tracker、文档位置、must-stop、阶段表、验证命令） |
 
-> 实现状态：**仓库级**字段（`tracker`、`domain_docs`、`must_stop`、`stages_file`、`verify`）自 #23 起由 flow 的 `lib.sh` / `stage.sh` / `locate.sh` / `guard.sh` / `prompt.sh` 读取；**用户级**字段自 #24 起由 `./jstack models` 读写 `~/.jstack/config.json`，并生成四个 harness 的模型规则文件。旧 `~/.config/jstack/models.json` 在第一次运行 `models` 时自动迁移并备份。
+> 实现状态：**仓库级**字段（`tracker`、`domain_docs`、`must_stop`、`stages_file`、`verify`）自 #23 起由 flow 的 `lib.sh` / `stage.sh` / `locate.sh` / `guard.sh` / `prompt.sh` 读取；**用户级**的 `models` / `budget` 自 #139 起删除，`jstack models` 不再存在。旧的 `~/.jstack/config.json` 里如果还留着这两段，jstack 忽略它们，不迁移也不删除。
 
 ## 解析规则
 
 - 仓库根：从当前目录向上找第一个含 `.jstack/config.json` 的目录；找不到再找 `.git`，以它为仓库根。`JSTACK_REPO` 环境变量优先（测试与 CI 用）。
-- 用户级路径：`$JSTACK_USER_CONFIG`，默认 `~/.jstack/config.json`。旧路径 `~/.config/jstack/models.json` 在新文件不存在时自动迁移（`harnesses` 段改名为 `models`，`budget` 原样保留），旧文件备份为 `models.json.bak-migrate-<时间>` 后保留；新文件存在后不再读旧文件。
+- 用户级路径：`$JSTACK_USER_CONFIG`，默认 `~/.jstack/config.json`。旧路径 `~/.config/jstack/models.json` 是已删除的 `jstack models` 遗留文件，jstack 不再读取、迁移或更新它。
 - 合并：仓库级覆盖用户级；数组字段整体覆盖，不做拼接。缺省值见各表。
 - 读取失败（JSON 非法、类型错误）：`./jstack check` 报错；flow hooks 在每轮提示里打一行醒目警告，guard 继续只按内置清单拦截。降级是显式的——用户每轮都能看到"仓库级 must-stop 追加项未生效"，修好后自动恢复。`./jstack doctor` 只核对安装矩阵与 lock，不读仓库级配置。
 
 ## 用户级 `~/.jstack/config.json`
 
+模型与预算已交回 harness（ADR-0009）。jstack 不再读用户级的 `models` 或 `budget`；老文件里的这两段保留原样，不会被更新。
+
 | 字段 | 类型 | 默认 | 读取方 | 说明 |
 |---|---|---|---|---|
-| `models.<harness>.premium` | string | 无（必填才有分层） | `jstack models apply/status` | 高级模型 id，可带 `[1m]` 与 `:effort` 后缀；`<harness>` 取 `claude-code`、`cursor`、`omp`、`pi` |
-| `models.<harness>.bulk` | string[2] | 无 | `jstack models apply/status`；`evals/run.sh` 在没给 `--model` 时取 `claude-code` 的 `bulk[0]` 作默认 | 两个无限模型；`bulk[0]` 给 `sonnet`/判断降级，`bulk[1]` 给 `haiku`/`SMALL_FAST` |
-| `models.<harness>.roles` | object | pstack 角色表及阶段表的 flow 角色 | 同上 | 角色 → `premium` \| `bulk` \| `bulk0` \| `bulk1` 的覆盖，只写要改的行；值可以是逗号分隔的字符串或数组，`bulk` 等同 `bulk0` |
-| `budget.premium_daily_tokens` | number \| null | `null` | `jstack models status/apply` | premium 当日 token 上限；超限时判断类角色降级到 `bulk0` |
-| `budget.premium_concurrency` | number \| null | `null` | 同上 | premium 并发上限（AnyRouter 这类不能并发的 provider 用） |
 | `notifications.channel` | string \| null | `null` | 预留（#13） | 只占位，不实现；实现前写入即报"未支持" |
 | `notifications.target` | string \| null | `null` | 预留（#13） | 同上 |
 
-`models` 里出现未知 harness 名不算错误（向前兼容），`apply` 遇到未实现的 harness 只打印角色表。
-
-[阶段表](../../src/flow/skills/route/stages.md)中的 `Tier` 为每个阶段声明工作和裁决层级。工作角色采用 `flow <阶段>`，规模判断用 `flow route`。有裁决层级时另生成 `flow <阶段> gate`，例如 `flow review gate`。`models status` 按 harness 列出应用角色覆盖和预算降级后使用 premium 的 flow 角色。角色声明本身是供调用方使用的配置，阶段执行仍由现有提供者驱动。
+各 harness 怎么绑定 `work` / `gate` 两层，见[模型分层](../harness/models.md)。
 
 ## 仓库级 `<repo>/.jstack/config.json`
 
@@ -52,7 +47,7 @@
 
 禁用键（出现即 `./jstack check` 报错）：
 
-- `models`、`provider`、`api_key` 一类：模型与凭据只在用户级。
+- `models`、`provider`、`api_key` 一类：模型与凭据不写进 jstack 配置；模型由 harness 选择。
 - `install`、`scope`：安装参数属于命令行，不写进配置。
 
 ## 与现有文件的关系
@@ -62,7 +57,7 @@
 | `docs/agents/issue-tracker.md` | 面向 spec 上游的 prose，保留。jstack 脚本读仓库级 `tracker`；两者矛盾时以配置为准（doctor 不检查这层） |
 | `docs/agents/domain.md` | 保留；`domain_docs.*` 路径与它描述的位置应一致 |
 | `CLAUDE.md` 的 `## Agent skills` 段 | 保留为入口说明；内容应与 `tracker` / `docs` 一致（doctor 只核对安装矩阵，不读这段） |
-| `~/.claude/rules/pstack-models.md`、`~/.cursor/rules/pstack-models.mdc`、`~/.omp/agent/rules/pstack-models.md`、`~/.omp/agent/config.yml` 的 `modelRoles` 块、`~/.pi/agent/AGENTS.md` 的角色表块 | 全部由用户级 `models` 生成，禁止手改；`./jstack models apply` 是唯一写入方。Pi/OMP 的共享文件只改 `jstack:models` 标记块，块外不碰；首次写入前确认（`--yes` 跳过），写前备份 |
+| `~/.claude/rules/pstack-models.md`、`~/.cursor/rules/pstack-models.mdc`、`~/.omp/agent/rules/pstack-models.md`、`~/.omp/agent/config.yml` 的 `modelRoles` 块、`~/.pi/agent/AGENTS.md` 的角色表块 | 旧版 `jstack models` 生成的文件，自 #139 起不再更新；`./jstack doctor` 会提示，确认不需要后手动清理。pstack 的 `/setup-pstack` 仍可写它自己的规则文件 |
 | `src/flow/skills/route/stages.md`、`must-stop.md` | 插件内置的默认值；仓库级 `stages_file` 整表替换阶段表，`must_stop` 在读取时追加，都不改插件文件 |
 | `.jstack/vendor/`、`.jstack/lock.json` | 项目级安装的产物，只能由 `./jstack install --all --scope project` 写入；`./jstack doctor` 核对版本、vendor 树哈希和入口链接。不要手改 |
 | `.claude/settings.json`、`.cursor/hooks.json` | 项目级安装写入的 harness hooks：只追加 flow 的三类门禁（提示、guard、Stop），按 `.jstack/vendor/plugins/flow` 路径去重，文件里的其它 hooks 保留。guard 在 Claude/Codex 占 shell 与编辑工具两个 matcher，在 Cursor 占 `beforeShellExecution` 和 `preToolUse`；文件里其它 hooks 保留 |
@@ -74,13 +69,7 @@
 
 ```json
 {
-  "models": {
-    "claude-code": {
-      "premium": "anyrouter/claude-opus-5-5[1m]",
-      "bulk": ["opencode-go/deepseek-v4.1-flash:max", "opencode-go/deepseek-v4.1-flash:xhigh"]
-    }
-  },
-  "budget": { "premium_daily_tokens": null, "premium_concurrency": null }
+  "notifications": { "channel": null, "target": null }
 }
 ```
 

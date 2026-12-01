@@ -16,8 +16,7 @@
 # JSTACK_EVAL_TIMEOUT（每轮秒数，默认 1800）、JSTACK_EVAL_KILL_GRACE（超时后 TERM 到 KILL 的秒数，默认 10）、
 # JSTACK_PREMIUM_MODELS（premium 模型名正则）。测试还可以覆盖 JSTACK_EVAL_RESULTS、
 # JSTACK_EVAL_REPORTS、JSTACK_EVAL_SCRATCH，避免写仓库里的基线。
-# 不传 --model 时 Claude 用用户级配置（~/.jstack/config.json，旧 ~/.config/jstack/models.json）
-# 里 claude-code 的 bulk[0]；读不到就拒绝运行，不跟随 Claude Code 的默认模型。Pi 从不猜模型。
+# 不传 --model 时不再从用户配置猜模型；两个 harness 都必须显式传 --model。
 set -euo pipefail
 # 变量后紧跟中文标点时必须写成 ${VAR}（macOS bash 3.2 会把标点首字节算进变量名）。
 
@@ -142,22 +141,6 @@ say() { printf '%s\n' "$*"; }
 usage() { sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; }
 is_uint() { case $1 in '' | *[!0-9]*) return 1 ;; esac; }
 
-# 用户级配置：新路径优先，旧 models.json 兜底（还没运行过 models 迁移时）。
-user_config() {
-	local cfg=${JSTACK_USER_CONFIG:-$HOME/.jstack/config.json}
-	if [ -f "$cfg" ]; then printf '%s\n' "$cfg"; return 0; fi
-	cfg=$HOME/.config/jstack/models.json
-	[ -f "$cfg" ] && { printf '%s\n' "$cfg"; return 0; }
-	return 1
-}
-
-# 没给 --model 时的默认模型：用户级配置里 claude-code 的 bulk[0]。
-# 读不到就返回空，由 cmd_run 拒绝运行，避免跟随 Claude Code 默认模型跑到 premium。
-default_model() {
-	local cfg
-	cfg=$(user_config) || return 1
-	jq -r '(.models // .harnesses // {})["claude-code"].bulk[0] // empty' "$cfg" 2>/dev/null
-}
 cleanup() { [ -z "$SANDBOX" ] || [ -n "$KEEP" ] || rm -rf "$SANDBOX"; }
 trap cleanup EXIT
 
@@ -600,13 +583,8 @@ cmd_run() {
 		[ -n "$MODEL" ] || die "Pi 必须显式传 --model；runner 不读用户配置，也不跟随 Pi 的默认模型"
 		say "模型 ${MODEL}（--model，provider ${PROVIDER:-未指定}，thinking ${THINKING:-默认}）"
 	else
-		if [ -z "$MODEL" ]; then
-			MODEL=$(default_model || true)
-			[ -n "$MODEL" ] || die "没有 --model，也读不到用户级配置里的 models.claude-code.bulk[0]；显式传 --model，或先运行 ./jstack models set"
-			say "模型 ${MODEL}（用户级配置的 claude-code.bulk[0]）"
-		else
-			say "模型 ${MODEL}（--model）"
-		fi
+		[ -n "$MODEL" ] || die "必须显式传 --model；runner 不读用户配置，也不跟随 Claude Code 的默认模型"
+		say "模型 ${MODEL}（--model）"
 	fi
 	explicit_tasks=$#
 	pick_tasks "$@"

@@ -4,7 +4,7 @@
     "name": "jionpz"
   },
   "metadata": {
-    "description": "jionpz 的 AI 工程工作流：flow 提供 route、execute、review、archive 四个阶段 skill，默认由 flow:execute 执行、flow:review 审查；spec 负责需求澄清和任务拆解，pstack:poteto-mode 可替代 flow:execute 承担多 ticket 或多天工作。pstack 和 spec 都锁定上游提交，另加 jstack 补丁。"
+    "description": "jionpz 的 AI 工程工作流：flow 提供 route、execute、verify、review、land、archive 六个阶段 skill，默认由 flow:execute 执行、flow:review 审查；spec 负责需求澄清和任务拆解，pstack:poteto-mode 可替代 flow:execute 承担多 ticket 或多天工作。pstack 和 spec 都锁定上游提交，另加 jstack 补丁。"
   },
   "plugins": [
     {

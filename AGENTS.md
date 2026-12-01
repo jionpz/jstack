@@ -6,7 +6,7 @@ jstack 是用户长期维护的整条 AI 开发工作流。flow 定义工作流�
 
 - `pstack`：原版 pstack（Lauren Tan）的 Claude Code 版，源码 vendor 自 cursor/plugins 的 `harness/pstack/claude-code`。Cursor 版由 `./jstack build` 从这棵树转换生成，规则在 `patches/pstack-cursor/`。
 - `spec`：Matt Pocock skills 里负责需求澄清和任务拆解的几个，vendor 自 mattpocock/skills。产出交给 execute 阶段的提供者（默认 `flow:execute`，多 ticket 或多天工作时是 `pstack:poteto-mode`）。
-- `flow`：jstack 自己写的衔接层，有 `route`、`execute`、`review` 和 `archive` 四个 skill：`route` 按 `src/flow/skills/route/stages.md` 的阶段表驱动任务走完全部阶段，把每个阶段交给表里的提供者；`execute` 是 execute 阶段的默认提供者（精简执行入口，不派子代理），`pstack:poteto-mode` 保留为多 ticket / 多天工作的替代提供者；`review` 是 review 阶段的默认提供者（主会话内重读 diff、修掉或驳回发现），`pstack:interrogate` / `pstack:swarm` 只在设计有争议、碰必须停清单或用户要求时运行；`archive` 收尾。没有上游，源码在 `src/flow/`，直接改源码再 `./jstack build`。
+- `flow`：jstack 自己写的衔接层，有 `route`、`execute`、`verify`、`review`、`land` 和 `archive` 六个 skill：`route` 按 `src/flow/skills/route/stages.md` 的阶段表驱动任务走完全部阶段，把每个阶段交给表里的提供者；`execute` 是 execute 阶段的默认提供者（精简执行入口，不派子代理），`pstack:poteto-mode` 保留为多 ticket / 多天工作的替代提供者；`verify` 是 verify 阶段的默认提供者（新上下文验证），`review` 是 review 阶段的默认提供者（主会话内重读 diff、修掉或驳回发现），`land` 负责推送、PR 和停在 PR-ready，`pstack:interrogate` / `pstack:swarm` 只在设计有争议、碰必须停清单或用户要求时运行；`archive` 收尾。没有上游，源码在 `src/flow/`，直接改源码再 `./jstack build`。
 
 - `upstream/<插件>/` 是上游原样副本，只能由 `./jstack sync <插件>` 写入。`pstack`（Claude Code 版）是整棵树；spec 只取 `jstack` 脚本里 `PICK` 列出的文件和目录。Cursor 版 pstack 没有独立上游。
 - `plugins/<插件>/` 是构建产物，只能由 `./jstack build` 写入。`plugins/pstack-cursor/` 是 `plugins/pstack` 的 Cursor 转换产物，不进 Claude marketplace；转换规则和替换文件在 `patches/pstack-cursor/`，`check` 会核对每条规则都命中差异、转换只改动规则覆盖的文件。`./jstack install-cursor` 把 pstack、spec、flow 三个产物整棵复制到 Cursor 的本地插件目录。Cursor 的本地插件加载器拒绝指向 `~/.cursor/plugins/local` 之外的符号链接，所以这里只复制。
@@ -21,7 +21,7 @@ jstack 是用户长期维护的整条 AI 开发工作流。flow 定义工作流�
 - spec 只收需求澄清和任务拆解。不要收 `implement`、`implement-spec`、`ask-matt` 这类实现编排，它们会和 `poteto-mode` 抢主编排。增删 skill 时，`jstack` 的 `PICK` 和 `patches/spec/0001` 的 `skills` 清单要一起改；漏掉被调用的 skill 时 `./jstack check` 会报。
 - 提交前必须让 `./jstack check` 全部通过。改了 adapter、安装方式、manifest 或 Pi package 时，再跑 `./jstack check --smoke`（或 `./jstack smoke all`）：它会启动本机已装的 Pi、OMP、Cursor 做 headless 验收，没装的 harness 自动跳过。smoke 会消耗 token，不是每次提交的硬性门禁，但发布前必须跑过。
 - `./jstack check` 验证 `evals/tasks` 在初始状态失败、应用参考解后通过。发现评测问题时，单独开 GitHub issue 并附复现步骤。
-- 模型分层只由 `~/.jstack/config.json` 的 `models` 段决定（旧 `~/.config/jstack/models.json` 自动迁移并备份）。改模型选择用 `./jstack models set`，不要在 skill 或规则文件里写死模型；改 `apply` 生成的规则格式后跑 `./jstack check`（models 项会在临时 HOME 里核对四个 harness、标记块合并、首次确认、迁移备份、幂等、dry-run 和预算降级）。
+- 模型由 harness 和用户决定，jstack 不写用户级模型配置：`jstack models` 已删除，ADR-0003 的 `work` / `gate` 两层语义保留，各 harness 的绑定点写在 `docs/harness/models.md`（ADR-0009）。不要在任何 skill 或规则文件里写死具体模型；`flow:verify` 缺独立模型映射不算 blocked，报告里写明实际使用的模型。
 - 根目录 `package.json` 是 Pi package manifest，`pi.skills` 必须覆盖 `plugins/pstack/skills`、`plugins/spec/skills`、`plugins/flow/skills`，`pi.extensions` 必须指向 `./plugins/flow/extensions/pi.ts`；`./jstack check` 会核对。
 - 同步上游后，用 `git diff -- upstream/` 看上游改了什么。如果上游已经修好某个补丁对应的问题，就删掉那个补丁。
 - route 的阶段和每个阶段的提供者只写在 `src/flow/skills/route/stages.md`，`locate.sh` 从那张表读提供者，不写死 skill 名。上游改了 skill 名，或要换掉某个阶段的提供者，只改表里那一格；只有安装目录布局变了才改 locate.sh。`./jstack check` 会在 7 种安装布局下核对表里每个提供者都找得到。
