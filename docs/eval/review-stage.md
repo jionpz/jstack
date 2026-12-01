@@ -1,5 +1,7 @@
 # review 阶段对比：#37
 
+> 历史记录：must-stop / guard 已在 #138 删除，本文保留当时的评测结论与流程描述。
+
 2026-11-09。用 `./jstack eval` 比较 review 阶段的默认行为：改动前 route 在每个 review 阶段跑 `pstack:interrogate`（arena 扇出 2 个对抗审查子代理），改动后默认跑 `flow:review`（主会话自审、修掉或驳回发现并记录证据），interrogate 只在设计有争议、改动碰 must-stop、或用户要求时运行。结论是**改**。
 
 ## 方法

@@ -199,8 +199,6 @@ with tempfile.TemporaryDirectory(prefix="jstack project clone ") as temporary:
             command_for = {
                 "prompt": hooks.get("hooks", {}).get("UserPromptSubmit", [{}])[0]
                 .get("hooks", [{}])[0].get("command", ""),
-                "guard": hooks.get("hooks", {}).get("PreToolUse", [{}])[0]
-                .get("hooks", [{}])[0].get("command", ""),
                 "stop": hooks.get("hooks", {}).get("Stop", [{}])[0]
                 .get("hooks", [{}])[0].get("command", ""),
             }
@@ -217,12 +215,6 @@ with tempfile.TemporaryDirectory(prefix="jstack project clone ") as temporary:
                     '{"session_id":"clone-session","turn_id":"prompt-turn",'
                     '"hook_event_name":"UserPromptSubmit"}\n',
                     lambda payload: "hookSpecificOutput" in payload,
-                ),
-                "guard": (
-                    '{"session_id":"clone-session","turn_id":"guard-turn",'
-                    '"hook_event_name":"PreToolUse","tool_name":"Bash",'
-                    '"tool_input":{"command":"rm -rf synthetic-safe-target"}}\n',
-                    lambda payload: payload.get("hookSpecificOutput", {}).get("permissionDecision") == "deny",
                 ),
                 "stop": (
                     '{"session_id":"clone-session","turn_id":"stop-turn",'

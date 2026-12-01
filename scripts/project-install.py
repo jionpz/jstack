@@ -46,11 +46,15 @@ PI_SOURCE = re.compile(r"npm:@tintinweb/pi-subagents@\d+\.\d+\.\d+(?:[-+][\w.+-]
 SHA256 = re.compile(r"[0-9a-f]{64}")
 HOOK_EVENTS = {
     "prompt": (("UserPromptSubmit", {}, "beforeSubmitPrompt"),),
-    "guard": (
-        ("PreToolUse", {"matcher": "Bash"}, "beforeShellExecution"),
-        ("PreToolUse", {"matcher": "Write|Edit|MultiEdit|NotebookEdit"}, "preToolUse"),
-    ),
     "stop": (("Stop", {}, "stop"),),
+}
+LEGACY_GUARD_TARGETS = {
+    ".claude/settings.json": (
+        ("PreToolUse", {"matcher": "Bash"}),
+        ("PreToolUse", {"matcher": "Write|Edit|MultiEdit|NotebookEdit"}),
+    ),
+    ".cursor/hooks.json": (("beforeShellExecution", {}), ("preToolUse", {})),
+    ".codex/hooks.json": (("PreToolUse", {"matcher": "Bash"}), ("PreToolUse", {"matcher": "apply_patch"})),
 }
 MISSING = object()
 
@@ -287,13 +291,7 @@ def check_hook_targets(repo):
 
 
 def hook_targets(path, script):
-    targets = HOOK_EVENTS[script]
-    if path == CODEX_HOOKS and script == "guard":
-        return (
-            ("PreToolUse", {"matcher": "Bash"}, "beforeShellExecution"),
-            ("PreToolUse", {"matcher": "apply_patch"}, "preToolUse"),
-        )
-    return targets
+    return HOOK_EVENTS[script]
 
 
 def owned_hook_forms(path):
@@ -360,11 +358,13 @@ def validate_proof(path, proof):
         return
     forms = list(owned_hook_forms(path))
     counts = [sum(fragment in options for fragment in fragments) for options in forms]
-    required = [count for count, options in zip(counts, forms) if not optional_guard(path, options[0])]
-    if sum(counts) != len(fragments) or any(count > 1 for count in counts) or any(count != 1 for count in required):
+    unknown = [fragment for fragment in fragments
+               if not any(fragment in options for options in forms) and not legacy_guard_fragment(path, fragment)]
+    if unknown or any(count != 1 for count in counts):
         raise ProjectError(f"{path} 的门禁证明必须指向项目内 jstack 脚本")
     events = proof.get("created_events")
     allowed_events = {options[0][0] for options in forms}
+    allowed_events.update(event for event, _ in LEGACY_GUARD_TARGETS.get(path, ()))
     if not isinstance(events, list) or any(not isinstance(event, str) or event not in allowed_events for event in events):
         raise ProjectError(f"{path} 的门禁事件证明无效")
     if path == CURSOR_HOOKS and proof.get("version") != 1:
@@ -396,11 +396,11 @@ def command_for(handler):
     return handler.get("command", "") if isinstance(handler, dict) and isinstance(handler.get("command"), str) else ""
 
 
-def optional_guard(path, fragment):
-    _, context, handler = fragment
-    return command_for(handler).rstrip('"').endswith("/guard.sh") and (
-        path != ".claude/settings.json" or context != {"matcher": "Bash"}
-    )
+def legacy_guard_fragment(path, fragment):
+    event, context, handler = fragment
+    if "/guard.sh" not in command_for(handler):
+        return False
+    return (event, context) in LEGACY_GUARD_TARGETS.get(path, ())
 
 
 def legacy_hooks(doc, path):
@@ -416,10 +416,10 @@ def legacy_hooks(doc, path):
         match = matcher.fullmatch(command) if matcher else None
         if match:
             script = match["script"]
-            legacy_targets = [
-                (target_event, target_context)
-                for target_event, target_context, _ in hook_targets(path, script)
-            ]
+            legacy_targets = (
+                LEGACY_GUARD_TARGETS.get(path, ()) if script == "guard"
+                else [(event, context) for event, context, _ in hook_targets(path, script)]
+            )
             if (event, context) in legacy_targets and handler == {
                 "type": "command", "command": command, "timeout": 10,
             }:
@@ -437,19 +437,11 @@ def check_codex_commands(repo, doc):
                 raise ProjectError(f"{CODEX_HOOKS} 的旧门禁指向其他 clone 或已损坏：{command}")
 
 
-def install_hooks(repo, stage, path, prior, legacy, must_stop):
+def install_hooks(repo, stage, path, prior, legacy):
     source = checked_path(repo, path)
     current = json_object(source, optional=True)
     original = copy.deepcopy(current)
     generated = json_object(stage / path)
-    if not must_stop:
-        if path == ".claude/settings.json":
-            generated["hooks"]["PreToolUse"] = [copy.deepcopy(generated["hooks"]["PreToolUse"][0])]
-            generated["hooks"]["PreToolUse"][0]["hooks"][0]["command"] += " --stage-only"
-        elif path == CURSOR_HOOKS:
-            del generated["hooks"]["beforeShellExecution"], generated["hooks"]["preToolUse"]
-        else:
-            del generated["hooks"]["PreToolUse"]
     expected = generated_handlers(generated, path)
     if path == CODEX_HOOKS and any(
         LEGACY_CODEX.fullmatch(command_for(handler)) or ABSOLUTE_FLOW.search(command_for(handler))
@@ -463,7 +455,7 @@ def install_hooks(repo, stage, path, prior, legacy, must_stop):
             verify_shared(current, path, prior)
             remove_hooks(current, path, prior["fragments"])
             retired.update(prior["created_events"])
-            retired.update(fragment[0] for fragment in prior["fragments"] if optional_guard(path, fragment))
+            retired.update(fragment[0] for fragment in prior["fragments"] if legacy_guard_fragment(path, fragment))
     elif legacy:
         fragments = legacy_hooks(current, path)
         remove_hooks(current, path, fragments)
@@ -489,7 +481,7 @@ def install_hooks(repo, stage, path, prior, legacy, must_stop):
     proof = shared_config_proof(
         "hooks", expected, created_file=mode(source) is None or bool(prior and prior.get("created_file")),
         created_hooks="hooks" not in original or bool(prior and prior.get("created_hooks")),
-        created_events=sorted(created_events | set((prior or {}).get("created_events", []))),
+        created_events=sorted((created_events | set((prior or {}).get("created_events", []))) - retired),
     )
     if cursor:
         proof.update(version=version, created_version=created_version)
@@ -716,10 +708,6 @@ def install(repo, stage, dry, recommendation, locked, inventory):
     old_records = record_paths(old) if old.get("version") == 1 else set()
     old_proofs = old.get("managed", {})
     proposed = record_paths(desired)
-    config = json_object(checked_path(repo, ".jstack/config.json"), optional=True)
-    must_stop = config.get("must_stop_enabled", False)
-    if type(must_stop) is not bool:
-        raise ProjectError("must_stop_enabled 必须是布尔值")
     if HOOKS & proposed:
         check_hook_targets(stage)
     managed = {}
@@ -738,7 +726,7 @@ def install(repo, stage, dry, recommendation, locked, inventory):
         target = checked_path(repo, path)
         prior = old_proofs.get(path)
         if path in HOOKS:
-            proof, data = install_hooks(repo, stage, path, prior, path in old_records, must_stop)
+            proof, data = install_hooks(repo, stage, path, prior, path in old_records)
             if data is not None:
                 changes[path] = data
         elif path == AGENT_INSTRUCTIONS:

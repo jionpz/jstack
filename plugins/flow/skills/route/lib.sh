@@ -251,8 +251,7 @@ jstack_hook_sid() {
 	printf '%s\n' "${sid:-${JSTACK_SESSION_ID:-${PI_SESSION_ID:-${CLAUDE_CODE_SESSION_ID:-${CURSOR_CONVERSATION_ID:-${CODEX_SESSION_ID:-${WORKLOOP_SESSION_ID:-}}}}}}}"
 }
 
-# Codex 的 hook 输入带 turn_id（Claude Code / Cursor 都没有），用来区分输出协议：
-# Codex 的 PreToolUse 不认 ask，必须改成 deny；UserPromptSubmit 要输出 hookSpecificOutput。
+# Codex 的 hook 输入带 turn_id（Claude Code / Cursor 都没有），UserPromptSubmit 要输出 hookSpecificOutput。
 jstack_is_codex() { [ -n "$(jstack_json_str turn_id "$1")" ]; }
 
 jstack_json_escape() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'; }
@@ -283,7 +282,7 @@ sys.exit(not (isinstance(entries, list) and any(
 PY
 }
 
-# Cursor 里同一个 guard / prompt / stop 可能同时由项目原生 hooks、本地 Cursor 插件和
+# Cursor 里同一个 prompt / stop 可能同时由项目原生 hooks、本地 Cursor 插件和
 # Claude 兼容导入加载。项目投影存在时，让非项目副本退出，只执行项目 vendor 那一份。
 # 只在 Cursor 会话、项目事件确实注册了同一脚本时生效；无法解析配置就继续执行。
 jstack_cursor_defer() {
@@ -345,16 +344,6 @@ jstack_repo_config() {
 	printf '%s\n' "$root/.jstack/config.json"
 }
 
-jstack_must_stop_enabled() {
-	local cfg
-	cfg=$(jstack_repo_config) || return 1
-	if jstack_has_jq; then
-		jq -e '.must_stop_enabled == true' "$cfg" >/dev/null 2>&1
-	else
-		python3 -I -c 'import json, sys; sys.exit(json.load(open(sys.argv[1])).get("must_stop_enabled") is not True)' "$cfg" 2>/dev/null
-	fi
-}
-
 # 用 jq 表达式读仓库级配置；没有 jq 或没有配置时返回 1。
 jstack_cfg() {
 	local cfg
@@ -391,25 +380,8 @@ jstack_cfg_summary() {
 	jstack_cfg '
 		(if (.stages_file // "") != "" then "阶段表=" + .stages_file else empty end),
 		(if (.tracker.type // "") != "" then "tracker=" + .tracker.type else empty end),
-		(if (.verify.command // "") != "" then "验证命令=" + .verify.command else empty end),
-		(if .must_stop_enabled == true then
-			"must-stop=已开启", ((.must_stop // []) | length | select(. > 0) | "must-stop 追加=\(.) 条")
-		else empty end)
+		(if (.verify.command // "") != "" then "验证命令=" + .verify.command else empty end)
 	'
-}
-
-# 仓库追加的 must-stop 命令模式，每行 "hook<TAB>正则"。
-# 用 \u0001 拼字段再换成 TAB：@tsv 会把正则里的反斜杠再转义一次。
-jstack_cfg_patterns() {
-	jstack_cfg '(.must_stop // [])[] | select(.regex != null and .regex != "") |
-		"\(.hook // .action // "repo")\u0001\(.regex)"' | tr '\001' '\t'
-}
-
-# 仓库追加的 must-stop 路径模式，每行 "hook<TAB>路径正则<TAB>允许正则"。
-jstack_cfg_path_patterns() {
-	jstack_cfg '(.must_stop // [])[] | select(.path_regex != null and .path_regex != "") |
-		"\(.hook // .action // "repo")\u0001\(.path_regex)\u0001\(.allow_path_regex // "")"' |
-		tr '\001' '\t'
 }
 
 # 当前工作树的代码快照 id：含未提交改动，与 HEAD 和 index 的暂存状态无关（临时 index 上 git add -A 再 write-tree）。
@@ -422,7 +394,7 @@ jstack_run_tree() {
 }
 
 # hook 输入 $1 所属会话的任务仓库（start 记下的绝对路径）；没有记录或没记 repo 时返回 1。
-# hook 从仓库外的目录被调用时 $PWD 不是任务仓，配置、must-stop 和门禁都要按这个仓库找（#133）。
+# hook 从仓库外的目录被调用时 $PWD 不是任务仓，配置和门禁都要按这个仓库找（#133）。
 jstack_session_repo() {
 	local sid file repo
 	sid=$(jstack_hook_sid "$1") && [ -n "$sid" ] || return 1

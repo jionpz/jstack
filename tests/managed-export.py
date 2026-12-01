@@ -18,7 +18,6 @@ ROUTE = "src/flow/skills/route/SKILL.md"
 STAGES = "src/flow/skills/route/stages.md"
 EXECUTE = "src/managed/investigate.md"
 PLAN = "src/managed/plan.md"
-MUST_STOP = "src/flow/skills/route/must-stop.md"
 TOOL_POLICY = "src/flow/skills/route/tool-policy.json"
 PROVIDERS = {
     "execute": "src/flow/skills/execute/SKILL.md",
@@ -67,14 +66,6 @@ class ManagedExportTests(unittest.TestCase):
             "| L | several features | clarify, plan, execute, verify, review, land, archive |\n"
             "| XL | many sessions | plan with wayfinder, L for each cleared area |\n"
             "| Question | why | execute only |\n",
-            encoding="utf-8",
-        )
-        (root / MUST_STOP).write_text(
-            "## Must stop\n\n"
-            "| Action | Hook |\n"
-            "|---|---|\n"
-            "| Recursive forced delete | `rm-rf` |\n"
-            "| Force push | `force-push` |\n",
             encoding="utf-8",
         )
         policy = {
@@ -248,9 +239,9 @@ class ManagedExportTests(unittest.TestCase):
                 ["developer", "verifier", "reviewer", "releaser"],
             )
             self.assertEqual(payload["ticket"], {"id": "JT-101", "title": "single ticket"})
-            self.assertEqual(payload["must_stop"]["actions"][0]["action"], "Recursive forced delete")
+            self.assertEqual(payload["must_stop"]["actions"], [])
             self.assertEqual(payload["tool_policy"]["stages"]["execute"], "developer")
-            self.assertEqual(len(payload["sources"]), 8)
+            self.assertEqual(len(payload["sources"]), 7)
 
             body = {key: value for key, value in payload.items() if key != "content_digest"}
             canonical = json.dumps(
@@ -603,14 +594,13 @@ class ManagedExportTests(unittest.TestCase):
             )
             self.assertEqual(payload["instructions"]["plan"], "输出 ticket 图。\n")
             self.assertEqual(payload["archive_gate"], "evidence")
-            self.assertEqual(len(payload["sources"]), 9)
+            self.assertEqual(len(payload["sources"]), 8)
             self.assertEqual(
                 [source["path"] for source in payload["sources"]],
                 [
                     ROUTE,
                     STAGES,
                     PLAN,
-                    MUST_STOP,
                     TOOL_POLICY,
                     PROVIDERS["execute"],
                     PROVIDERS["verify"],

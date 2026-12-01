@@ -17,7 +17,7 @@ ROUTE_PATH = Path("src/flow/skills/route/SKILL.md")
 STAGES_PATH = Path("src/flow/skills/route/stages.md")
 EXECUTE_PATH = Path("src/managed/investigate.md")
 PLAN_PATH = Path("src/managed/plan.md")
-MUST_STOP_PATH = Path("src/flow/skills/route/must-stop.md")
+MUST_STOP_TEXT = "must-stop 守卫已停用。命令权限由 harness 的权限设置与资源侧共同管理；破坏性、不可逆或跨边界的动作仍须用户确认。"
 TOOL_POLICY_PATH = Path("src/flow/skills/route/tool-policy.json")
 TICKET_SIZES = ("XS", "S")
 ROUTE_SIZES = ("XS", "S", "M", "L", "XL")
@@ -104,37 +104,6 @@ def read_source(root: Path, relative: Path) -> tuple[str, dict[str, object]]:
         "sha256": digest_text(content),
         "bytes": len(content.encode("utf-8")),
     }
-
-
-def parse_must_stop(text: str) -> list[dict[str, str]]:
-    actions: list[dict[str, str]] = []
-    header: tuple[str, ...] | None = None
-    in_section = False
-    for raw in text.splitlines():
-        line = raw.strip()
-        if line.startswith("## "):
-            if in_section and header is not None:
-                break
-            in_section = line == "## Must stop"
-            continue
-        if not in_section or not line.startswith("|"):
-            if in_section and header is not None and line:
-                break
-            continue
-        cells = tuple(cell.strip() for cell in line.strip("|").split("|"))
-        if header is None:
-            if cells != ("Action", "Hook"):
-                raise ExportError("Must stop 表头必须是：Action | Hook")
-            header = cells
-            continue
-        if all(re.fullmatch(r":?-{3,}:?", cell) for cell in cells):
-            continue
-        if len(cells) != 2 or not cells[0]:
-            raise ExportError("Must stop 表行不完整")
-        actions.append({"action": cells[0], "hook": cells[1]})
-    if not actions:
-        raise ExportError("must-stop 表为空")
-    return actions
 
 
 def parse_route_rules(route_text: str, stage_path: list[object]) -> list[dict[str, object]]:
@@ -326,15 +295,14 @@ def export_ticket(
 
     route, route_manifest = read_source(root, ROUTE_PATH)
     stages_text, stages_manifest = read_source(root, STAGES_PATH)
-    must_stop_text, must_stop_manifest = read_source(root, MUST_STOP_PATH)
+    must_stop_text = MUST_STOP_TEXT
     stage_table = parse_stage_table(stages_text, require_tiers=include_stage_tiers)
-    must_stop_actions = parse_must_stop(must_stop_text)
+    must_stop_actions = []
     tool_policy, policy_manifest = build_tool_policy(root, stage_table)
 
     sources = [
         route_manifest,
         stages_manifest,
-        must_stop_manifest,
         policy_manifest,
     ]
     stages = managed_stages(root, stage_table, sources)
@@ -380,9 +348,9 @@ def export_route(root: Path, completion_target: str, *, include_stage_tiers: boo
     route, route_manifest = read_source(root, ROUTE_PATH)
     stages_text, stages_manifest = read_source(root, STAGES_PATH)
     plan, plan_manifest = read_source(root, PLAN_PATH)
-    must_stop_text, must_stop_manifest = read_source(root, MUST_STOP_PATH)
+    must_stop_text = MUST_STOP_TEXT
     stage_table = parse_stage_table(stages_text, require_tiers=include_stage_tiers)
-    must_stop_actions = parse_must_stop(must_stop_text)
+    must_stop_actions = []
     tool_policy, policy_manifest = build_tool_policy(root, stage_table)
 
     archive = stage_table.get("archive")
@@ -396,7 +364,6 @@ def export_route(root: Path, completion_target: str, *, include_stage_tiers: boo
         route_manifest,
         stages_manifest,
         plan_manifest,
-        must_stop_manifest,
         policy_manifest,
     ]
     stage_templates = managed_stages(root, stage_table, sources)
