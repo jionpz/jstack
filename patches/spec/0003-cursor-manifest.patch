@@ -8,7 +8,7 @@ index 0000000..ef04490
 +  "name": "spec",
 +  "displayName": "spec",
 +  "version": "0.0.0",
-+  "description": "Matt Pocock 的需求澄清和任务拆解 skills：grill-with-docs、to-spec、to-tickets、wayfinder、handoff，以及它们运行时调用的 skill。产出的 spec 和 tickets 交给 pstack 的 poteto-mode 执行，不含 implement 这类实现编排。",
++  "description": "Matt Pocock 的需求澄清和任务拆解 skills：grill-with-docs、to-spec、to-tickets、wayfinder、handoff，以及它们运行时调用的 skill。产出的 spec 和 tickets 交给 execute 阶段的提供者（默认 flow:execute），不含 implement 这类实现编排。",
 +  "author": {
 +    "name": "Matt Pocock",
 +    "url": "https://www.aihero.dev"

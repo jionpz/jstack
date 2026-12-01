@@ -30,7 +30,7 @@
 | `source_commit` | `git rev-parse HEAD` 的结果；不是 Git 仓库时为 `unversioned`。它只描述 Git 身份，不替代内容校验 |
 | `stages` | 阶段名到 profile 名的映射，按阶段表顺序 |
 | `profiles` | profile 名到 `{role, capabilities, optional_capabilities}` |
-| `harnesses` | `pi` / `claude-code` 到“能力 → `{native, fallback?, extension?}`”的映射 |
+| `harnesses` | `pi` / `claude-code` 到“能力 → `{native, fallback?, extension?}`”的映射。本表只覆盖 Pi 和 Claude Code；OMP、Cursor、Codex 直接用各自的原生工具，不在此映射 |
 | `content_digest` | 对除 `content_digest` 外的整个对象计算的内容摘要 |
 
 `content_digest` 的算法：

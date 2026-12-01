@@ -9,7 +9,7 @@ An agent client that discovers skills and runs the model loop; this repo targets
 _Avoid_: client, IDE, environment
 
 **stage**:
-One fixed step of the jstack workflow (sizing, clarify, plan, execute, verify, review, land, archive), with a defined output and gate.
+One fixed step of the jstack workflow (sizing, clarify, plan, investigate, execute, verify, review, land, archive), with a defined output and gate.
 _Avoid_: phase, step
 
 **provider**:
@@ -35,13 +35,13 @@ Keel's read-only reasoning role for independent checks in a managed run.
 A condition a stage must meet before the workflow moves on, enforced by structure (hook or script) where the harness allows.
 _Avoid_: check, checkpoint
 
-**premium model**:
-The switchable, token-limited strongest model, used only for short high-leverage judgments.
-_Avoid_: expensive model, Opus
+**gate model**:
+The model layer used for short, high-leverage judgments at gates: clarification, breakdown, review conclusions.
+_Avoid_: premium model, expensive model, Opus
 
-**bulk model**:
-A model with effectively unlimited tokens (DeepSeek, GLM, Kimi class), used for the main loop, execution, and verification.
-_Avoid_: cheap model, fast model
+**work model**:
+The model layer used for execution, exploration, and verification; it needs long context and stable tool calls.
+_Avoid_: bulk model, cheap model, fast model
 
 **needs-human**:
 A question only the user can settle, queued in the tracker while unblocked work continues.
@@ -96,9 +96,9 @@ A build artifact whose content or manifest is tailored to one harness.
 _Avoid_: port, fork
 
 **native pstack tree**:
-The pstack tree authored for Cursor, used as-is for the Cursor harness.
-_Avoid_: original, source
+The upstream Claude Code pstack tree, vendored as-is from cursor/plugins and used for the Claude Code harness.
+_Avoid_: Cursor tree, generated tree
 
-**Claude Code pstack tree**:
-The pstack tree generated for Claude Code, read through the adapter.
-_Avoid_: claude port
+**Cursor pstack tree**:
+The pstack tree generated from the native Claude Code tree by `./jstack build`, used for the Cursor harness.
+_Avoid_: native tree, source tree

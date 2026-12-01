@@ -35,7 +35,7 @@ bash "$HOME/.cursor/plugins/local/flow/skills/route/locate.sh"
 
 `./jstack smoke cursor` 直接调用 Cursor.app 内的 `plugins-loader.cjs`，断言三个插件都被加载、`flow` 有 `route`、`pstack` 有 `poteto-mode` 和 `poteto-agent`、`spec` 有 `grill-with-docs`、`flow` 的 hooks 配置里有 `beforeShellExecution` / `preToolUse` / `beforeSubmitPrompt` / `stop`，并在 Cursor 布局下运行 `locate.sh`。随后按 Cursor 的 hook 协议喂四份输入：shell guard 返回 `permission: ask`，编辑工具 guard 返回 `permission: deny`，stop 返回 `followup_message`，prompt 返回 `additional_context`。它不启动模型，也不覆盖下面的交互检查。
 
-第二条命令应打印 7 行，覆盖 `poteto-mode`、`setup-matt-pocock-skills`、`grill-with-docs`、`to-spec`、`to-tickets`、`wayfinder`、`handoff`，且每行路径都存在。
+第二条命令按阶段表的 Providers 列每个提供者打印一行（当前 16 行），且每行路径都存在。提供者增删时以 `src/flow/skills/route/stages.md` 为准，不要在这里写死数量或名单。
 
 ## 交互检查
 

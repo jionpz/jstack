@@ -30,7 +30,7 @@ emit() {
 }
 
 main() {
-	local input evt proto=claude file path stage row next arrow n d st cfg warn stages text sid repo receipt= update=
+	local input evt proto=claude file path stage row next arrow n d st cfg warn stages text sid repo receipt=
 	input=$(cat)
 	evt=$(jstack_json_str hook_event_name "$input")
 	jstack_cursor_defer "$0" beforeSubmitPrompt && return 0
@@ -48,11 +48,8 @@ main() {
 		[ -z "$repo" ] || JSTACK_REPO=$repo
 	fi
 	warn=$(jstack_config_warning)
-	if [ -n "$file" ] && repo=$(jstack_repo_root) && [ -f "$repo/.jstack/lock.json" ]; then
-		update=$(python3 -IB "${route}/../../hooks/updates.py" notice "$repo" "$file") || update=
-	fi
 	[ -n "$receipt" ] && [ -f "$file" ] || {
-		text=$(printf '%s\n' "$receipt" "$warn" "$update" | sed '/^$/d')
+		text=$(printf '%s\n' "$receipt" "$warn" | sed '/^$/d')
 		if [ -n "$receipt" ]; then
 			text=$(printf '%s\n%s' "$text" 'jstack: 工程任务先用 route。小改动走短路径，仓库行为的只读问题走 investigate，普通对话直接回复。')
 		fi
@@ -95,7 +92,6 @@ main() {
 		cfg=$(jstack_cfg_summary 2>/dev/null) || cfg=
 		[ -z "$cfg" ] || printf '%s\n' "仓库配置：$(printf '%s' "$cfg" | tr '\n' ' ' | sed 's/ $//')"
 		[ -z "$warn" ] || printf '%s\n' "$warn"
-		[ -z "$update" ] || printf '%s\n' "$update"
 	)
 	emit "$text" "$proto"
 }

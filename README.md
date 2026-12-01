@@ -81,7 +81,7 @@ cd jstack
 
 升级已有项目时，用 `./jstack refresh --repo /path/to/project-a --repo /path/to/project-b`。每个项目保留 lock 中已有的 harness。加 `--dry-run` 预览，加 `--user` 同时对本机检测到的 harness 执行用户级安装或更新。项目改动仍由各仓库单独提交。
 
-用 `./jstack updates --repo /path/to/project` 检查是否有官方稳定版可用。按发布 tag 检出安装源，再运行 `refresh`。参见[发布、升级和回滚](docs/releasing.md)。
+用 `./jstack doctor --updates --repo /path/to/project` 显式检查是否有官方稳定版可用（会联网；prompt hook 不再联网）。按发布 tag 检出安装源，再运行 `refresh`。参见[发布、升级和回滚](docs/releasing.md)。
 
 Pi 的项目接线默认不声明子 agent 扩展包。需要该功能时，用 `--with-pi-recommended` 添加声明，Pi 按原生机制加载。用 `--no-pi-recommended` 可移除归属已记录在 lock 的声明。
 
@@ -178,24 +178,17 @@ JStack 的核心是 **flow**，不是把第三方 skills 简单放在一起。�
 
 `./jstack doctor --json` 的 `cursor / local` 行显示用户级副本的版本，与当前构建版本不一致时标为 `stale`。该结果描述磁盘上的副本。
 
-## 可选：按角色分配模型
+## 模型：由 harness 决定
 
-JStack 支持把模型按职责分成两层：`premium` 负责架构判断、关键决策等高杠杆任务，`bulk` 负责执行、探索和验证。两层对应的实际模型由用户配置，不预设任何提供商一定拥有无限额度，也不保证配置后必然更省钱。
+jstack 只保留两层语义：`work` 用于执行、探索和验证，`gate` 用于澄清、拆解和审查结论。具体用哪个模型由 harness 和用户选择，jstack 不再写 `~/.claude/rules/pstack-models.md` 这类用户级模型规则，也不管理 token 预算或降级。
 
-```bash
-./jstack models init             # 配置模型
-./jstack models apply --dry-run  # 先检查将要修改的文件
-./jstack models apply            # 确认后应用
-./jstack models status           # 查看当前预算和各 harness 的 premium flow 角色
-```
-
-模型配置写在 `~/.jstack/config.json`。**更换模型提供商可能改变代码和上下文的数据流向**，运行 `apply` 前应检查配置。项目自身的任务跟踪、验证命令和必须暂停事项则放在 `<repo>/.jstack/config.json`；不要在项目配置里存放模型凭据。具体规则见[配置字段](docs/agents/jstack-config.md)及 [ADR-0003](docs/adr/0003-two-tier-models.md)。
+怎么在 Claude Code、Pi、OMP、Cursor、Codex 里绑定两层，见[模型分层](docs/harness/models.md)。旧版 `jstack models` 生成的文件不会被删除或更新，`./jstack doctor` 会提示可以手动清理。背景见 [ADR-0009](docs/adr/0009-model-choice-belongs-to-the-harness.md)。
 
 ## 开发、检查与文档
 
 ```bash
 ./jstack check                 # 静态检查与不依赖模型的测试
-./jstack doctor --repo <dir>    # 检查项目安装、版本、锁文件和本地可解析的来源提交
+./jstack doctor --repo <dir>   # 检查项目安装、版本、锁文件和本地可解析的来源提交；--updates 显式检查官方稳定版
 ./jstack runs --decision "关键词" # 搜索运行记录里的默认决定
 ./jstack check --smoke         # 发布检查，要求 Claude Code 和 Pi 的真实 smoke 通过
 ./jstack smoke claude-code      # 单独验收项目安装后的 Claude Code 门禁

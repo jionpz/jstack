@@ -5,15 +5,14 @@ import os
 from pathlib import Path
 import runpy
 import subprocess
+import sys
 import tempfile
-import time
 from unittest.mock import patch
 from urllib.error import HTTPError
 
 
 ROOT = Path(__file__).resolve().parents[1]
-FLOW = ROOT / "plugins/flow"
-UPDATES = runpy.run_path(str(FLOW / "hooks/updates.py"))
+UPDATES = runpy.run_path(str(ROOT / "scripts/updates.py"))
 
 
 def git(repo, *args):
@@ -66,13 +65,6 @@ def exercise(workspace):
             UPDATES["check"](source, project, True)
         return json.loads(output.getvalue())
 
-    def prompt():
-        return subprocess.check_output(
-            ["bash", str(FLOW / "hooks/prompt.sh")],
-            input='{"hook_event_name":"UserPromptSubmit","session_id":"test-session","turn_id":"test-turn"}',
-            cwd=project, text=True, env={**os.environ, "CLAUDE_PLUGIN_ROOT": str(FLOW), "JSTACK_REPO": str(project)},
-        )
-
     with patch("urllib.request.OpenerDirector.open", side_effect=query):
         for installed, expected in ((old[:7], "available"), (stable[:7], "current"), (ahead, "ahead"), (diverged, "diverged"), ("0" * 40, "unknown")):
             project_lock(installed)
@@ -81,15 +73,6 @@ def exercise(workspace):
             assert result["release"]["commit"] == stable, result
         project_lock(old)
         assert status()["status"] == "available"
-    assert "项目可升级到 v0.2.0" in prompt()
-    assert "项目可升级到" not in prompt()
-    result = UPDATES["json_object"](UPDATES["cache_path"](project))
-    result["checked_at"] = int(time.time()) - UPDATES["CACHE_TTL"] - 1
-    UPDATES["save_result"](project, result)
-    output = io.StringIO()
-    with redirect_stdout(output):
-        UPDATES["notice"](project, workspace / "another-session")
-    assert not output.getvalue()
 
     failure = HTTPError(UPDATES["API"] + "/releases/latest", 404, "Not Found", {}, None)
     with patch("urllib.request.OpenerDirector.open", side_effect=failure):
@@ -106,8 +89,23 @@ def exercise(workspace):
     assert gh.call_args.args[0] == ["gh", "api", "--hostname", "github.com", "--include", "repos/jionpz/jstack/releases/latest"]
 
 
+def cli():
+    calls = []
+    with patch.object(sys, "argv", ["updates.py", "--repo", str(ROOT)]), patch.dict(
+        UPDATES["main"].__globals__, {"check": lambda source, repo, json_output: calls.append((source, repo, json_output))}
+    ):
+        UPDATES["main"]()
+    assert calls == [(ROOT, ROOT, False)], calls
+    help_text = subprocess.run(
+        [sys.executable, "-I", str(ROOT / "scripts/updates.py"), "--help"],
+        capture_output=True, text=True, check=True,
+    ).stdout
+    assert "usage: jstack doctor --updates" in help_text, help_text
+
+
+cli()
 with tempfile.TemporaryDirectory() as directory:
     workspace = Path(directory).resolve()
     with patch.dict(os.environ, {"XDG_CACHE_HOME": str(workspace / "cache"), "JSTACK_STATE_DIR": str(workspace / "sessions")}):
         exercise(workspace)
-print("升级检查：旧 lock、相同、领先、分叉、无记录、离线、缓存去重和过期通过")
+print("升级检查：CLI、旧 lock、相同、领先、分叉、无记录、离线通过")

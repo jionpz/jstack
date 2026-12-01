@@ -14,7 +14,6 @@ REPOSITORY = "jionpz/jstack"
 API = f"https://api.github.com/repos/{REPOSITORY}"
 VERSION = re.compile(r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
 SHA = re.compile(r"[0-9a-f]{40}")
-CACHE_TTL = 24 * 60 * 60
 
 
 def git(root, *args):
@@ -169,44 +168,15 @@ def check(source, repo, json_output):
             print(f"从 {release['tag']} 的 checkout 运行 ./jstack refresh --dry-run --repo <项目路径>。")
 
 
-def notice(repo, session_file):
-    try:
-        path = cache_path(repo)
-        result = json_object(path)
-        if result.get("status") != "available" or not 0 <= time.time() - result["checked_at"] < CACHE_TTL:
-            return
-        release = result["release"]
-        tag = release["tag"]
-        installed = installed_commit(repo)
-        if not isinstance(tag, str) or not VERSION.fullmatch(tag) or installed != result["installed"]:
-            return
-        session_file.parent.mkdir(parents=True, exist_ok=True)
-        marker = session_file.with_name(f"{session_file.name}.update-{path.stem}-{tag}")
-        with marker.open("x"):
-            pass
-    except (OSError, TypeError, KeyError, ValueError):
-        return
-    print(f"jstack: 项目可升级到 {tag}。请在回复中简短提示用户，由项目维护者决定是否从该 tag 运行 refresh。")
-    print(f"发布说明：https://github.com/{REPOSITORY}/releases/tag/{tag}")
-
-
 def main():
-    parser = argparse.ArgumentParser(prog="jstack updates")
-    commands = parser.add_subparsers(dest="action", required=True)
-    checker = commands.add_parser("check", prog="jstack updates")
-    checker.add_argument("--repo", type=Path)
-    checker.add_argument("--json", action="store_true")
-    reader = commands.add_parser("notice")
-    reader.add_argument("repo", type=Path)
-    reader.add_argument("session_file", type=Path)
+    parser = argparse.ArgumentParser(prog="jstack doctor --updates")
+    parser.add_argument("--repo", type=Path)
+    parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
-    if args.action == "notice":
-        notice(args.repo.resolve(), args.session_file)
-        return
     repo = args.repo
     if repo is None:
         repo = Path(git(Path.cwd(), "rev-parse", "--show-toplevel").stdout.strip() or Path.cwd())
-    check(Path(__file__).resolve().parents[3], repo.resolve(), args.json)
+    check(Path(__file__).resolve().parents[1], repo.resolve(), args.json)
 
 
 if __name__ == "__main__":
