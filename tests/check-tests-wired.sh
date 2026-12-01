@@ -274,6 +274,20 @@ ROOT=$F
 t "嵌套函数里的代码块不提前结束函数体" not check_tests_wired
 t "嵌套代码块也点名文件" names_missing
 
+F="$T/legal-name-chars"
+fixture "$F"
+mkfile "$F/tests/a.sh"
+mkfile "$F/tests/nested/b.py"
+for suffix in '~' ',' ':' '%'; do
+	rm -rf "$F"
+	fixture "$F"
+	mkfile "$F/tests/a.sh"
+	mkfile "$F/tests/nested/b.py"
+	wire "$F" "command bash \"\$ROOT/tests/nested/b.py$suffix\""
+	ROOT=$F
+	t "路径后面粘着 $suffix 不算接入" not check_tests_wired
+done
+
 F="$T/real-tree"
 ROOT=$REPO
 t "真实仓库的测试文件全部接入" check_tests_wired

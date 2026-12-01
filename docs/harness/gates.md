@@ -91,7 +91,7 @@ route 的收尾摘要（`src/flow/skills/route/SKILL.md` 第 5 节）始终包�
 ## 验证
 
 - `bash tests/flow-hooks.sh`：三个 hook 的协议、shell 与编辑工具的红线守卫、会话 id 回退、仓库配置；不依赖 harness。
-- `./jstack check` 依次执行 `tests/` 下每一个 `.sh` / `.py`（含子目录）。`check_tests_wired` 是它的静态守卫：在 `cmd_check` 函数体里找每个文件的路径，行首（跳过 `if` / `command` 等关键字后）必须是 bash / sh / python / node 这类解释器，才算接入；只在注释里（引号外的 `#` 之后算注释，路径里自带的 `#` 不算）、`cmd_check` 里嵌套定义的函数体里（`name() {` 与 `function name {` 两种写法）、或只打印/判断路径的行都不算。路径要按完整词出现：前后粘着别的文件名字符（含 `@`、`+`、`#`）都不算引用了那个测试；解释器名也要完整（`python3.12extra` 不算 python）。它是引用核对，不是执行证明——把解释器藏进 `env` 或函数里就查不出来，边界写在函数注释里。
+- `./jstack check` 依次执行 `tests/` 下每一个 `.sh` / `.py`（含子目录）。`check_tests_wired` 是它的静态守卫：在 `cmd_check` 函数体里找每个文件的路径，行首（跳过 `if` / `command` 等关键字后）必须是 bash / sh / python / node 这类解释器，才算接入；只在注释里（引号外的 `#` 之后算注释，路径里自带的 `#` 不算）、`cmd_check` 里嵌套定义的函数体里（`name() {` 与 `function name {` 两种写法）、或只打印/判断路径的行都不算。路径要按独立 token 出现：只有空白和 `; & | ( ) < >` 算边界，`~`、`,`、`:`、`%`、`@`、`+`、`#` 等都是文件名字符，粘在前后就不算引用了那个测试；解释器名也要完整（`python3.12extra` 不算 python）。它是引用核对，不是执行证明——把解释器藏进 `env` 或函数里就查不出来，边界写在函数注释里。
 - `./jstack smoke pi` / `./jstack smoke omp` / `./jstack smoke codex`：在真机上跑非交互会话，断言 `rm -rf` 被拦（`GUARD-SEEN`）、`stage.sh start execute,verify` 后停止被 Stop 门禁拦回（`GATE-SEEN`）。没装对应 harness 自动跳过。
 - 手工：交互式会话里跑一次命中 must-stop 的命令，确认弹确认框；Codex 的 hooks 信任与 deny 行为按 `docs/testing/codex.md` 核对。`stage.sh show` 看状态落在 `~/.local/state/jstack/sessions/<id>`。
 

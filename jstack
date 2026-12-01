@@ -2756,8 +2756,11 @@ $line"
 			[ "$runner" -eq 1 ] || continue
 			normalized=${line//\"/}
 			normalized=${normalized//\'/}
-			case $normalized in
-			*[!A-Za-z0-9._/@+#-]"\$ROOT/$rel"[!A-Za-z0-9._/@+#-]* | *[!A-Za-z0-9._/@+#-]"\$ROOT/$rel") found=1 ;;
+			# 路径必须是独立 token：只有空白和 shell 元字符算边界，~ , : % 等都是文件名字符。
+			probe=${normalized//[;|&()<>]/ }
+			probe=${probe//	/ }
+			case " $probe " in
+			*" \$ROOT/$rel "*) found=1 ;;
 			esac
 			[ "$found" -eq 1 ] && break
 		done <<<"$body"
