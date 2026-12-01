@@ -60,6 +60,17 @@ discover() {
 	) >"$out"
 }
 
+# 从仓库外的目录续跑：用 --repo 点名任务仓库（#133）。
+discover_from() {
+	local session=$1 cwd=$2 repo=$3 ticket=$4 out=$5
+	mkdir -p "$cwd"
+	(
+		cd "$cwd" &&
+			JSTACK_SESSION_ID="$session" JSTACK_STATE_DIR="$JSTACK_STATE_DIR" \
+				"$BASH" "$ST" resume --repo "$repo" --ticket "$ticket"
+	) >"$out"
+}
+
 resume() {
 	local session=$1 repo=$2 run_id=$3 from=$4 ticket=$5
 	(
@@ -140,7 +151,7 @@ setup_old_run() {
 		stage old-worker "$repo" enter review &&
 		stage old-worker "$repo" review complete "first review -> clean" &&
 		stage old-worker "$repo" enter land &&
-		stage old-worker "$repo" land commit 0123456789abcdef0123456789abcdef01234567 &&
+		stage old-worker "$repo" land commit "$(git -C "$repo" rev-parse HEAD)" &&
 		stage old-worker "$repo" land pr https://github.com/example/repo/pull/1 &&
 		stage old-worker "$repo" enter execute --ticket '#2' &&
 		stage old-worker "$repo" evidence "second implementation -> ready" &&
@@ -185,6 +196,9 @@ t "discovery matches any ticket in the run" \
 t "first-ticket discovery retains current ticket metadata" \
 	discovery_matches_any_ticket "$T/discovery-first-ticket" "$run_id"
 t "another repository has no matching discoveries" other_discovery_is_empty
+t "resume --repo finds the task repository from another directory" \
+	discover_from far-worker "$T/elsewhere" "$repo" '#2' "$T/far-discovery"
+t "resume --repo discovery emits the same run" discovery_ok "$T/far-discovery" "$run_id"
 
 t "wrong current ticket cannot take over" \
 	not resume wrong-ticket "$repo" "$run_id" old-worker '#1'
@@ -244,7 +258,7 @@ resume_after_land() {
 	stage "$winner" "$repo" enter review &&
 		stage "$winner" "$repo" review complete "second review -> clean" &&
 		stage "$winner" "$repo" enter land &&
-		stage "$winner" "$repo" land commit 89abcdef0123456789abcdef0123456789abcdef &&
+		stage "$winner" "$repo" land commit "$(git -C "$repo" rev-parse HEAD)" &&
 		stage "$winner" "$repo" land pr https://github.com/example/repo/pull/2 &&
 		resume after-land "$repo" "$run_id" "$winner" '#2' &&
 		takeover_ok "$run_id" after-land &&

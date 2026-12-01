@@ -387,7 +387,7 @@ SH
 # Pi 单轮（MAX_NUDGES 固定 0），记录写到 record.json；只有 check 通过、退出码 0、且本轮干净结束时才算通过。
 # 第三个参数是组：workflow 或 control。
 run_sample() {
-	local task=$1 n=$2 group=$3 gates dir="$RUN_DIR/$1-$2-$3" work base start round=1 nudges=0 pass=0 timed_out=0 sid msg rcs= rc=0 state_dir=
+	local task=$1 n=$2 group=$3 gates dir="$RUN_DIR/$1-$2-$3" work base start round=1 nudges=0 pass=0 timed_out=0 sid= msg rcs= rc=0 state_dir=
 	local ctx= check_ok=0 round_ok=0 f pi_args claude_args record_ok=0
 	local task_dir="$TASKS_DIR/$1" attention_file= attention=null attention_error= reply="$NUDGE"
 	local checkpoint=null first_answer= first_check=null check_before_reply=false replied=false

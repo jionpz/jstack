@@ -56,13 +56,17 @@ flow 的阶段提示、验证门禁和可选的 must-stop 守卫共用 `src/flow
 
 ## 阶段证据与完成条件（#58）
 
-阶段状态仍是每个 session 一份纯文本，但结果必须由明确的阶段命令写入。进入 `verify` 后用 `stage.sh evidence "<命令> -> <实际结果>"` 产生 `evidence verify ...`；进入 `review` 后记录 `review finding <ID> ...`、每条 `review resolution <ID> fixed|dismissed <原因>`，最后 `review complete <总结>`；进入 `land` 后记录 `land commit <SHA>`，远端仓库还需 `land pr <URL>`。Stop hook 和 `stage.sh end` 共用 `lib.sh` 的验证条件，旧格式自由文本不会自动视为阶段完成。
+阶段状态仍是每个 session 一份纯文本，但结果必须由明确的阶段命令写入。进入 `verify` 后用 `stage.sh evidence "<命令> -> <实际结果>"` 产生 `evidence verify ...`；进入 `review` 后记录 `review finding <ID> ...`、每条 `review resolution <ID> fixed|dismissed <原因>`，最后 `review complete <总结>`；进入 `land` 后记录 `land commit <SHA>`，远端仓库还需 `land pr <URL>`；进入 `archive` 后记录 `evidence archive ...`。Stop hook 和 `stage.sh end` 共用 `lib.sh` 的验证条件，旧格式自由文本不会自动视为阶段完成。
+
+义务跟代码走，不跟阶段指针走（#133 #135）。`start` 把任务仓库的绝对路径和当时的代码树 id（`start_tree`，在临时 index 副本上从 HEAD 重建文件级索引，再按仓库的忽略规则和稀疏检出规则对工作树做 `git add -A --sparse` 后 `write-tree`）记进状态。快照只描述工作树内容：暂存了改动又把工作树还原的不算，land 前要让暂存区和工作树一致。工作树里存在的路径都按磁盘内容进快照——受跟踪的文件（包括被 `.gitignore` 命中的已跟踪文件），以及不被 `.gitignore` 排除的未跟踪文件；稀疏检出没检出的受跟踪路径不算删除（索引条目原样保留），范围外工作树里新出现的未跟踪文件也按内容计入（`git add -A --sparse`）；被 `assume-unchanged` / `skip-worktree` 标记的路径清完标记后按内容强制重算，改完再恢复 mtime 的等长改写也算改动。临时索引从 HEAD 重建，不带 stat 缓存，所以按内容重新哈希；只改暂存区（`git add`）而工作树字节没变，快照不变；快照只由工作树内容和 HEAD 的跟踪集合决定，暂存区（含 `git rm --cached`）不影响它：只要 HEAD 里跟踪过、工作树里还在，就按磁盘内容计入，与是否命中 `.gitignore` 无关；`git rm --cached` 不改变工作树字节，快照也就不变。`assume-unchanged` / `skip-worktree` 只是读取提示，快照会在副本上清掉这两个标记，所以被它们掩盖、且仍在快照范围内的改动算改动。`--repo` 给仓库子目录时归一化到 git 根。之后门禁、收尾报告、待补清单都只读记录里的仓库，从仓库外的目录调用 `stage.sh`、hook 或 `./jstack report` 也落在任务仓（续跑没有记录可读，用 `stage.sh resume --repo <目录>` 点名）；prompt 和 guard 两个 hook 同样按记录找仓库配置和 must-stop；显式设置的 `JSTACK_REPO` 只覆盖这两处读配置的位置，门禁（Stop、`end`）和收尾报告始终按记录里的仓库。已有记录的会话不能用 `start --repo` 换仓库。代码树相对 `start_tree` 有改动时，路径上 execute 之后的阶段一律要凭据：`enter` 回 clarify、不 `enter execute` 就 `end`、`--recheck-size` 越级都不消除义务。没有配置 `verify.command` 时，`evidence` 和 `review complete` 各自记下当时的代码树（`tree verify` / `tree review`），之后代码一变就算过期，要重新进入并重记；配置了 `verify.command` 时回执本来就按快照失效重跑，不再另判。`land commit` 在记录时就核对该 SHA 在任务仓库里存在，不存在的直接拒绝；只收完整的 40 或 64 位对象 id，分支名、标签名这类能解析出提交的引用不算；门禁复核时旧记录里的短十六进制串也会被拒绝，即使后来出现同名分支。
+
+收尾报告按远端认 tracker（#134）：主机名来自 origin，不比 `github.com` 字面量（GitHub Enterprise 也是 GitHub）；配了 `tracker.type` 就按配置；没配且远端主机不是 GitHub 时明确报错，`gitlab` 报“暂不支持”，不静默降级。origin 是本地文件路径（不是 forge 地址）时没有可发布的 tracker，写本地 ticket；带 scheme 或 `host:path` 形状但认不出的远端同样明确报错。
 
 待决问题必须通过 `stage.sh ask "<具体问题？>"` 排队。Claude Code、Pi/OMP、Codex 的 Stop 输入包含最后回复时，必须出现同一条完整问题才暂停；Cursor 无法取得最后回复内容，只能检查是否有排队问题。输入里的 `agent_id` 是 Claude Code PreToolUse 的身份线索，不是任意 shell 命令的不可伪造凭证。缺少 hook 的环境仍可能无强制门禁。
 
 ## 降级
 
-配置 `verify.command` 的仓库需要 Python 3。Stop 启动验证并最多等待 4 秒，长命令继续执行至仓库配置的 `verify.timeout_s`。用 `stage.sh verify` 等待同一次验证，或用 `--retry` 重试瞬时失败。`stage.sh end` 同样检查结果。回执包含提交、Git 工作区是否有改动、退出码和耗时。提交、暂存区、受 Git 跟踪的工作区内容、非忽略的未跟踪文件或验证配置变化时，重新执行验证。结果复用范围限于同一会话的 Git 快照。没有验证命令的仓库仍使用分阶段的文本证据。
+配置 `verify.command` 的仓库需要 Python 3。Stop 启动验证并最多等待 4 秒，长命令继续执行至仓库配置的 `verify.timeout_s`。用 `stage.sh verify` 等待同一次验证，或用 `--retry` 重试瞬时失败。`stage.sh end` 同样检查结果。回执包含提交、Git 工作区是否有改动、退出码和耗时。提交、暂存区、受 Git 跟踪的工作区内容（含 `assume-unchanged` / `skip-worktree` 掩盖的改动）、非忽略的未跟踪文件或验证配置变化时，重新执行验证——暂存区变化也会让回执重跑，宁可多跑一次，不复用可疑回执。结果复用范围限于同一会话的 Git 快照。没有验证命令的仓库仍使用分阶段的文本证据。
 
 Stop 超出宿主的续跑次数后可能放行对话，`stage.sh end` 仍要求当前验证通过。Workloop 可显式执行 `stage.sh verify`。
 
@@ -87,6 +91,7 @@ route 的收尾摘要（`src/flow/skills/route/SKILL.md` 第 5 节）始终包�
 ## 验证
 
 - `bash tests/flow-hooks.sh`：三个 hook 的协议、shell 与编辑工具的红线守卫、会话 id 回退、仓库配置；不依赖 harness。
+- `./jstack check` 依次执行 `tests/` 下每一个 `.sh` / `.py`（含子目录）。`check_tests_wired` 是它的静态守卫：在 `cmd_check` 函数体里找每个文件的路径，行首（跳过 `if` / `command` 等关键字后）必须是 bash / sh / python / node 这类解释器，才算接入；只在注释里（引号外的 `#` 之后算注释，路径里自带的 `#` 不算）、`cmd_check` 里嵌套定义的函数体里（`name() {` 与 `function name {` 两种写法）、或只打印/判断路径的行都不算。路径要按独立 token 出现：只有空白和 `; & | ( ) < >` 算边界，`~`、`,`、`:`、`%`、`@`、`+`、`#` 等都是文件名字符，粘在前后就不算引用了那个测试；解释器名也要完整（`python3.12extra` 不算 python）。它是引用核对，不是执行证明——把解释器藏进 `env` 或函数里就查不出来，边界写在函数注释里。
 - `./jstack smoke pi` / `./jstack smoke omp` / `./jstack smoke codex`：在真机上跑非交互会话，断言 `rm -rf` 被拦（`GUARD-SEEN`）、`stage.sh start execute,verify` 后停止被 Stop 门禁拦回（`GATE-SEEN`）。没装对应 harness 自动跳过。
 - 手工：交互式会话里跑一次命中 must-stop 的命令，确认弹确认框；Codex 的 hooks 信任与 deny 行为按 `docs/testing/codex.md` 核对。`stage.sh show` 看状态落在 `~/.local/state/jstack/sessions/<id>`。
 

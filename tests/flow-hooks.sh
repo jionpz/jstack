@@ -6,7 +6,7 @@ set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd -P)
 T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
-unset JSTACK_SESSION_ID PI_SESSION_ID CLAUDE_CODE_SESSION_ID CURSOR_CONVERSATION_ID CODEX_SESSION_ID WORKLOOP_SESSION_ID JSTACK_NO_JQ JSTACK_STAGES_FILE
+unset JSTACK_SESSION_ID PI_SESSION_ID CLAUDE_CODE_SESSION_ID CURSOR_CONVERSATION_ID CODEX_SESSION_ID WORKLOOP_SESSION_ID JSTACK_NO_JQ JSTACK_STAGES_FILE JSTACK_REPO
 export CLAUDE_PLUGIN_ROOT="$ROOT/plugins/flow" JSTACK_STATE_DIR="$T/state"
 SID=test-session-0001
 ST="$CLAUDE_PLUGIN_ROOT/skills/route/stage.sh"
@@ -22,7 +22,7 @@ t() {
 	shift
 	if "$@" >/dev/null 2>&1; then echo "✓ $name"; else echo "✗ $name"; fails=$((fails + 1)); fi
 }
-state_body() { sed -E '/^(started|started_epoch|run|repo|ticket|ticket_explicit|size|asks|base|visited) /d' "$STATE"; }
+state_body() { sed -E '/^(started|started_epoch|run|repo|ticket|ticket_explicit|size|asks|base|start_tree|tree|visited) /d' "$STATE"; }
 state_is() { [ "$(state_body)" = "$(printf '%s\n' "$@")" ]; }
 stage() { CLAUDE_CODE_SESSION_ID=$SID "$BASH" "$ST" "$@"; }
 hook() {
@@ -366,7 +366,7 @@ stage end >/dev/null
 # 合并后归档待补：按仓库存，跨会话；start 时列出来。
 PEND_REPO="$T/pend-repo"
 mkdir -p "$PEND_REPO" && git -C "$PEND_REPO" init -q
-pstage() { (cd "$PEND_REPO" && CLAUDE_CODE_SESSION_ID=${PSID:-$SID} "$BASH" "$ST" "$@"); }
+pstage() { (cd "$PEND_REPO" && CLAUDE_CODE_SESSION_ID=${PSID:-pend-session} "$BASH" "$ST" "$@"); }
 t "stage.sh pending 没有待补时打印 none" prints none pstage pending
 t "stage.sh pending 不需要阶段记录就能记" pstage pending https://example.test/o/r/pull/7 'closes #74,' worktree wt-a
 t "stage.sh pending 列出待补" prints 'https://example.test/o/r/pull/7 closes #74, worktree wt-a' pstage pending
@@ -378,12 +378,15 @@ t "另一个会话 start 时列出待补" sh -c '
 	out=$(cd "$1" && CLAUDE_CODE_SESSION_ID=other-session-9 "$2" "$3" start execute,verify)
 	printf "%s" "$out" | grep -qF "2 条合并后归档待补" && printf "%s" "$out" | grep -qF "pull/7 closes #74" &&
 		printf "%s" "$out" | grep -qF "不要自己合并"' _ "$PEND_REPO" "$BASH" "$ST"
-t "别的仓库看不到这份待补" sh -c '
+t "别的仓库里没有记录的会话看不到这份待补" sh -c '
 	mkdir -p "$1" && git -C "$1" init -q && cd "$1" &&
-		[ "$(CLAUDE_CODE_SESSION_ID=other-session-9 "$2" "$3" pending)" = none ]' _ "$T/pend-other" "$BASH" "$ST"
+		[ "$(CLAUDE_CODE_SESSION_ID=fresh-session-11 "$2" "$3" pending)" = none ]' _ "$T/pend-other" "$BASH" "$ST"
 t "stage.sh settled 拒绝清单里没有的 PR" not pstage settled https://example.test/o/r/pull/9
 t "stage.sh settled 只删点名的那条" pstage settled https://example.test/o/r/pull/7
 t "stage.sh settled 之后剩另一条" prints 'https://example.test/o/r/pull/70 closes #75' pstage pending
+t "有记录的会话从别的目录 pending 仍按任务仓" sh -c '
+	cd "$1" && [ "$(CLAUDE_CODE_SESSION_ID=other-session-9 "$2" "$3" pending)" = "https://example.test/o/r/pull/70 closes #75" ]' \
+	_ "$T/pend-other" "$BASH" "$ST"
 pstage settled https://example.test/o/r/pull/70 >/dev/null
 t "待补清完后 start 不再提示" sh -c '
 	out=$(cd "$1" && CLAUDE_CODE_SESSION_ID=other-session-9 "$2" "$3" start execute,verify)
@@ -406,7 +409,7 @@ if command -v jq >/dev/null; then
 	run_stage ask '排序按 due 还是按标题？' >/dev/null
 	t "未完成任务出现在 jstack runs" sh -c '
 		JSTACK_STATE_DIR="$3" "$1" runs --repo "$2" --json |
-		jq -e "select(.status == \"unfinished\" and .size == \"S\" and .asks == 1 and .needs_human == true and (.evidence | length) == 1 and (.defaults | length) == 1)"' _ "$ROOT/jstack" "$RUN_REPO" "$RUN_STATE"
+		jq -se "any(.status == \"unfinished\" and .size == \"S\" and .asks == 1 and .needs_human == true and (.evidence | length) == 1 and (.defaults | length) == 1)"' _ "$ROOT/jstack" "$RUN_REPO" "$RUN_STATE"
 	t "jstack runs 表格列出未完成任务" sh -c '
 		JSTACK_STATE_DIR="$3" "$1" runs --repo "$2" | grep -q "unfinished.*execute→verify"' _ "$ROOT/jstack" "$RUN_REPO" "$RUN_STATE"
 	run_stage enter verify >/dev/null
@@ -415,13 +418,13 @@ if command -v jq >/dev/null; then
 	RUN_ID=$(JSTACK_STATE_DIR="$RUN_STATE" "$ROOT/jstack" runs --repo "$RUN_REPO" --json | jq -r 'select(.status == "completed") | .run_id')
 	t "完成任务写入 jstack runs" sh -c '
 		JSTACK_STATE_DIR="$3" "$1" runs --repo "$2" --json |
-		jq -e "select(.status == \"completed\" and .size == \"S\" and (.evidence | length) == 2 and (.defaults | length) == 1)"' _ "$ROOT/jstack" "$RUN_REPO" "$RUN_STATE"
+		jq -se "any(.status == \"completed\" and .size == \"S\" and (.evidence | length) == 2 and (.defaults | length) == 1)"' _ "$ROOT/jstack" "$RUN_REPO" "$RUN_STATE"
 	t "jstack runs --show 能查到证据和默认决定" sh -c '
 		JSTACK_STATE_DIR="$3" "$1" runs --show "$4" --json |
-		jq -e "select((.evidence | any(. == \"verify ./verify-check -> ok\")) and (.defaults | any(. == \"按标题排序 -> 任务只要求排序\")))"' _ "$ROOT/jstack" "$RUN_REPO" "$RUN_STATE" "$RUN_ID"
+		jq -se "any((.evidence | any(. == \"verify ./verify-check -> ok\")) and (.defaults | any(. == \"按标题排序 -> 任务只要求排序\")))"' _ "$ROOT/jstack" "$RUN_REPO" "$RUN_STATE" "$RUN_ID"
 	t "jstack runs --decision 按默认决定筛选" sh -c '
 		JSTACK_STATE_DIR="$3" "$1" runs --repo "$2" --decision "按标题" --json |
-		jq -e --arg id "$4" "select(.run_id == \$id)"' _ "$ROOT/jstack" "$RUN_REPO" "$RUN_STATE" "$RUN_ID"
+		jq -se --arg id "$4" "any(.run_id == \$id)"' _ "$ROOT/jstack" "$RUN_REPO" "$RUN_STATE" "$RUN_ID"
 	t "jstack runs --decision 不在证据里搜索" sh -c '
 		[ "$(JSTACK_STATE_DIR="$3" "$1" runs --repo "$2" --decision "verify-check")" = "没有匹配的运行记录" ]' \
 		_ "$ROOT/jstack" "$RUN_REPO" "$RUN_STATE"
@@ -429,7 +432,7 @@ if command -v jq >/dev/null; then
 	run_stage start --size M execute,verify >/dev/null
 	t "未 end 的任务在 jstack runs 中标为未完成" sh -c '
 		JSTACK_STATE_DIR="$3" "$1" runs --repo "$2" --json |
-		jq -e "select(.status == \"unfinished\" and .size == \"M\")"' _ "$ROOT/jstack" "$RUN_REPO" "$RUN_STATE"
+		jq -se "any(.status == \"unfinished\" and .size == \"M\")"' _ "$ROOT/jstack" "$RUN_REPO" "$RUN_STATE"
 else
 	echo "- 没有 jq，跳过 jstack runs 测试"
 fi
@@ -609,6 +612,11 @@ repo_stage() { (cd "$REPO" && CLAUDE_CODE_SESSION_ID=$SID2 "$BASH" "$ST" "$@"); 
 repo_hook() { (cd "$REPO" && printf '%s' "$2" | "$BASH" "$H/$1.sh"); }
 repo_state="$JSTACK_STATE_DIR/$SID2"
 repo_prompt_in() { printf '{"session_id":"%s","hook_event_name":"UserPromptSubmit","prompt":"hi"}' "$SID2"; }
+repo_bash_in() {
+	local cmd
+	cmd=$(json_str "$1")
+	printf '{"session_id":"%s","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"%s"}}' "$SID2" "$cmd"
+}
 repo_asks() {
 	local out
 	out=$(repo_hook guard "$(bash_input "$1")")
@@ -655,6 +663,14 @@ if command -v jq >/dev/null; then
 	repo_stage start execute,verify >/dev/null
 	t "仓库配置：stage.sh start 接受 stages_file 里的阶段" test "$(sed -n 's/^path //p' "$repo_state")" = execute,verify
 	t "仓库配置：stage.sh start 拒绝表外阶段" not repo_stage start clarify
+	t "仓库配置：从别的目录调用 prompt.sh 仍按任务仓注入" sh -c '
+		mkdir -p "$1" && cd "$1" && out=$(printf "%s" "$2" | env -u JSTACK_REPO "$3" "$4")
+		printf "%s\n" "$out" | grep -qF "验证命令=./scripts/verify.sh"' \
+		_ "$T/elsewhere" "$(repo_prompt_in)" "$BASH" "$H/prompt.sh"
+	t "仓库配置：从别的目录调用 guard.sh 仍命中任务仓的 must-stop" sh -c '
+		mkdir -p "$1" && cd "$1" && out=$(printf "%s" "$2" | env -u JSTACK_REPO "$3" "$4")
+		printf "%s" "$out" | grep -qF "审查该搜索（仓库追加）"' \
+		_ "$T/elsewhere" "$(repo_bash_in 'rg sudo src/flow')" "$BASH" "$H/guard.sh"
 	t "仓库配置：prompt.sh 注入仓库配置" sh -c '
 		out=$(cd "$1" && printf "%s" "$2" | "$3" "$4")
 		printf "%s\n" "$out" | grep -qF "仓库配置：阶段表=.jstack/stages.md" &&
@@ -757,6 +773,13 @@ t "没有 jq 时仓库追加的 must-stop 不生效" sh -c '
 GATE_REPO="$T/gate-repo"
 mkdir -p "$GATE_REPO"
 git -C "$GATE_REPO" init -q
+git -C "$GATE_REPO" config user.name "jstack fixture"
+git -C "$GATE_REPO" config user.email "jstack-fixture@example.test"
+git -C "$GATE_REPO" config core.hooksPath /dev/null
+git -C "$GATE_REPO" config commit.gpgsign false
+printf 'fixture baseline\n' >"$GATE_REPO/README.md"
+git -C "$GATE_REPO" add README.md
+git -C "$GATE_REPO" commit -qm baseline
 git -C "$GATE_REPO" remote add origin https://github.com/example/fixture.git
 export JSTACK_REPO="$GATE_REPO"
 SID=gate-session-0058
@@ -768,6 +791,18 @@ t "阶段记录不能被新路径覆盖" not stage start execute,verify
 previous=$(cat "$STATE")
 stage start execute,verify,review,land >/dev/null
 t "重复 start 原路径不丢进度" test "$(cat "$STATE")" = "$previous"
+previous=$(cat "$STATE")
+t "重复 start 换 --repo 会被拒" sh -c '
+	mkdir -p "$1" && out=$(cd "$2" && CLAUDE_CODE_SESSION_ID="$3" "$4" "$5" start --repo "$1" execute,verify,review,land 2>&1 || true) &&
+	[ -n "$out" ] && printf "%s" "$out" | grep -qF "不能用 --repo 换成"' _ "$T/other-repo" "$GATE_REPO" "$SID" "$BASH" "$ST"
+t "被拒的 --repo 不改变记录" test "$(cat "$STATE")" = "$previous"
+t "start --repo 指向仓库子目录时记成 git 根" sh -c '
+	mkdir -p "$1/src" && git -C "$1" init -q && git -C "$1" -c user.name=Fixture -c user.email=f@example.invalid commit -q --allow-empty -m base &&
+	cd "$1" && CLAUDE_CODE_SESSION_ID=subdir-session "$2" "$3" start --repo "$1/src" execute >/dev/null &&
+	grep -qx "repo $(cd "$1" && pwd -P)" "$4/subdir-session"' _ "$T/subdir-repo" "$BASH" "$ST" "$JSTACK_STATE_DIR"
+t "start --repo 指向不存在的目录时点名路径" sh -c '
+	out=$(cd "$1" && CLAUDE_CODE_SESSION_ID=missing-repo-session "$2" "$3" start --repo "$1/missing" execute 2>&1 || true)
+	[ -n "$out" ] && printf "%s" "$out" | grep -qF "任务仓库不存在：$1/missing"' _ "$T/subdir-repo" "$BASH" "$ST"
 t "未记录具体问题不能用 ask 绕过门禁" not stage ask '稍后再问'
 stage ask '要采用方案二吗？' >/dev/null
 previous=$(cat "$STATE")
@@ -796,7 +831,13 @@ stage review complete '发现 F1，等待修复' >/dev/null
 t "未处置的 review finding 会阻止结束" not stage end
 stage review resolution F1 fixed '增加锁与并发回归测试' >/dev/null
 stage enter land >/dev/null
-stage land commit deadbeef >/dev/null
+t "land commit 不存在的 SHA 在记录时就被拒" not stage land commit deadbeef
+t "被拒的 land commit 不写记录" not grep -q '^land commit deadbeef' "$STATE"
+printf 'land commit deadbeef\n' >>"$STATE"
+t "land commit 写了不存在的 SHA 会阻止 Stop" blocks "$(stop_in)"
+t "land commit 写了不存在的 SHA 会阻止 end" not stage end
+grep -v '^land commit deadbeef$' "$STATE" >"$STATE.tmp" && mv "$STATE.tmp" "$STATE"
+stage land commit "$(git -C "$GATE_REPO" rev-parse HEAD)" >/dev/null
 t "有 remote 但缺少 PR URL 会阻止 Stop" blocks "$(stop_in)"
 t "有 remote 但缺少 PR URL 会阻止 end" not stage end
 stage land pr https://github.com/example/fixture/pull/42 >/dev/null
@@ -840,6 +881,7 @@ recheck_end_requires_review() {
 }
 recheck_finish() {
 	recheck_stage "$1" "$2" enter archive >/dev/null &&
+		recheck_stage "$1" "$2" evidence 'archive done -> kept local' >/dev/null &&
 		recheck_stage "$1" "$2" end >/dev/null &&
 		[ ! -e "$RECHECK_STATE_DIR/$2" ]
 }
@@ -911,5 +953,176 @@ for name in a b c d; do printf 'new\n' >"$MANY_REPO/src/one/$name.txt"; done
 recheck_stage "$MANY_REPO" "$MANY_SID" enter verify >/dev/null
 t "同模块超过三个改动路径也补 review" \
 	recheck_path_is "$MANY_REPO" "$MANY_SID" 'execute,verify,review,land,archive'
+
+# #135: 改动决定义务。相对 start 的代码树有改动时，verify/review/land/archive 的凭据按内容算，
+# 不按当前指针算：enter 回 clarify、沿用改码前的 verify、审查后改码、没有记录的 archive 都不能让 Stop 放行。
+# 配了 verify.command 时回执按快照复用。assume-unchanged 会把改动从 status/diff 里藏起来，
+# 快照必须再按工作树内容算一次，否则旧的成功回执会继续放行。
+ASSUME_REPO="$T/assume-repo"
+ASSUME_SID=assume-verify
+export ASSUME_COUNTER="$T/assume-count"
+mkdir -p "$ASSUME_REPO/.jstack" "$ASSUME_REPO/scripts"
+git -C "$ASSUME_REPO" init -q
+git -C "$ASSUME_REPO" config user.name "jstack fixture"
+git -C "$ASSUME_REPO" config user.email "jstack-fixture@example.test"
+git -C "$ASSUME_REPO" config commit.gpgsign false
+printf '{"tracker":{"type":"local"},"verify":{"command":"./scripts/verify.sh"}}\n' \
+	>"$ASSUME_REPO/.jstack/config.json"
+printf 'pass\n' >"$ASSUME_REPO/checked.txt"
+cat >"$ASSUME_REPO/scripts/verify.sh" <<'SH'
+#!/bin/bash
+printf 'run\n' >>"$ASSUME_COUNTER"
+grep -qx pass checked.txt
+SH
+chmod +x "$ASSUME_REPO/scripts/verify.sh"
+git -C "$ASSUME_REPO" add -A
+git -C "$ASSUME_REPO" commit -qm baseline
+assume_stage() { (cd "$ASSUME_REPO" && CLAUDE_CODE_SESSION_ID="$ASSUME_SID" JSTACK_STATE_DIR="$RECHECK_STATE_DIR" "$BASH" "$ST" "$@"); }
+assume_stop() {
+	(cd "$ASSUME_REPO" && printf '%s' "$(stop_in false "$ASSUME_SID")" |
+		JSTACK_STATE_DIR="$RECHECK_STATE_DIR" "$BASH" "$H/stop.sh")
+}
+assume_count() { test "$(wc -l <"$ASSUME_COUNTER" | tr -d ' ')" = "$1"; }
+assume_blocks() {
+	local out
+	out=$(assume_stop)
+	valid_json "$out" && printf '%s' "$out" | grep -qF '"decision":"block"'
+}
+assume_stage start execute,verify >/dev/null
+assume_stage enter verify >/dev/null
+assume_stage evidence './scripts/verify.sh -> claimed pass' >/dev/null
+t "配置 verify.command 时按快照执行一次" silent assume_stop
+t "同一快照的成功回执可复用" silent assume_stop
+t "复用回执不重复执行命令" assume_count 1
+git -C "$ASSUME_REPO" update-index --assume-unchanged checked.txt
+git -C "$ASSUME_REPO" update-index --skip-worktree checked.txt
+printf 'fail\n' >"$ASSUME_REPO/checked.txt"
+t "assume-unchanged 掩盖的改动让旧回执失效并拦下" assume_blocks
+t "失效后按当前内容重新执行命令" assume_count 2
+git -C "$ASSUME_REPO" update-index --no-assume-unchanged checked.txt
+git -C "$ASSUME_REPO" update-index --no-skip-worktree checked.txt
+
+CHANGED_REPO="$T/changed-repo"
+changed_fixture() {
+	local sid=$1 path=$2
+	rm -rf "$CHANGED_REPO"
+	new_recheck_fixture "$CHANGED_REPO"
+	CHANGED_SID=$sid
+	recheck_stage "$CHANGED_REPO" "$sid" start "$path" >/dev/null
+}
+changed_stage() { recheck_stage "$CHANGED_REPO" "$CHANGED_SID" "$@"; }
+changed_stop() {
+	(cd "$CHANGED_REPO" && printf '%s' "$(stop_in false "$CHANGED_SID")" |
+		CLAUDE_CODE_SESSION_ID="$CHANGED_SID" JSTACK_STATE_DIR="$RECHECK_STATE_DIR" "$BASH" "$H/stop.sh")
+}
+changed_blocks() {
+	local out
+	out=$(changed_stop)
+	valid_json "$out" && printf '%s' "$out" | grep -qF '"decision":"block"' &&
+		printf '%s' "$out" | grep -qF 'jstack verify' && printf '%s' "$out" | grep -qF "$ST"
+}
+changed_end_says() {
+	local out
+	if out=$(changed_stage end 2>&1); then return 1; fi
+	printf '%s' "$out" | grep -qF "$1"
+}
+changed_head() {
+	git -C "$CHANGED_REPO" add -A
+	git -C "$CHANGED_REPO" commit -qm 'task change' >/dev/null
+	git -C "$CHANGED_REPO" rev-parse HEAD
+}
+
+changed_fixture changed-verify clarify,execute,verify,review,land,archive
+printf 'task change\n' >"$CHANGED_REPO/src/one/item.txt"
+changed_stage enter execute >/dev/null
+changed_stage enter clarify >/dev/null
+t "有改动时 enter 回 clarify 仍被 Stop 拦下" changed_blocks
+t "有改动时 enter 回 clarify 仍不能 end" not changed_stage end
+changed_stage enter execute >/dev/null
+changed_stage evidence 'fixture verify -> ok' >/dev/null
+t "有改动时 execute 的 evidence 不能冒充 verify" changed_blocks
+changed_stage enter verify >/dev/null
+changed_stage evidence 'fixture verify -> ok' >/dev/null
+printf 'verify-time change\n' >>"$CHANGED_REPO/src/one/item.txt"
+t "记录 verify 后改码，Stop 重新拦下" changed_blocks
+t "end 指出 verify 证据已过期" changed_end_says 'verify 证据已过期'
+changed_stage enter review >/dev/null
+changed_stage review complete 'checked stale code' >/dev/null
+t "verify 过期时 review 结论不能让 Stop 放行" changed_blocks
+changed_stage enter verify >/dev/null
+changed_stage evidence 'fixture verify -> ok' >/dev/null
+changed_stage enter review >/dev/null
+changed_stage review complete 'checked' >/dev/null
+printf 'post-review change\n' >>"$CHANGED_REPO/src/one/item.txt"
+t "审查后改码，Stop 重新拦下" changed_blocks
+t "end 指出 review 结论已过期" changed_end_says 'review 结论已过期'
+changed_stage enter verify >/dev/null
+changed_stage evidence 'fixture verify -> ok' >/dev/null
+changed_stage enter review >/dev/null
+changed_stage review complete 'checked final code' >/dev/null
+changed_stage enter land >/dev/null
+changed_stage land commit "$(changed_head)" >/dev/null
+changed_stage enter archive >/dev/null
+t "没有 archive 记录时 Stop 拦下" changed_blocks
+t "没有 archive 记录时 end 被拒" not changed_stage end
+changed_stage evidence 'archive done -> kept local' >/dev/null
+git -C "$CHANGED_REPO" update-index --assume-unchanged src/two/item.txt
+printf 'hidden change\n' >>"$CHANGED_REPO/src/two/item.txt"
+t "assume-unchanged 掩盖的改动仍让 Stop 拦下" changed_blocks
+t "assume-unchanged 掩盖的改动仍不能 end" changed_end_says '已过期'
+git -C "$CHANGED_REPO" update-index --no-assume-unchanged src/two/item.txt
+git -C "$CHANGED_REPO" checkout -- src/two/item.txt
+t "还原被掩盖的改动后 Stop 放行" silent changed_stop
+git -C "$CHANGED_REPO" update-index --skip-worktree src/two/item.txt
+printf 'hidden again\n' >>"$CHANGED_REPO/src/two/item.txt"
+t "skip-worktree 掩盖的改动仍让 Stop 拦下" changed_blocks
+git -C "$CHANGED_REPO" update-index --no-skip-worktree src/two/item.txt
+git -C "$CHANGED_REPO" checkout -- src/two/item.txt
+t "还原 skip-worktree 的改动后 Stop 放行" silent changed_stop
+git -C "$CHANGED_REPO" update-index --skip-worktree src/two/item.txt
+git -C "$CHANGED_REPO" update-index --assume-unchanged src/two/item.txt
+printf 'hidden twice\n' >>"$CHANGED_REPO/src/two/item.txt"
+t "同一文件两个标记都设置时改动仍让 Stop 拦下" changed_blocks
+t "同一文件两个标记都设置时改动仍不能 end" changed_end_says '已过期'
+git -C "$CHANGED_REPO" update-index --no-assume-unchanged src/two/item.txt
+git -C "$CHANGED_REPO" update-index --no-skip-worktree src/two/item.txt
+git -C "$CHANGED_REPO" checkout -- src/two/item.txt
+t "清掉两个标记并还原后 Stop 放行" silent changed_stop
+t "verify、review、land、archive 都对应当前代码树后 Stop 放行" silent changed_stop
+t "凭据对应当前代码树后可结束" changed_stage end
+
+changed_fixture sparse-exec clarify,execute
+git -C "$CHANGED_REPO" sparse-checkout set --cone src/one >/dev/null 2>&1
+t "只改稀疏检出范围不算代码改动" silent changed_stop
+git -C "$CHANGED_REPO" rm --cached --sparse src/two/item.txt >/dev/null 2>&1
+t "把没检出的路径移出索引也不算代码改动" silent changed_stop
+
+changed_fixture changed-noreview execute,verify,review,land,archive
+printf 'task change\n' >"$CHANGED_REPO/src/one/item.txt"
+changed_stage enter verify >/dev/null
+changed_stage evidence 'fixture verify -> ok' >/dev/null
+changed_stage enter land >/dev/null
+t "跳过 review 直接进 land，Stop 仍拦下" changed_blocks
+t "跳过 review 直接进 land，end 被拒并点名 review" changed_end_says 'review 缺少审查结论'
+
+changed_fixture changed-fakesha execute,verify,land
+printf 'task change\n' >"$CHANGED_REPO/src/one/item.txt"
+changed_stage enter verify >/dev/null
+changed_stage evidence 'fixture verify -> ok' >/dev/null
+changed_stage enter land >/dev/null
+t "land commit 不存在的 SHA 在记录时就被拒" not changed_stage land commit deadbeef
+# 大写也是同一个对象 id：git rev-parse 只输出小写，比较前要统一大小写。
+t "大写完整 SHA 也能记录" changed_stage land commit "$(git -C "$CHANGED_REPO" rev-parse HEAD | tr 'a-f' 'A-F')"
+git -C "$CHANGED_REPO" branch deadbeef HEAD
+t "land commit 用同名分支冒充 SHA 在记录时被拒" not changed_stage land commit deadbeef
+t "被拒的分支名没有写进记录" not grep -q '^land commit deadbeef' "$RECHECK_STATE_DIR/$CHANGED_SID"
+git -C "$CHANGED_REPO" branch -D deadbeef >/dev/null
+git -C "$CHANGED_REPO" tag -am fixture fixture-annotated HEAD
+TAG_OBJECT=$(git -C "$CHANGED_REPO" rev-parse fixture-annotated)
+t "land commit 用附注标签对象（解析出提交的 tag 对象）在记录时被拒" not changed_stage land commit "$TAG_OBJECT"
+t "被拒的标签对象没有写进记录" not grep -q "^land commit $TAG_OBJECT" "$RECHECK_STATE_DIR/$CHANGED_SID"
+printf 'land commit deadbeef\n' >>"$RECHECK_STATE_DIR/$CHANGED_SID"
+t "有改动时 land commit 不存在的 SHA 会阻止 Stop" changed_blocks
+t "有改动时 land commit 不存在的 SHA 会阻止 end" not changed_stage end
 
 [ "$fails" -eq 0 ]

@@ -25,9 +25,9 @@ For a worker command that needs throwaway files, run `python3 -I <flow>/skills/r
 
 ## Decisions
 
-- When the repo sets `must_stop_enabled: true` in `.jstack/config.json`, a must-stop action waits for the user, whoever would run it. The list is `../route/must-stop.md` plus the repo config's `must_stop`.
+- When the repo sets `must_stop_enabled: true` in `.jstack/config.json`, a must-stop action waits for the user, whoever would run it. The list is the `must-stop.md` next to route's `SKILL.md` plus the repo config's `must_stop`.
 - A decision the evidence cannot settle that is irreversible, product-facing, or a public API or schema change: ask once, with a recommendation.
-- Everything else: take the default you would recommend, record `../route/stage.sh default "<decision> -> <why>"`, and continue.
+- Everything else: take the default you would recommend, record it with `stage.sh default "<decision> -> <why>"`, and continue. Call `stage.sh` by the absolute path `locate.sh` printed for `flow:route` (route's directory); the task repository usually has no jstack files of its own, so a relative path such as `../route/stage.sh` fails.
 
 ## Finish
 

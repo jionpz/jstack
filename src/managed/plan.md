@@ -34,8 +34,8 @@ Every ticket must:
 - have a stable `key` unique in this plan;
 - have a stable `ticket_id`; use the tracker issue when one is explicitly present, otherwise
   use a deterministic local id;
-- have `size` set to `XS`, `S`, or `M`; split a larger unit into dependent tickets instead of
-  publishing an `L` or `XL` ticket;
+- have `size` set to `XS` or `S`; split a larger unit into dependent tickets instead of
+  publishing an `M`, `L` or `XL` ticket (`jstack managed-export` accepts only XS and S);
 - have one clear outcome and concrete `acceptance` items;
 - list every blocking ticket in `depends_on`; independent tickets must not depend on each
   other;
