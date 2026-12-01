@@ -2775,7 +2775,7 @@ cfg = json.load(open(sys.argv[1], encoding="utf-8"))
 raise SystemExit(0 if "must_stop" in cfg or "must_stop_enabled" in cfg else 1)
 PY
 		then
-			say "! 仓库配置里的 must-stop 已停用（#138）：删掉 must_stop / must_stop_enabled，命令权限交给 harness 与资源侧" >&2
+			say "! 仓库配置里的 must-stop 已停用（#138）：删掉 must_stop / must_stop_enabled，命令权限交给 harness 与资源侧；接线见 docs/harness/permissions.md" >&2
 		fi
 	fi
 	if [ "$json" -eq 1 ]; then

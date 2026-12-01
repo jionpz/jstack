@@ -323,8 +323,6 @@ def owned_hook_forms(path):
                     f'{cursor_prefix}"{escaped_cursor}" {cursor_check}',
                     f"{cursor_prefix}'{cursor_command}' {cursor_check}",
                 ]
-            if path == ".claude/settings.json" and script == "guard" and context == {"matcher": "Bash"}:
-                commands.append(commands[1] + " --stage-only")
             yield [[event, context, {"type": "command", "command": command, "timeout": 10}] for command in commands]
 
 
