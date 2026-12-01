@@ -67,7 +67,8 @@ def looks_like_remote(value):
         # 方括号里的 IPv6 主机：git@[2001:db8::1]:owner/repo。
         return True
     # 主机名里允许下划线：不少内网 forge 用 `internal_forge` 这种别名。
-    return bool(re.match(r"^(?:[^@/]+@)?[A-Za-z\d._-]+:", value))
+    # 主机名不限 ASCII：非 ASCII 的 host:path 同样是 forge 地址，认不出时要报错，不能落成本地路径。
+    return bool(re.match(r"^(?:[^@/\s]+@)?[^/:\s]+:", value))
 
 
 def state_directory():

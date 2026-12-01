@@ -136,9 +136,29 @@ def tree(repo):
         assumed = [entry[2:] for entry in entries if entry[:1].isalpha() and entry[:1].islower()]
         clear_flags("--no-assume-unchanged", assumed)
         entries = [entry for entry in git("ls-files", "-v", "-z", env=env).split(b"\0") if entry]
-        clear_flags("--no-skip-worktree", tagged(entries, b"S"))
+        # 稀疏检出没检出的受跟踪路径保留 skip-worktree：清掉标记会让 add -A 把它记成删除，
+        # 快照就随检出范围变化；保留标记时索引里仍是原内容，扩缩容稀疏检出都不改变快照。
+        skipped = tagged(entries, b"S")
+        present = [path for path in skipped if os.path.exists(os.path.join(repo, os.fsdecode(path)))]
+        clear_flags("--no-skip-worktree", present)
+        # 没检出的路径 add -A 仍会记成删除，先把它们的索引条目原样留一份，add 之后再放回去。
+        absent = [path for path in skipped if path not in present]
+        restore = b""
+        if absent:
+            needle = {b"\0" + path + b"\0" for path in absent}
+            for entry in git("ls-files", "-s", "-z", env=env).split(b"\0"):
+                if entry and (b"\0" + entry.split(b"\t", 1)[-1] + b"\0") in needle:
+                    restore += entry + b"\0"
+        # 清掉标记还不够：索引里的 stat 缓存（mtime/size）和内容一致时 add 不会重算哈希，
+        # 等长改写再恢复 mtime 就会被当成没变。对这些路径强制重新归一化，按内容重算。
+        revisited = list(dict.fromkeys(assumed + present))
+        if revisited:
+            git("add", "--renormalize", "--pathspec-from-file=-", "--pathspec-file-nul",
+                env=env, stdin=b"\0".join(revisited) + b"\0")
         # --sparse：稀疏检出外观测不到的未跟踪文件也要能加进来，否则 add 直接报错、快照整条失败。
         git("add", "-A", "--sparse", env=env)
+        if restore:
+            git("update-index", "-z", "--index-info", env=env, stdin=restore)
         return os.fsdecode(git("write-tree", env=env)).strip()
 
 

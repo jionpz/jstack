@@ -179,6 +179,45 @@ wire "$F" 'command python3 "$ROOT/tests/valid # name.py"'
 ROOT=$F
 t "文件名里的 # 不被当成注释" check_tests_wired
 
+F="$T/at-suffix"
+fixture "$F"
+mkfile "$F/tests/a.sh"
+mkfile "$F/tests/nested/b.py"
+wire "$F" 'command bash "$ROOT/tests/nested/b.py@backup"'
+ROOT=$F
+t "路径后面粘着 @ 后缀不算接入" not check_tests_wired
+t "带 @ 后缀时也点名文件" names_missing
+
+F="$T/comment-after-semicolon"
+fixture "$F"
+mkfile "$F/tests/a.sh"
+mkfile "$F/tests/nested/b.py"
+wire "$F" 'bash "$ROOT/tests/a.sh";# "$ROOT/tests/nested/b.py"'
+ROOT=$F
+t "分号后的 # 是注释，里面的路径不算接入" not check_tests_wired
+t "分号注释也点名文件" names_missing
+
+F="$T/plus-suffix"
+fixture "$F"
+mkfile "$F/tests/a.sh"
+mkfile "$F/tests/nested/b.py"
+wire "$F" 'command bash "$ROOT/tests/nested/b.py+backup"'
+ROOT=$F
+t "路径后面粘着 + 后缀不算接入" not check_tests_wired
+t "带 + 后缀时也点名文件" names_missing
+
+F="$T/nested-function"
+fixture "$F"
+mkfile "$F/tests/a.sh"
+mkfile "$F/tests/nested/b.py"
+wire "$F" 'bash "$ROOT/tests/a.sh"'
+wire "$F" 'helper() {'
+wire "$F" 'python3 -I "$ROOT/tests/nested/b.py"'
+wire "$F" '}'
+ROOT=$F
+t "嵌套函数里的引用不算接入" not check_tests_wired
+t "嵌套函数也点名文件" names_missing
+
 F="$T/real-tree"
 ROOT=$REPO
 t "真实仓库的测试文件全部接入" check_tests_wired

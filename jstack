@@ -2654,7 +2654,19 @@ check_tests_wired() {
 	[ -n "$func" ] || { say "✗ 在 $ROOT/jstack 里找不到 cmd_check 函数，无法核对测试接线"; return 1; }
 	# 注释按引号外的 # 判断：路径里带 # 的文件名（"valid # name.py"）不能被当成注释截断。
 	body=$(
+		depth=0 n=0
 		printf '%s\n' "$func" | while IFS= read -r line; do
+			n=$((n + 1))
+			# 嵌套定义的函数只有被调用才算接入；静态核对按“不算”处理（口径见 gates.md）。
+			if [ "$depth" -gt 0 ]; then
+				# 嵌套函数的收尾就是单独一行、比 cmd_check 缩进一级的 }。
+				if grep -Eq '^[[:space:]]*\}[[:space:]]*$' <<<"$line"; then depth=0; fi
+				continue
+			fi
+			if [ "$n" -gt 1 ] && grep -Eq '^[[:space:]]*[A-Za-z_][A-Za-z0-9_]*[[:space:]]*\(\)[[:space:]]*\{[[:space:]]*$' <<<"$line"; then
+				depth=1
+				continue
+			fi
 			out= sq=0 dq=0 prev=" " i=0
 			while [ "$i" -lt "${#line}" ]; do
 				ch=${line:i:1}
@@ -2663,7 +2675,10 @@ check_tests_wired() {
 				elif [ "$ch" = "'" ]; then
 					[ "$dq" -eq 1 ] || sq=$((1 - sq))
 				elif [ "$ch" = "#" ] && [ "$sq" -eq 0 ] && [ "$dq" -eq 0 ]; then
-					if [ "$prev" = " " ] || [ "$prev" = "	" ]; then break; fi
+					if [ "$prev" = " " ] || [ "$prev" = "	" ] || [ "$prev" = ";" ] || [ "$prev" = "&" ] ||
+						[ "$prev" = "|" ] || [ "$prev" = "(" ] || [ "$prev" = ")" ] || [ "$prev" = "<" ] || [ "$prev" = ">" ]; then
+						break
+					fi
 				fi
 				out=$out$ch
 				prev=$ch
@@ -2698,7 +2713,7 @@ check_tests_wired() {
 			normalized=${line//\"/}
 			normalized=${normalized//\'/}
 			case $normalized in
-			*[!A-Za-z0-9._/-]"\$ROOT/$rel"[!A-Za-z0-9._/-]* | *[!A-Za-z0-9._/-]"\$ROOT/$rel") found=1 ;;
+			*[!A-Za-z0-9._/@+-]"\$ROOT/$rel"[!A-Za-z0-9._/@+-]* | *[!A-Za-z0-9._/@+-]"\$ROOT/$rel") found=1 ;;
 			esac
 			[ "$found" -eq 1 ] && break
 		done <<<"$body"

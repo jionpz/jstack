@@ -710,6 +710,25 @@ class FlowReportTests(unittest.TestCase):
         self.assertIn("认不出远端地址", result.stderr)
         self.assertEqual(alias_ticket.read_text(encoding="utf-8"), original)
 
+        # 主机名不是 ASCII（git@代码.example.com:owner/repo.git）同样不能当成本地路径。
+        unicode = self.make_repo("one-segment-unicode", github=True)
+        subprocess.run(
+            [
+                "git", "-C", str(unicode), "remote", "set-url", "origin",
+                "git@代码.example.com:owner/repo.git",
+            ],
+            check=True,
+        )
+        (unicode / ".jstack/config.json").write_text("{}\n", encoding="utf-8")
+        unicode_ticket = unicode / "docs/agents/tickets/060.md"
+        unicode_ticket.write_text(original, encoding="utf-8")
+        session = "report-one-segment-unicode"
+        run_id = self.start_run(session, ticket="docs/agents/tickets/060.md", repo=unicode)
+        result = self.publish(session, run_id, repo=unicode)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("认不出远端地址", result.stderr)
+        self.assertEqual(unicode_ticket.read_text(encoding="utf-8"), original)
+
     def test_pull_request_on_another_host_is_rejected_without_requests(self) -> None:
         enterprise = self.make_repo("cross-host", github=True)
         subprocess.run(

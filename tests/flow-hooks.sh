@@ -1091,6 +1091,10 @@ t "清掉两个标记并还原后 Stop 放行" silent changed_stop
 t "verify、review、land、archive 都对应当前代码树后 Stop 放行" silent changed_stop
 t "凭据对应当前代码树后可结束" changed_stage end
 
+changed_fixture sparse-exec clarify,execute
+git -C "$CHANGED_REPO" sparse-checkout set --cone src/one >/dev/null 2>&1
+t "只改稀疏检出范围不算代码改动" silent changed_stop
+
 changed_fixture changed-noreview execute,verify,review,land,archive
 printf 'task change\n' >"$CHANGED_REPO/src/one/item.txt"
 changed_stage enter verify >/dev/null
