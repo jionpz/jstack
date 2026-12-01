@@ -260,6 +260,20 @@ ROOT=$F
 t "函数定义行带注释仍然识别为嵌套函数" not check_tests_wired
 t "带注释的嵌套函数也点名文件" names_missing
 
+F="$T/nested-block"
+fixture "$F"
+mkfile "$F/tests/a.sh"
+mkfile "$F/tests/nested/b.py"
+wire "$F" 'bash "$ROOT/tests/a.sh"'
+wire "$F" 'helper() {'
+wire "$F" 'if true; then'
+wire "$F" 'python3 -I "$ROOT/tests/nested/b.py"'
+wire "$F" 'fi'
+wire "$F" '}'
+ROOT=$F
+t "嵌套函数里的代码块不提前结束函数体" not check_tests_wired
+t "嵌套代码块也点名文件" names_missing
+
 F="$T/real-tree"
 ROOT=$REPO
 t "真实仓库的测试文件全部接入" check_tests_wired

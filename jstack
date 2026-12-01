@@ -2682,8 +2682,29 @@ $line"
 			n=$((n + 1))
 			# 嵌套定义的函数只有被调用才算接入；静态核对按“不算”处理（口径见 gates.md）。
 			if [ "$depth" -gt 0 ]; then
-				# 嵌套函数的收尾就是单独一行、比 cmd_check 缩进一级的 }。
-				if grep -Eq '^[[:space:]]*\}([[:space:]]*#.*)?[[:space:]]*$' <<<"$line"; then depth=0; fi
+				# 按引号外、注释前的花括号配平算嵌套深度：函数体里的代码块也带 }，只看行尾会把块尾当成函数尾。
+				sq=0 dq=0 esc=0 i=0 ob=0 cb=0 prev=" "
+				while [ "$i" -lt "${#line}" ]; do
+					ch=${line:i:1}
+					if [ "$esc" -eq 1 ]; then esc=0
+					elif [ "$ch" = "\\" ]; then esc=1
+					elif [ "$ch" = '"' ] && [ "$sq" -eq 0 ]; then dq=$((1 - dq))
+					elif [ "$ch" = "'" ] && [ "$dq" -eq 0 ]; then sq=$((1 - sq))
+					elif [ "$sq" -eq 0 ] && [ "$dq" -eq 0 ]; then
+						if [ "$ch" = "{" ]; then ob=$((ob + 1))
+						elif [ "$ch" = "}" ]; then cb=$((cb + 1))
+						elif [ "$ch" = "#" ]; then
+							if [ "$prev" = " " ] || [ "$prev" = "	" ] || [ "$prev" = ";" ] ||
+								[ "$prev" = "&" ] || [ "$prev" = "|" ] || [ "$prev" = "<" ] || [ "$prev" = ">" ]; then
+								i=${#line}
+							fi
+						fi
+					fi
+					prev=$ch
+					i=$((i + 1))
+				done
+				depth=$((depth + ob - cb))
+				[ "$depth" -lt 0 ] && depth=0
 				continue
 			fi
 			if [ "$n" -gt 1 ] && grep -Eq '^[[:space:]]*(function[[:space:]]+[A-Za-z_][A-Za-z0-9_]*[[:space:]]*\{|[A-Za-z_][A-Za-z0-9_]*[[:space:]]*\(\)[[:space:]]*\{)([[:space:]]*#.*)?$' <<<"$line"; then
