@@ -137,7 +137,7 @@ class CliSafetyTests(unittest.TestCase):
                 (repo / ".jstack/local.md").write_text(outside.read_text(encoding="utf-8"), encoding="utf-8")
             (repo / ".jstack/config.json").write_text(json.dumps({"stages_file": cfg_val}), encoding="utf-8")
 
-            script = f"set -u\n{funcs}\nrepo_config_errors \"$1\"\n"
+            script = f"set -u\nROOT={str(REPO)!r}\n{funcs}\nrepo_config_errors \"$1\"\n"
             res = run_cmd([bash_exe(), "-c", script, "_", str(repo)])
             if expect_err:
                 self.assertNotEqual(res.returncode, 0, f"{label} 应被拒绝")

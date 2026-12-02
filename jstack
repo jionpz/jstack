@@ -122,7 +122,7 @@ tree_hash() {
 	list_dir=${WORK:-${TMPDIR:-/tmp}}
 	list_dir=${list_dir%/}
 	list=$(mktemp "$list_dir/tree-hash.XXXXXX") || return 1
-	if ! (cd "$dir" && find . -type f ! -name .DS_Store ! -path '*/node_modules/*' "$@" -print0 |
+	if ! (cd "$dir" && find . -type f ! -name .DS_Store ! -path '*/node_modules/*' ! -path '*/__pycache__/*' ! -name '*.pyc' "$@" -print0 |
 		LC_ALL=C sort -z) >"$list"; then
 		rm -f "$list"
 		return 1
@@ -191,7 +191,7 @@ build_into() {
 	version=$(json_get version "$lock_file" 2>/dev/null || true)
 	[ -d "$vendor_dir" ] && [ -n "$version" ] || die "缺少 ${vendor_dir#"$ROOT"/} 或它的版本号$([ -n "$OWN" ] || echo "，先运行 ./jstack sync $PLUGIN")"
 	mkdir -p "$dest"
-	rsync -a --delete --exclude node_modules "$vendor_dir/" "$dest/"
+	rsync -a --delete --exclude node_modules --exclude __pycache__ --exclude '*.pyc' "$vendor_dir/" "$dest/"
 	for patch in "$PATCHES"/*.patch; do
 		[ -e "$patch" ] || continue
 		(cd "$dest" && git apply --check "$patch" 2>/dev/null && git apply "$patch") ||
@@ -948,10 +948,9 @@ cmd_smoke() {
 	return $rc
 }
 
-# 第二份解析，独立于 locate.sh：stages.md 的 Stages 表第 4 列里的提供者，按首次出现去重。
+# stages.md 的 Stages 表第 4 列里的提供者，按首次出现去重（统一调用唯一解析器 stage_table.py）。
 stage_providers() {
-	sed -n '/^## Stages[[:space:]]*$/,/^## /p' "$1" | grep '^|' | tail -n +3 | cut -d'|' -f5 |
-		grep -oE '`[a-z][a-z0-9-]*:[A-Za-z0-9._/-]+`' | tr -d '`' | awk '!seen[$0]++'
+	python3 -IB "$ROOT/src/flow/skills/route/stage_table.py" providers "$1" 2>/dev/null || true
 }
 
 # 用假 HOME 跑 locate.sh，避免命中用户真实的安装。$1 是假 HOME，其余是 locate.sh 的路径。
@@ -1089,19 +1088,8 @@ PY
 			echo "stages_file 指向的文件不存在：$p"
 			rc=1
 		else
-			rows=$(awk -F'|' '
-				/^## / { sec = ($0 ~ /^## Stages[ \t]*$/); next }
-				!sec { next }
-				/^\|/ { rows++ }
-				rows && !/^\|/ { exit }
-				!/^\|/ || rows == 1 || /^\|[-:| \t]+$/ { next }
-				{ gsub(/^[ \t]+|[ \t]+$/, "", $2); print $2 }
-			' "$p")
-			if [ -z "$rows" ]; then
-				echo "stages_file 里没有解析出阶段：$p"
-				rc=1
-			elif ! printf '%s\n' "$rows" | grep -qx execute; then
-				echo "stages_file 缺少 execute 阶段：$p"
+			if ! out=$(python3 -IB "$ROOT/src/flow/skills/route/stage_table.py" validate "$p" --require-stage execute 2>&1); then
+				printf '%s\n' "$out"
 				rc=1
 			fi
 		fi
@@ -2526,21 +2514,21 @@ cmd_check() {
 	fi
 	check_codex_manifest || rc=1
 	# 阶段门禁对构建产物测。macOS 上用 /bin/bash 跑，确认 hook 在系统自带的 bash 3.2 下也能用。
-	if python3 "$ROOT/tests/managed-export.py" >"$WORK/managed-export" 2>&1; then
+	if python3 -B "$ROOT/tests/managed-export.py" >"$WORK/managed-export" 2>&1; then
 		say "✓ managed 导出协议测试通过（调查包 + ticket 包 + route 包）"
 	else
 		say "✗ managed 只读导出协议测试失败："
 		cat "$WORK/managed-export"
 		rc=1
 	fi
-	if python3 -I "$ROOT/tests/pi-skill-filter.py" >"$WORK/pi-skill-filter" 2>&1; then
+	if python3 -IB "$ROOT/tests/pi-skill-filter.py" >"$WORK/pi-skill-filter" 2>&1; then
 		say "✓ Pi package 的 ~/.agents/skills 去重测试通过（4 项）"
 	else
 		say "✗ Pi package 的 ~/.agents/skills 去重测试失败："
 		cat "$WORK/pi-skill-filter"
 		rc=1
 	fi
-	if python3 -I "$ROOT/tests/tool-policy.py" >"$WORK/tool-policy" 2>&1; then
+	if python3 -IB "$ROOT/tests/tool-policy.py" >"$WORK/tool-policy" 2>&1; then
 		say "✓ 工具 profile 导出与原生工具解析测试通过"
 	else
 		say "✗ 工具 profile 导出或原生工具解析测试失败："
@@ -2665,6 +2653,20 @@ cmd_check() {
 	else
 		say "✗ route 体积预算与子命令单一来源测试失败："
 		cat "$WORK/route-budget"
+		rc=1
+	fi
+	if python3 -IB "$ROOT/tests/stage-table.py" >"$WORK/stage-table" 2>&1; then
+		say "✓ 唯一阶段表解析器测试通过"
+	else
+		say "✗ 唯一阶段表解析器测试失败："
+		cat "$WORK/stage-table"
+		rc=1
+	fi
+	if python3 -IB "$ROOT/tests/gate-matrix.py" >"$WORK/gate-matrix" 2>&1; then
+		say "✓ 表驱动门禁矩阵测试通过"
+	else
+		say "✗ 表驱动门禁矩阵测试失败："
+		cat "$WORK/gate-matrix"
 		rc=1
 	fi
 	if [ -n "$smoke" ]; then

@@ -153,23 +153,10 @@ find_skill() {
 }
 
 # 只读 "## Stages" 标题下的第一张表：跳过表头和分隔行，取第 4 列里反引号括起来的提供者，按首次出现去重。
-providers=$(awk '
-	/^## / { sec = ($0 ~ /^## Stages[ \t]*$/); next }
-	!sec { next }
-	/^\|/ { rows++ }
-	rows && !/^\|/ { exit }
-	!/^\|/ || rows == 1 || /^\|[-:| \t]+$/ { next }
-	{
-		split($0, col, "|")
-		cell = col[5]
-		while (match(cell, /`[^`]*`/)) {
-			tok = substr(cell, RSTART + 1, RLENGTH - 2)
-			cell = substr(cell, RSTART + RLENGTH)
-			if (tok ~ /^[a-z][a-z0-9-]*:[A-Za-z0-9._\/-]+$/ && !seen[tok]++) print tok
-		}
-	}
-' "$stages")
-[ -n "$providers" ] || { echo "locate: ${stages} 的 Stages 表里没有解析出任何提供者" >&2; exit 1; }
+if ! providers=$(python3 -IB "$(dirname "$src")/stage_table.py" providers "$stages" 2>&1); then
+	echo "locate: ${providers}" >&2
+	exit 1
+fi
 
 missing=0
 while IFS= read -r tok; do

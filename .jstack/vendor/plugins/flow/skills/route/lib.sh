@@ -300,17 +300,7 @@ jstack_run_finish() {
 
 # stages.md 的 Stages 表，每行"阶段<TAB>产出<TAB>门禁"。
 jstack_stage_rows() {
-	awk -F'|' '
-		/^## / { sec = ($0 ~ /^## Stages[ \t]*$/); next }
-		!sec { next }
-		/^\|/ { rows++ }
-		rows && !/^\|/ { exit }
-		!/^\|/ || rows == 1 || /^\|[-:| \t]+$/ { next }
-		{
-			for (i = 2; i <= 4; i++) gsub(/^[ \t]+|[ \t]+$/, "", $i)
-			print $2 "\t" $3 "\t" $4
-		}
-	' "$1"
+	python3 -IB "${BASH_SOURCE[0]%/*}/stage_table.py" rows "$1"
 }
 
 jstack_has_jq() { [ -z "${JSTACK_NO_JQ:-}" ] && command -v jq >/dev/null 2>&1; }
@@ -547,26 +537,6 @@ jstack_session_repo() {
 	printf '%s\n' "$repo"
 }
 
-# 相对 start 时的代码树有没有改动。以 start 记下的 start_tree 为准，而不是以 base 和工作树脏不脏为准：
-# 任务开始前就存在的未提交改动不算这次运行的改动。没记 start_tree 或算不出当前树时返回 1。
-# 当前树 id 可由调用方算好后经 $2 传入，一次门禁只算一次树。
-jstack_run_changed() {
-	local file=$1 tree=${2:-} repo recorded
-	recorded=$(jstack_get start_tree "$file")
-	[ -n "$recorded" ] || return 1
-	[ -n "$tree" ] || { repo=$(jstack_get repo "$file"); tree=$(jstack_run_tree "$repo") || return 1; }
-	[ "$recorded" != "$tree" ]
-}
-
-# 阶段 $2 的凭据（verify 证据、review 结论）记在哪棵代码树上；树变了返回 0。没记树或算不出当前树时不判过期。
-jstack_receipt_stale() {
-	local file=$1 stage=$2 tree=${3:-} repo recorded
-	recorded=$(sed -n "s/^tree $stage //p" "$file" | tail -1)
-	[ -n "$recorded" ] || return 1
-	[ -n "$tree" ] || { repo=$(jstack_get repo "$file"); tree=$(jstack_run_tree "$repo") || return 1; }
-	[ "$recorded" != "$tree" ]
-}
-
 jstack_run_verify() {
     local cfg repo
     repo=$(jstack_get verify_repo "$1")
@@ -596,93 +566,13 @@ jstack_run_verify() {
 }
 
 # Return unmet, structured stage outputs (one diagnostic per line).
-# An unscoped evidence line from an older session is intentionally insufficient.
 # Hook and CLI call the same function so Stop and end cannot disagree.
 jstack_gate_missing() {
-    local file=$1 mode=${2:-wait} path stage repo tree verify_result verify_status land_commit
+    local file=$1 mode=${2:-wait}
     [ -f "$file" ] || return 0
-    path=$(jstack_get path "$file")
-    stage=$(jstack_get stage "$file")
-    [ -n "$path" ] && [ -n "$stage" ] || { echo "阶段状态缺少 path/stage"; return 0; }
-    # 仓库只读记录里的值：从仓库外的目录调用时，$PWD 不是任务仓（#133）。
-    repo=$(jstack_get repo "$file")
-    [ -n "$repo" ] || repo=${JSTACK_REPO:-$PWD}
-    # 当前代码树只算一次，下面三处判断共用；状态里没有任何树记录（旧记录、非 git 仓库）时不算。
-    tree=
-    if grep -qE '^(start_tree|tree (verify|review)) ' "$file"; then
-        tree=$(jstack_run_tree "$repo") || tree=
+    if ! command -v python3 >/dev/null 2>&1; then
+        echo "门禁检查需要 python3"
+        return 0
     fi
-    # 义务由改动决定，不由当前指针决定（#135）：相对 start 有代码改动时，路径上 execute 之后的阶段
-    # 全部要有凭据，enter 回 clarify、不 enter execute 直接 end、--recheck-size 越级都不消除义务。
-    # 没有改动时仍按指针位置判断：clarify 和 investigate 可以先结束一轮。
-    if ! jstack_run_changed "$file" "$tree"; then
-        printf '%s\n' "$path" | tr ',' '\n' | awk -v s="$stage" '
-            !($0 in i) { i[$0] = NR }
-            END { exit !(("execute" in i) && (s in i) && i[s] >= i["execute"]) }
-        ' || return 0
-    fi
-    case ",$path," in
-    *,verify,*)
-        verify_status=0
-        verify_result=$(jstack_run_verify "$file" "$mode") || verify_status=$?
-        case $verify_status in
-        0) ;;
-        10)
-            # 配置了验证命令时回执按快照（含未跟踪文件）自动失效重跑，本身就是对当前内容的核验；
-            # 没有命令、只靠文本证据时，证据必须记在当前代码树上（#135）：记完又改码就要重记。
-            if jstack_receipt_stale "$file" verify "$tree"; then
-                echo "verify 证据已过期：记录验证后代码有改动，重新 enter verify 并记录 evidence"
-            fi
-            grep -q '^evidence verify [^ ]' "$file" ||
-                echo "verify 缺少本阶段的验证结果：先 enter verify，再 evidence \"<命令> -> <结果>\""
-            ;;
-        *) printf '%s\n' "${verify_result:-配置的验证命令未能完成}" ;;
-        esac
-        ;;
-    esac
-    case ",$path," in
-    *,review,*)
-        if jstack_receipt_stale "$file" review "$tree"; then
-            echo "review 结论已过期：审查后代码有改动，重新 enter review 并记录 review complete"
-        fi
-        grep -q '^review complete [^ ]' "$file" ||
-            echo "review 缺少审查结论：先 enter review，再 review complete \"<结论>\""
-        awk '
-            /^review finding / { finding[$3] = 1 }
-            /^review resolution / { resolved[$3] = 1 }
-            END { for (id in finding) if (!(id in resolved))
-                print "review 发现 " id " 尚未用 review resolution 记录 fixed/dismissed 及原因"
-            }
-        ' "$file"
-        ;;
-    esac
-    case ",$path," in
-    *,land,*)
-        land_commit=$(sed -n 's/^land commit //p' "$file" | tail -1)
-        if ! printf '%s' "$land_commit" | grep -Eq '^[0-9a-fA-F]{40}$|^[0-9a-fA-F]{64}$'; then
-            echo "land 缺少完整 commit SHA（40 或 64 位十六进制）：先 enter land，再 land commit <SHA>"
-        elif [ "$(git -C "$repo" cat-file -t "$land_commit" 2>/dev/null)" != commit ]; then
-            echo "land commit ${land_commit} 在任务仓库 ${repo} 里不是提交对象，先用 git log 核对"
-        elif [ "$(printf '%s' "$land_commit" | tr 'A-F' 'a-f')" != "$(git -C "$repo" rev-parse --verify "$land_commit" 2>/dev/null)" ]; then
-            # 旧记录里 7 位十六进制串可能被同名分支解析出来；只认完整对象 id 本身。
-            echo "land commit ${land_commit} 不是完整对象 id（可能是分支名或短前缀），先在 land 阶段重记"
-        elif ! git -C "$repo" merge-base --is-ancestor "$land_commit" HEAD 2>/dev/null; then
-            echo "land commit ${land_commit} 不在当前 HEAD 的历史里，不能作为本次落地凭据"
-        fi
-        if git -C "$repo" remote 2>/dev/null | grep -q .; then
-            grep -Eq '^land pr https://[^ ]+' "$file" ||
-                echo "land 缺少 PR URL：仓库有 remote，须在 land 阶段记录 land pr <URL>"
-            if printf '%s' "$land_commit" | grep -Eq '^[0-9a-fA-F]{40}$|^[0-9a-fA-F]{64}$' &&
-                [ "$(git -C "$repo" rev-parse HEAD 2>/dev/null)" != "$(printf '%s' "$land_commit" | tr 'A-F' 'a-f')" ]; then
-                echo "land commit ${land_commit} 与当前 HEAD 不一致：PR 记录后又有提交，重新 land"
-            fi
-        fi
-        ;;
-    esac
-    case ",$path," in
-    *,archive,*)
-        grep -q '^evidence archive [^ ]' "$file" ||
-            echo "archive 缺少归档记录：先 enter archive，按 flow:archive 做完后 evidence \"<做了什么>\""
-        ;;
-    esac
+    python3 -sEB "${BASH_SOURCE[0]%/*}/gate.py" check "$file" --mode "$mode" --repo "${JSTACK_REPO:-$PWD}"
 }
