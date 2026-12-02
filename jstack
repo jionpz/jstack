@@ -104,12 +104,50 @@ use_plugin() {
 	OUT="$ROOT/plugins/$PLUGIN"
 }
 
+# 用可用的 sha256 工具对 stdin 求摘要，输出完整行。
+sha256_stdin() {
+	if command -v sha256sum >/dev/null 2>&1; then
+		sha256sum
+	elif command -v shasum >/dev/null 2>&1; then
+		shasum -a 256
+	else
+		die "需要 sha256sum 或 shasum"
+	fi
+}
+
 # 目录 $1 的内容哈希，文件路径和内容都算在内；其余参数是额外的 find 过滤条件。
 tree_hash() {
-	local dir=$1
+	local dir=$1 list_dir list sum_cmd
 	shift
-	(cd "$dir" && find . -type f ! -name .DS_Store ! -path '*/node_modules/*' "$@" -print0 |
-		LC_ALL=C sort -z | xargs -0 shasum -a 256 | shasum -a 256 | cut -d' ' -f1)
+	list_dir=${WORK:-${TMPDIR:-/tmp}}
+	list_dir=${list_dir%/}
+	list=$(mktemp "$list_dir/tree-hash.XXXXXX") || return 1
+	if ! (cd "$dir" && find . -type f ! -name .DS_Store ! -path '*/node_modules/*' "$@" -print0 |
+		LC_ALL=C sort -z) >"$list"; then
+		rm -f "$list"
+		return 1
+	fi
+	if [ ! -s "$list" ]; then
+		rm -f "$list"
+		printf '' | sha256_stdin | awk '{print $1}'
+		return
+	fi
+	if command -v sha256sum >/dev/null 2>&1; then
+		sum_cmd="sha256sum"
+	elif command -v shasum >/dev/null 2>&1; then
+		sum_cmd="shasum -a 256"
+	else
+		rm -f "$list"
+		die "需要 sha256sum 或 shasum"
+	fi
+	if [ "$sum_cmd" = sha256sum ]; then
+		(cd "$dir" && xargs -0 sha256sum <"$list" | sha256sum | awk '{print $1}')
+	else
+		(cd "$dir" && xargs -0 shasum -a 256 <"$list" | shasum -a 256 | awk '{print $1}')
+	fi
+	local rc=$?
+	rm -f "$list"
+	return "$rc"
 }
 
 # 列出文件 frontmatter 里不在名单 $1 中的顶层键，每行"文件: 键"。不存在的文件跳过。
@@ -149,11 +187,11 @@ set_manifest_version() {
 # 内容一变版本就变，从 GitHub 安装的机器才收得到更新。上游版本取自锁文件，
 # 因为 spec 不收上游的 plugin.json，它的 manifest 由补丁新建。
 build_into() {
-	local dest=$1 patch manifest version hash
-	version=$(json_get version "$LOCK" 2>/dev/null || true)
-	[ -d "$VENDOR" ] && [ -n "$version" ] || die "缺少 ${VENDOR#"$ROOT"/} 或它的版本号$([ -n "$OWN" ] || echo "，先运行 ./jstack sync $PLUGIN")"
+	local dest=$1 vendor_dir=${2:-$VENDOR} lock_file=${3:-$LOCK} patch manifest version hash
+	version=$(json_get version "$lock_file" 2>/dev/null || true)
+	[ -d "$vendor_dir" ] && [ -n "$version" ] || die "缺少 ${vendor_dir#"$ROOT"/} 或它的版本号$([ -n "$OWN" ] || echo "，先运行 ./jstack sync $PLUGIN")"
 	mkdir -p "$dest"
-	rsync -a --delete --exclude node_modules "$VENDOR/" "$dest/"
+	rsync -a --delete --exclude node_modules "$vendor_dir/" "$dest/"
 	for patch in "$PATCHES"/*.patch; do
 		[ -e "$patch" ] || continue
 		(cd "$dest" && git apply --check "$patch" 2>/dev/null && git apply "$patch") ||
@@ -310,6 +348,8 @@ warn_claude_cache() {
 
 sync_plugin() {
 	local ref=$1 src="$WORK/upstream-$PLUGIN" stage="$WORK/pick-$PLUGIN" sha version changed path
+	local cand_lock="$WORK/lock-$PLUGIN.json" cand_build="$WORK/sync-build/$PLUGIN" cand_cursor="$WORK/sync-build/pstack-cursor" patches
+	rm -rf "$src" "$stage" "$cand_build" "$cand_cursor" "$cand_lock"
 	say "拉取 $UPSTREAM_REPO @ $ref ..."
 	git init -q "$src"
 	git -C "$src" remote add origin "$UPSTREAM_REPO"
@@ -330,28 +370,46 @@ sync_plugin() {
 		done
 		src=$stage
 	fi
-	mkdir -p "$VENDOR"
-	# 按内容比对（-c），不同步 mtime：新 clone 的文件时间都是当前时间，按时间比会把每个文件都算成变化。
-	# macOS 自带的 openrsync 仍会把每个文件列成 ".f..T...."（只是时间不同），计数时要排除这种行。
-	changed=$(rsync -rlpci --delete "$src/" "$VENDOR/" | grep -cvE '^\.[^ ]\.\.[tT]\.* ' || true)
-	cat >"$LOCK" <<EOF
+	cat >"$cand_lock" <<EOF
 {
   "repo": "$UPSTREAM_REPO",
   "path": "$UPSTREAM_PATH",
   "ref": "$ref",
   "sha": "$sha",
   "version": "$version",
-  "tree": "$(tree_hash "$VENDOR")",
+  "tree": "$(tree_hash "$src")",
   "synced": "$(date -u +%Y-%m-%d)"
 }
 EOF
+	# 先在临时目录完成补丁、构建与 Cursor 转换；全部通过再原子落盘，失败时工作树保持干净可重跑。
+	build_into "$cand_build" "$src" "$cand_lock"
+	if [ "$PLUGIN" = pstack ]; then
+		mkdir -p "$cand_cursor"
+		rsync -a "$cand_build/" "$cand_cursor/"
+		convert_pstack_cursor "$cand_cursor"
+	fi
+	mkdir -p "$VENDOR"
+	# 按内容比对（-c），不同步 mtime：新 clone 的文件时间都是当前时间，按时间比会把每个文件都算成变化。
+	# macOS 自带的 openrsync 仍会把每个文件列成 ".f..T...."（只是时间不同），计数时要排除这种行。
+	changed=$(rsync -rlpci --delete "$src/" "$VENDOR/" | grep -cvE '^\.[^ ]\.\.[tT]\.* ' || true)
+	cp "$cand_lock" "$LOCK.tmp.$$"
+	mv "$LOCK.tmp.$$" "$LOCK"
 	if [ "$changed" = 0 ]; then
 		say "上游 $PLUGIN 没有变化（$version @ ${sha:0:7}）"
 	else
 		printf '| %s | %s | %s | `%s` | %s 处文件变化 |\n' "$(date -u +%Y-%m-%d)" "$PLUGIN" "$version" "${sha:0:7}" "$changed" >>"$ROOT/SYNC-LOG.md"
 		say "上游 $PLUGIN 有 $changed 处文件变化（$version @ ${sha:0:7}），已记入 SYNC-LOG.md"
 	fi
-	build_plugin
+	mkdir -p "$OUT"
+	rsync -rlpc --delete --exclude node_modules "$cand_build/" "$OUT/"
+	patches=("$PATCHES"/*.patch)
+	[ -e "${patches[0]}" ] || patches=()
+	say "✓ 已构建 plugins/${PLUGIN}，版本 $(json_get version "$OUT/$MANIFEST")，打了 ${#patches[@]} 个补丁"
+	if [ "$PLUGIN" = pstack ]; then
+		mkdir -p "$PSTACK_CURSOR"
+		rsync -rlpc --delete --exclude node_modules "$cand_cursor/" "$PSTACK_CURSOR/"
+		say "✓ 已生成 plugins/pstack-cursor，版本 $(json_get version "$PSTACK_CURSOR/.cursor-plugin/plugin.json")，$(cursor_rules | wc -l | tr -d ' ') 条转换规则"
+	fi
 }
 
 cmd_sync() {
@@ -873,6 +931,7 @@ cmd_smoke() {
 	esac
 	for harness in $harnesses; do
 		if harness_present "$harness" && "smoke_${harness//-/_}"; then
+			say "✓ $harness smoke 通过"
 			continue
 		fi
 		case $which:$harness in
@@ -1006,11 +1065,27 @@ repo_config_errors() {
 	fi
 	f=$(jq -r '.stages_file // empty' "$cfg") || rc=1
 	if [ -n "$f" ]; then
-		case $f in
-		/*) p=$f ;;
-		*) p=$root/$f ;;
-		esac
-		if [ ! -f "$p" ]; then
+		p=$(python3 -IB - "$root" "$f" <<'PY'
+from pathlib import Path
+import sys
+
+root = Path(sys.argv[1]).resolve(strict=True)
+raw = Path(sys.argv[2])
+target = (raw if raw.is_absolute() else root / raw).resolve(strict=False)
+try:
+    target.relative_to(root)
+except ValueError:
+    raise SystemExit(1)
+print(target)
+PY
+		) || {
+			echo "stages_file 不能越出仓库根目录：$f"
+			p=
+			rc=1
+		}
+		if [ -z "$p" ]; then
+			:
+		elif [ ! -f "$p" ]; then
 			echo "stages_file 指向的文件不存在：$p"
 			rc=1
 		else
@@ -1105,6 +1180,12 @@ MD
 	printf '# x\n\n## Stages\n\n| Stage | Output | Gate | Providers |\n|---|---|---|---|\n| clarify | x | x | `flow:route` |\n' >"$r/badstage/.jstack/stages.md"
 	if errs=$(repo_config_errors "$r/badstage"); then
 		say "✗ 缺 execute 的 stages_file 没有被 check 发现"
+		rc=1
+	fi
+	mkdir -p "$r/escape/.jstack" "$r/escape/.git"
+	printf '{"stages_file":"../../etc/passwd"}\n' >"$r/escape/.jstack/config.json"
+	if errs=$(repo_config_errors "$r/escape"); then
+		say "✗ 越出仓库根的 stages_file 没有被 check 发现"
 		rc=1
 	fi
 	if [ "$rc" -eq 0 ]; then
@@ -2054,6 +2135,33 @@ check_codex_manifest() {
 	return $rc
 }
 
+# 核对本仓 dogfood 安装的 .jstack/vendor 与当前 plugins/ 构建树是否一致（#147）。
+check_dogfood_vendor() {
+	local vendor="$ROOT/.jstack/vendor" p drifted="" built_hash vendor_hash
+	[ -d "$vendor/plugins" ] || return 0
+	for p in $PLUGINS; do
+		if [ ! -d "$ROOT/plugins/$p" ] || [ ! -d "$vendor/plugins/$p" ]; then
+			drifted="${drifted}${drifted:+, }plugins/$p"
+			continue
+		fi
+		built_hash=$(tree_hash "$ROOT/plugins/$p") || return 1
+		vendor_hash=$(tree_hash "$vendor/plugins/$p") || return 1
+		if [ "$built_hash" != "$vendor_hash" ]; then
+			drifted="${drifted}${drifted:+, }plugins/$p"
+		fi
+	done
+	if [ ! -f "$ROOT/.claude-plugin/marketplace.json" ] ||
+		[ ! -f "$vendor/.claude-plugin/marketplace.json" ] ||
+		! cmp -s "$ROOT/.claude-plugin/marketplace.json" "$vendor/.claude-plugin/marketplace.json"; then
+		drifted="${drifted}${drifted:+, }marketplace.json"
+	fi
+	if [ -n "$drifted" ]; then
+		say "✗ dogfood .jstack/vendor 与当前 plugins/ 构建树不一致（${drifted}）；运行 ./jstack refresh --repo . 刷新"
+		return 1
+	fi
+	say "✓ dogfood .jstack/vendor 与当前 plugins/ 构建树一致"
+}
+
 # tests/ 里每个测试文件（含子目录）都要被本脚本的 check 跑到：有文件没在非注释行里按路径引用就失败，
 # 防止测试悄悄掉出门禁（#136）。注释里提到不算；tests/ 下不放非测试的 .sh/.py，放了就要在这里按路径引用。
 check_tests_wired() {
@@ -2457,6 +2565,7 @@ cmd_check() {
 		cat "$WORK/tests-wired" | sed 's/^/  /'
 		rc=1
 	fi
+	check_dogfood_vendor || rc=1
 	check_tests_wired || rc=1
 	if python3 -IB "$ROOT/tests/updates.py" >"$WORK/updates" 2>&1; then
 		say "✓ 项目升级检查与提示"
@@ -2511,11 +2620,18 @@ cmd_check() {
 			rc=1
 		fi
 	fi
-	if python3 -I "$ROOT/tests/retire-trellis.py" >"$WORK/retire-trellis" 2>&1; then
+	if python3 -IB "$ROOT/tests/retire-trellis.py" >"$WORK/retire-trellis" 2>&1; then
 		say "✓ Trellis 项目清退测试通过"
 	else
 		say "✗ Trellis 项目清退测试失败"
 		cat "$WORK/retire-trellis"
+		rc=1
+	fi
+	if python3 -IB "$ROOT/tests/cli-safety.py" >"$WORK/cli-safety" 2>&1; then
+		say "✓ CLI 与安装安全测试通过"
+	else
+		say "✗ CLI 与安装安全测试失败："
+		cat "$WORK/cli-safety"
 		rc=1
 	fi
 	if [ -n "$smoke" ]; then
@@ -2527,10 +2643,14 @@ cmd_check() {
 # doctor：只读列出每个 harness × 作用域装了什么，核对版本漂移与 <repo>/.jstack/lock.json。
 doctor_repo_root() {
 	local d=${JSTACK_REPO:-$PWD}
-	[ -n "$d" ] || return 1
+	[ -n "$d" ] && [ -d "$d" ] || return 1
+	d=$(cd "$d" && pwd -P) || return 1
 	while :; do
 		[ -f "$d/.jstack/config.json" ] && { printf '%s\n' "$d"; return 0; }
-		[ -d "$d/.git" ] && { printf '%s\n' "$d"; return 0; }
+		if [ -d "$d/.git" ] || [ -f "$d/.git" ]; then
+			printf '%s\n' "$d"
+			return 0
+		fi
 		[ "$d" = / ] && return 1
 		d=$(dirname "$d")
 	done
@@ -2590,7 +2710,7 @@ doctor_pi_tree() { # <文件> <已见文件> <包目录>
 cmd_doctor() {
 	local json=0 nofail=0 updates=0 repo= out file="$WORK/doctor-rows" seen="$WORK/doctor-seen" rc=0
 	local h scope plugin version path source inrepo stale lock lockver lock_cell n drift=0 stale_n=0 tab
-	local pi_agent omp_plugins cursor_plugins codex_plugins id fold proj
+	local pi_agent omp_plugins cursor_plugins codex_plugins id fold proj proj_real
 	while [ $# -gt 0 ]; do
 		case $1 in
 		--json) json=1; shift ;;
@@ -2599,6 +2719,7 @@ cmd_doctor() {
 		--repo)
 			repo=${2:?--repo 后面要跟仓库路径}
 			[ -d "$repo" ] || die "--repo 指向的目录不存在：${repo}"
+			repo=$(cd "$repo" && pwd -P) || die "--repo 指向的目录无法进入：${repo}"
 			shift 2
 			;;
 		*) die "未知参数：$1（用法：./jstack doctor [--json] [--no-fail] [--updates] [--repo <dir>]）" ;;
@@ -2625,8 +2746,9 @@ cmd_doctor() {
 					stale=0
 					[ -z "$fold" ] || [ "$fold" = "$version" ] || stale=1
 					inrepo=0
-					if [ -n "$repo" ] && [ "$scope" = project ] && [ "$proj" = "$repo" ]; then
-						inrepo=1
+					if [ -n "$repo" ] && [ "$scope" = project ] && [ -n "$proj" ]; then
+						proj_real=$(cd "$proj" 2>/dev/null && pwd -P) || proj_real=$proj
+						[ "$proj_real" = "$repo" ] && inrepo=1
 					fi
 					[ -n "$source" ] || source=marketplace:jstack
 					[ -z "$proj" ] || source="$source project:$proj"
@@ -3009,7 +3131,7 @@ install_project_extension() { # <仓库> <harness> <dry>
 # 项目级安装按 name / description / developer_instructions 转换；Codex 没有 background 字段，frontmatter 其余键丢弃。
 # developer_instructions 用 TOML 的无转义多行字面量（'''），正文里的反斜杠、引号和反引号都原样保留。
 install_codex_agents() { # <仓库> <vendor> <dry>
-	local repo=$1 vendor=$2 dry=$3 name src dst desc body
+	local repo=$1 vendor=$2 dry=$3 name src dst
 	for name in poteto-agent comment-sicko; do
 		src="$vendor/plugins/pstack/agents/$name.md"
 		dst="$repo/.codex/agents/$name.toml"
@@ -3018,24 +3140,59 @@ install_codex_agents() { # <仓库> <vendor> <dry>
 			continue
 		fi
 		[ -f "$src" ] || die "vendor 里缺少 pstack agents/$name.md"
-		desc=$(awk 'NR == 1 && $0 == "---" { fm = 1; next }
-			fm == 1 && $0 == "---" { exit }
-			fm == 1 && /^description:/ { sub(/^description:[[:space:]]*/, ""); print; exit }' "$src")
-		[ -n "$desc" ] || die "$src 的 frontmatter 里没有 description"
-		desc=$(printf '%s' "$desc" | sed 's/\\/\\\\/g; s/"/\\"/g')
-		body=$(awk 'BEGIN { fm = 0 } /^---$/ { fm++; next } fm >= 2' "$src")
 		mkdir -p "$repo/.codex/agents"
 		if [ -e "$dst" ] && ! grep -q 'generated by jstack install' "$dst"; then
 			die "$dst 已存在且不是 jstack 生成的；先备份或移走"
 		fi
-		{
-			printf '# generated by jstack install --scope project; source: .jstack/vendor/plugins/pstack/agents/%s.md\n' "$name"
-			printf 'name = "%s"\n' "$name"
-			printf 'description = "%s"\n' "$desc"
-			printf "developer_instructions = '''\n"
-			printf '%s\n' "$body"
-			printf "'''\n"
-		} >"$dst"
+		python3 -IB - "$name" "$src" "$dst" <<'PY' || die "生成 $dst 失败"
+import json
+import re
+import sys
+from pathlib import Path
+
+name, src_path, dst_path = sys.argv[1], Path(sys.argv[2]), Path(sys.argv[3])
+lines = src_path.read_text(encoding="utf-8").splitlines(keepends=True)
+if not lines or lines[0].rstrip("\r\n") != "---":
+    raise SystemExit(f"{src_path} 缺少 YAML frontmatter")
+end_idx = None
+for idx in range(1, len(lines)):
+    if lines[idx].rstrip("\r\n") == "---":
+        end_idx = idx
+        break
+if end_idx is None:
+    raise SystemExit(f"{src_path} 的 frontmatter 未闭合")
+
+desc = None
+for line in lines[1:end_idx]:
+    m = re.match(r"^description:[ \t]*(.*)$", line.rstrip("\r\n"))
+    if m:
+        desc = m.group(1)
+        break
+if not desc:
+    raise SystemExit(f"{src_path} 的 frontmatter 里没有 description")
+
+body = "".join(lines[end_idx + 1 :]).rstrip("\n")
+body_safe_literal = (
+    "'''" not in body
+    and not body.endswith("'")
+    and not any((ord(ch) < 0x20 and ch not in "\n\t") or ord(ch) == 0x7F for ch in body)
+)
+
+def toml_basic(value: str) -> str:
+    return json.dumps(value, ensure_ascii=False).replace("\x7f", "\\u007f")
+
+out = [
+    f"# generated by jstack install --scope project; source: .jstack/vendor/plugins/pstack/agents/{name}.md\n",
+    f"name = {toml_basic(name)}\n",
+    f"description = {toml_basic(desc)}\n",
+]
+if body_safe_literal:
+    out.append(f"developer_instructions = '''\n{body}\n'''\n")
+else:
+    out.append(f"developer_instructions = {toml_basic(body)}\n")
+
+dst_path.write_text("".join(out), encoding="utf-8")
+PY
 	done
 }
 
@@ -3694,8 +3851,8 @@ cmd_runs() {
 }
 
 case "${1:-}" in
-managed-export) shift; exec python3 -B "$ROOT/scripts/managed-export.py" "$@" ;;
-tools) shift; exec python3 -B "$ROOT/scripts/tool-policy.py" "$@" ;;
+managed-export) shift; python3 -sEB "$ROOT/scripts/managed-export.py" "$@" ;;
+tools) shift; python3 -sEB "$ROOT/scripts/tool-policy.py" "$@" ;;
 install) shift; cmd_install "$@" ;;
 refresh) shift; cmd_refresh "$@" ;;
 release) shift; bash "$ROOT/scripts/release.sh" "$ROOT" "$@" ;;
@@ -3708,12 +3865,12 @@ check) shift; cmd_check "$@" ;;
 smoke) shift; cmd_smoke "$@" ;;
 doctor) shift; cmd_doctor "$@" ;;
 runs) shift; cmd_runs "$@" ;;
-report) shift; exec python3 -IB "$ROOT/plugins/flow/skills/route/report.py" "$@" ;;
+report) shift; python3 -IB "$ROOT/plugins/flow/skills/route/report.py" "$@" ;;
 retire)
 	shift
 	[ "${1:-}" = trellis ] || die "用法：./jstack retire trellis [--repo <dir>] [--task-map <file>] [--json] [--apply]"
 	shift
-	python3 -I "$ROOT/scripts/retire-trellis.py" "$@"
+	python3 -IB "$ROOT/scripts/retire-trellis.py" "$@"
 	;;
 eval) shift; "$ROOT/evals/run.sh" "$@" ;;
 "" | -h | --help | help) sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//' ;;

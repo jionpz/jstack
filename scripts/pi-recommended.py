@@ -4,8 +4,10 @@ import argparse
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 
@@ -55,6 +57,28 @@ def package_entry_source(entry: object) -> str | None:
     return None
 
 
+def atomic_write_text(path: Path, content: str) -> None:
+    """Write content atomically via a same-directory temp file, preserving mode."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    mode = stat.S_IMODE(path.stat().st_mode) if path.exists() else None
+    fd, tmp_name = tempfile.mkstemp(prefix=".settings-", suffix=".tmp", dir=path.parent)
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(content)
+            handle.flush()
+            os.fsync(handle.fileno())
+        if mode is not None:
+            tmp_path.chmod(mode)
+        os.replace(tmp_path, path)
+    except BaseException:
+        try:
+            tmp_path.unlink()
+        except OSError:
+            pass
+        raise
+
+
 def project_declaration(repo: Path, *, declare: bool, dry_run: bool) -> dict[str, object]:
     path = config_path("project", repo)
     if path.parent.is_symlink() or path.is_symlink():
@@ -88,8 +112,7 @@ def project_declaration(repo: Path, *, declare: bool, dry_run: bool) -> dict[str
     if not dry_run:
         packages.append(SOURCE)
         settings["packages"] = packages
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(settings, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        atomic_write_text(path, json.dumps(settings, ensure_ascii=False, indent=2) + "\n")
     return {
         "source": SOURCE,
         "version": PINNED_VERSION,
