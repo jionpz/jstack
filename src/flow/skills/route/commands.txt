@@ -1,0 +1,20 @@
+# stage.sh 子命令单一事实源（#143 E4）：<scope>\t<syntax>\t<summary>
+# scope=core 的条目会注入每轮 prompt 提示；所有条目均由 stage.sh --help / usage() 输出。
+extra	start [--size <XS|S|M|L|XL|Question>] [--ticket <引用>] [--repo <任务仓库目录>] <阶段>,<阶段>,... [--recheck-size]	记录阶段路径并进入第一个阶段；--repo 固定任务仓库
+extra	enter <阶段> [--ticket <引用>]	进入路径上的某个阶段，必要时更新当前 ticket
+extra	size <XS|S|M|L|XL|Question>	更新已启动任务的规模
+core	evidence "<命令> -> <结果>"	记录当前阶段证据（verify 证据不与 execute 混用，archive 也需记录）
+extra	verify [--retry]	执行仓库配置的 verify.command，或等待 Stop 已启动的验证
+core	review finding <ID> "<发现>"	在 review 阶段记录一条发现
+core	review resolution <ID> fixed|dismissed "<理由>"	记录每条发现的处置结果
+core	review complete "<结论>"	所有发现处理完后记录审查结论（允许零发现）
+core	land commit <SHA>	在 land 阶段记录当前分支上的完整提交 SHA
+core	land pr <PR URL>	有远端时记录指向当前提交的 PR/MR URL
+extra	default "<决定> -> <理由>"	记录一个替用户采用的默认决定，供收尾摘要列出
+core	ask "<具体问题？>"	排队需用户拍板的问题，并在本轮回复中完整提出同一问题
+core	end [--report-file <Markdown 文件或 ->]	所需阶段产出齐全后写运行记录、发布摘要并清理会话记录
+extra	show	打印当前阶段记录、凭据快照与 verify 回执
+extra	resume [--repo <任务仓库目录>] --ticket <引用>	查找本仓库未结束的运行记录
+extra	resume [--repo <任务仓库目录>] <运行 ID> --from-session <旧会话 ID> --ticket <当前引用>	确认原会话已退出或交接后接管未结束运行
+core	pending "<PR URL> <还剩什么>"	记录 PR 合并后仍需补做的 archive 事项；无参时列出本仓库待补
+extra	settled <PR URL>	合并后归档做完，清除对应待补记录
