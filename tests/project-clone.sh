@@ -61,7 +61,7 @@ with tempfile.TemporaryDirectory(prefix="jstack project clone ") as temporary:
         encoding="utf-8",
     )
     fake_harness.chmod(0o755)
-    for name in ("claude", "pi", "omp", "cursor", "codex"):
+    for name in ("claude", "pi", "omp", "cursor", "codex", "gbrain"):
         (fake_bin / name).symlink_to(fake_harness)
 
     env = os.environ.copy()
@@ -97,7 +97,9 @@ with tempfile.TemporaryDirectory(prefix="jstack project clone ") as temporary:
         env=env,
     )
     check("generate all project harness projections", install.returncode == 0, install.stderr)
-    check("installer never invokes a harness", not (temp / "harness-calls.txt").exists())
+    check("show optional memory setup and wiring check", "接入 gbrain 项目记忆" in install.stdout
+          and "gbrain doctor --only harness_wiring" in install.stdout)
+    check("installer never invokes a harness or gbrain", not (temp / "harness-calls.txt").exists())
 
     if install.returncode == 0:
         staged = run(["git", "add", "-A"], cwd=source, env=env)
