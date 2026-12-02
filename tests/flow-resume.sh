@@ -49,6 +49,12 @@ make_repo() {
 	printf 'fixture\n' >"$repo/README.md"
 	git -C "$repo" add README.md
 	git -C "$repo" commit -qm fixture
+	# 本地裸仓冒充 PR 的 head ref，避免测试联网；insteadOf 把 fixture 的 https remote 指到它。
+	git clone -q --bare "$repo" "$repo.remote.git"
+	for n in 1 2; do
+		git -C "$repo.remote.git" update-ref "refs/pull/$n/head" HEAD
+	done
+	git -C "$repo" config url."file://$repo.remote.git".insteadOf "$(git -C "$repo" remote get-url origin)"
 }
 
 discover() {
