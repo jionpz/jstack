@@ -492,6 +492,21 @@ show)
 		echo none
 	fi
 	;;
+gate)
+	json_opt=
+	while [ $# -gt 0 ]; do
+		case $1 in
+		--json)
+			json_opt=--json
+			shift
+			;;
+		*) usage ;;
+		esac
+	done
+	need_state
+	command -v python3 >/dev/null 2>&1 || die "门禁检查需要 python3"
+	python3 -sEB "$here/gate.py" check "$file" --mode wait --repo "${JSTACK_REPO:-$PWD}" --exit-status $json_opt
+	;;
 resume)
 	command -v python3 >/dev/null 2>&1 || die "续跑需要 Python 3.9 或更新版本"
 	state_dir=$(jstack_state_dir)

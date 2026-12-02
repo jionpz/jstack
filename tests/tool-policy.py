@@ -11,7 +11,7 @@ import unittest
 
 REPO = Path(__file__).resolve().parent.parent
 SCRIPT = REPO / "scripts/tool-policy.py"
-STAGE_TABLE = REPO / "scripts/stage_table.py"
+STAGE_TABLE = REPO / "src/flow/skills/route/stage_table.py"
 ROUTE = Path("src/flow/skills/route")
 STAGES = ROUTE / "stages.md"
 POLICY = ROUTE / "tool-policy.json"
@@ -24,7 +24,7 @@ class ToolPolicyTests(unittest.TestCase):
         route.mkdir(parents=True)
         (root / "scripts").mkdir()
         (root / "scripts/tool-policy.py").write_text(SCRIPT.read_text(encoding="utf-8"), encoding="utf-8")
-        (root / "scripts/stage_table.py").write_text(STAGE_TABLE.read_text(encoding="utf-8"), encoding="utf-8")
+        (root / "src/flow/skills/route/stage_table.py").write_text(STAGE_TABLE.read_text(encoding="utf-8"), encoding="utf-8")
         (root / STAGES).write_text((REPO / STAGES).read_text(encoding="utf-8"), encoding="utf-8")
         (root / POLICY).write_text((REPO / POLICY).read_text(encoding="utf-8"), encoding="utf-8")
         return root

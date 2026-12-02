@@ -13,7 +13,7 @@ import unittest
 
 REPO = Path(__file__).resolve().parent.parent
 SCRIPT = REPO / "scripts/managed-export.py"
-STAGE_TABLE = REPO / "scripts/stage_table.py"
+STAGE_TABLE = REPO / "src/flow/skills/route/stage_table.py"
 ROUTE = "src/flow/skills/route/SKILL.md"
 STAGES = "src/flow/skills/route/stages.md"
 EXECUTE = "src/managed/investigate.md"
@@ -34,7 +34,7 @@ class ManagedExportTests(unittest.TestCase):
         (root / "src/flow/skills/route").mkdir(parents=True)
         (root / "src/managed").mkdir(parents=True)
         (root / "scripts/managed-export.py").write_text(SCRIPT.read_text(encoding="utf-8"), encoding="utf-8")
-        (root / "scripts/stage_table.py").write_text(STAGE_TABLE.read_text(encoding="utf-8"), encoding="utf-8")
+        (root / "src/flow/skills/route/stage_table.py").write_text(STAGE_TABLE.read_text(encoding="utf-8"), encoding="utf-8")
         (root / ROUTE).write_text("# route\n| Question | investigation | execute only |\n", encoding="utf-8")
         (root / STAGES).write_text("| Stage |\n| execute |\n", encoding="utf-8")
         (root / EXECUTE).write_text("只读调查。\n", encoding="utf-8")

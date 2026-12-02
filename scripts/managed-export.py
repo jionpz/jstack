@@ -11,6 +11,10 @@ import subprocess
 import sys
 from pathlib import Path
 
+_ROUTE_DIR = Path(__file__).resolve().parent.parent / "src/flow/skills/route"
+if str(_ROUTE_DIR) not in sys.path:
+    sys.path.insert(0, str(_ROUTE_DIR))
+
 from stage_table import BACKTICK_RE, StageTableError, parse_stage_table, stage_tiers
 
 ROUTE_PATH = Path("src/flow/skills/route/SKILL.md")
