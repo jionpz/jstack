@@ -2135,6 +2135,24 @@ check_codex_manifest() {
 	return $rc
 }
 
+# 核对 route/SKILL.md 体积预算（<= 8192 字节）与子命令单一事实源（#143 E4）。
+check_route_budget() {
+	local route="$ROOT/src/flow/skills/route" hook="$ROOT/src/flow/hooks/prompt.sh"
+	local skill="$route/SKILL.md" cmds="$route/commands.txt" stage="$route/stage.sh" bytes
+	[ -f "$skill" ] || { say "✗ 缺少 $skill"; return 1; }
+	bytes=$(wc -c <"$skill" | tr -d ' ')
+	if [ "$bytes" -gt 8192 ]; then
+		say "✗ route/SKILL.md 超出上下文预算：${bytes} > 8192 字节，把细节移到 reference.md"
+		return 1
+	fi
+	[ -f "$cmds" ] || { say "✗ 缺少子命令单一事实源：$cmds"; return 1; }
+	if ! grep -qF 'commands.txt' "$stage" || ! grep -qF 'commands.txt' "$hook"; then
+		say "✗ stage.sh 或 prompt.sh 未引用 commands.txt 单一事实源"
+		return 1
+	fi
+	say "✓ route/SKILL.md 体积符合预算（${bytes} / 8192 字节）且子命令单一来源完整"
+}
+
 # 核对本仓 dogfood 安装的 .jstack/vendor 与当前 plugins/ 构建树是否一致（#147）。
 check_dogfood_vendor() {
 	local vendor="$ROOT/.jstack/vendor" p drifted="" built_hash vendor_hash
@@ -2565,6 +2583,7 @@ cmd_check() {
 		cat "$WORK/tests-wired" | sed 's/^/  /'
 		rc=1
 	fi
+	check_route_budget || rc=1
 	check_dogfood_vendor || rc=1
 	check_tests_wired || rc=1
 	if python3 -IB "$ROOT/tests/updates.py" >"$WORK/updates" 2>&1; then
@@ -2639,6 +2658,13 @@ cmd_check() {
 	else
 		say "✗ 运行时健壮性测试失败："
 		cat "$WORK/runtime-robustness"
+		rc=1
+	fi
+	if python3 -IB "$ROOT/tests/route-budget.py" >"$WORK/route-budget" 2>&1; then
+		say "✓ route 体积预算与子命令单一来源测试通过"
+	else
+		say "✗ route 体积预算与子命令单一来源测试失败："
+		cat "$WORK/route-budget"
 		rc=1
 	fi
 	if [ -n "$smoke" ]; then
@@ -3544,9 +3570,18 @@ install_claude_user() { # <scope>
 
 接下来在 Claude Code 里：
   1. 运行 /reload-plugins，或新开一个会话
-  3. 在要用 spec 的仓库里运行一次 /spec:setup-matt-pocock-skills，选定 issue tracker 和领域文档的位置
-  4. 运行 /flow:route <任务描述> 开始工作。
+  2. 在要用 spec 的仓库里运行一次 /spec:setup-matt-pocock-skills，选定 issue tracker 和领域文档的位置
+  3. 运行 /flow:route <任务描述> 开始工作。
 EOF
+}
+
+gbrain_hint() {
+	say "可选的 gbrain 项目记忆：见 $ROOT/README.md 的「接入 gbrain 项目记忆」。"
+	if command -v gbrain >/dev/null; then
+		say "本机已有 gbrain CLI。本地 Claude Code / Codex 接线可用 gbrain doctor --only harness_wiring 检查。"
+	else
+		say "PATH 中未找到 gbrain CLI。已接远程 MCP 的用户可直接在会话里验证页面读写。"
+	fi
 }
 
 cmd_install() {
@@ -3860,12 +3895,12 @@ cmd_runs() {
 case "${1:-}" in
 managed-export) shift; python3 -sEB "$ROOT/scripts/managed-export.py" "$@" ;;
 tools) shift; python3 -sEB "$ROOT/scripts/tool-policy.py" "$@" ;;
-install) shift; cmd_install "$@" ;;
+install) shift; cmd_install "$@"; gbrain_hint ;;
 refresh) shift; cmd_refresh "$@" ;;
 release) shift; bash "$ROOT/scripts/release.sh" "$ROOT" "$@" ;;
 uninstall) shift; cmd_uninstall "$@" ;;
-install-pi) shift; cmd_install_pi "$@" ;;
-install-cursor) shift; cmd_install_cursor "$@" ;;
+install-pi) shift; cmd_install_pi "$@"; gbrain_hint ;;
+install-cursor) shift; cmd_install_cursor "$@"; gbrain_hint ;;
 sync) shift; cmd_sync "$@" ;;
 build) cmd_build ;;
 check) shift; cmd_check "$@" ;;

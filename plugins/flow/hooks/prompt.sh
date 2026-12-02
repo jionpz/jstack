@@ -86,15 +86,13 @@ main() {
 			"本阶段已记录证据：${n} 条" \
 			"下一阶段：${next:-无，这是路径上的最后一个阶段}"
 		[ "$d" -eq 0 ] || echo "已采用的默认决定：${d} 条（收尾摘要里逐条列出，让用户能改）"
-		printf '阶段脚本：%s。下列子命令均通过这个脚本运行。\n' "$st"
+		printf '阶段脚本：%s。下列子命令均通过这个脚本运行（完整列表见 --help）。\n' "$st"
 		[ -z "$next" ] || echo "门禁满足后运行 enter ${next}"
-		printf '%s\n' "进入 verify 后运行 evidence \"<命令> -> <结果>\"；执行阶段的证据不会替代 verify" \
-			"进入 review 后对每条发现运行 review finding F1 \"<发现>\"，再 review resolution F1 fixed|dismissed \"<原因>\"" \
-			"审查结束运行 review complete \"<结论，含零发现>\"" \
-			"进入 land 后运行 land commit <SHA>；有 remote 时再记录 land pr <PR URL>" \
-			"进入 archive 后运行 evidence \"<做了什么、跳过了什么>\"；PR 还没合并时再 pending \"<PR URL> <还剩什么>\"" \
-			"有待决问题时运行 ask \"<具体问题？>\"，并在本轮回复中完整提出同一问题" \
-			"所有所需阶段完成后运行 end"
+		if [ -f "$route/commands.txt" ]; then
+			while IFS='	' read -r scope syntax summary; do
+				[ "$scope" = core ] && printf '%s：%s\n' "$syntax" "$summary"
+			done <"$route/commands.txt"
+		fi
 		cfg=$(jstack_cfg_summary 2>/dev/null) || cfg=
 		[ -z "$cfg" ] || printf '%s\n' "仓库配置：$(printf '%s' "$cfg" | tr '\n' ' ' | sed 's/ $//')"
 		[ -z "$warn" ] || printf '%s\n' "$warn"
