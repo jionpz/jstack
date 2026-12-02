@@ -20,6 +20,8 @@ JStack 不把「自动合并所有代码」当作目标。对于有远程仓库�
 
 ## 快速开始
 
+需要跨会话保留项目决策和教训时，安装 JStack 后再完成一次 [gbrain 记忆接入](#接入-gbrain-项目记忆)。
+
 ### 方式一：安装到 Claude Code
 
 如果你已经安装 Claude Code，可以直接添加 JStack 的插件市场并安装三个插件：
@@ -75,7 +77,9 @@ cd jstack
 
 在 Claude Code 的项目级安装中，可以从目标仓库使用 `/route` 入口。其他工具的调用方式见下方[兼容性说明](#支持的运行环境)。
 
-安装会在会话启动说明中要求工程任务先走 `route`。Claude Code 读取 `.claude/rules/jstack-route.md`。Pi、OMP、Cursor 和 Codex 共用根 `AGENTS.md` 中带标记的 JStack 区块。提交这些说明文件后，协作者 clone 仓库即可读取。
+按所选工具，安装器为 Claude Code 写入 `.claude/rules/jstack-route.md`，为其他四种工具写入根 `AGENTS.md` 的 `jstack:route` 区块。两处启动说明都指向 `.jstack/vendor/plugins/flow/skills/route/SKILL.md`。这段说明只要求工程任务先走 `route`；普通对话或已经明确进入其他工作流时跳过。提交这些文件后，协作者 clone 仓库即可读取。
+
+首次插入会保留 BOM 和 frontmatter，正文第一行非空内容是 一级 `#` 标题时把区块放在标题之后。刷新沿用已有受管块的位置，卸载只移除受管内容，并按原字节还原文件，包括 CRLF。若项目已有有效的非空 `AGENTS.override.md`，Codex 会优先读取它；`install` 和 `doctor` 会提示这一点，并打印可复制的 `.jstack/vendor/plugins/flow/skills/route/SKILL.md` 回退路径。未选择 Codex 时不提示。
 
 安装前可加 `--dry-run` 查看计划。**同一种工具不要同时启用用户级和项目级的 JStack**，以免插件或门禁重复加载。安装后用 `doctor` 核对版本、入口归属及 Git 忽略规则。
 
@@ -83,7 +87,7 @@ cd jstack
 
 用 `./jstack doctor --updates --repo /path/to/project` 显式检查是否有官方稳定版可用（会联网；prompt hook 不再联网）。按发布 tag 检出安装源，再运行 `refresh`。参见[发布、升级和回滚](docs/releasing.md)。
 
-Pi 的项目接线默认不声明子 agent 扩展包。需要该功能时，用 `--with-pi-recommended` 添加声明，Pi 按原生机制加载。用 `--no-pi-recommended` 可移除归属已记录在 lock 的声明。
+Pi 的项目接线默认没有委派依赖，不声明 `npm:@tintinweb/pi-subagents`。需要子 agent 时，用 `--with-pi-recommended` 显式添加声明。在干净克隆中用 `pi list` 检查项目级包。如果本机尚未安装该包，在验证会话之外从项目根执行 `npm_config_ignore_scripts=true pi install -l "$(jq -r .recommended.pi.source .jstack/lock.json)"`，再打开新会话并信任项目扩展。`Agent` 工具可用后即可进行独立验证。用 `--no-pi-recommended` 可移除归属已记录在 lock 的声明。
 
 清退项目接线前，先预览：
 
@@ -94,6 +98,26 @@ Pi 的项目接线默认不声明子 agent 扩展包。需要该功能时，用 
 核对预览后去掉 `--dry-run`。加 `--harnesses cursor,pi` 可只清退指定工具。卸载按 lock 移除已有归属证明的接线，并保留仍在使用的共享入口。第一版 lock 可先用 `refresh --dry-run` 预览升级。安装器会用校验过的旧 vendor 核对旧版 Claude Code agent 副本。若预览报告内容冲突，先备份并移走报出的入口，再运行 `refresh`，将所需的自定义内容迁到自有入口。详见[项目级安装设计](docs/adr/0006-project-level-install.md)。
 
 > 环境要求：Git、Bash，以及相应的 AI 编程工具。部分安装或运行功能还需要 `jq`、`rg`、`gh`、`bun` 等依赖。当前仓库的静态 CI 覆盖 macOS 和 Linux；其他平台应先自行验证。
+
+### 接入 gbrain 项目记忆
+
+`flow:archive` 把项目状态、决策和教训写回 gbrain。任务清单仍在 tracker。记忆连接由每位协作者在自己使用的 AI 工具里配置。暂时跳过也可以工作，归档时如果写入失败，`flow:archive` 会在报告中给出待保存的完整页面。[归档约定](src/flow/skills/archive/SKILL.md)
+
+**已有 gbrain** 的用户先在目标 AI 工具里通过 MCP 读取一张已知页面，确认连到了预期的记忆库。已有远程库的用户沿用管理员提供的端点和授权，只为需要归档的项目申请页面写权限。凭据放在用户的密钥管理或环境变量中。[远程接入指南](https://github.com/garrytan/gbrain/blob/stable/docs/guides/hosted-harness-access.md)
+
+**首次使用本地 gbrain** 的用户从 [gbrain 官方发行源](https://github.com/garrytan/gbrain) 安装 CLI。以下示例适用于 Claude Code 和 Codex，可用 `gbrain setup --help` 核对本机版本的选项。先预览将使用的库、source、配置文件和 hooks：
+
+```bash
+gbrain setup claude-code --surface starter --no-providers --no-capture --dry-run
+# Codex 用户将 claude-code 替换为 codex
+```
+
+`starter` 让会话能直接发现归档所需的 `get_page` 和 `put_page`。首次创建的本地库使用 PGLite，延后配置 embeddings，自动采集会话记录保持关闭。已有统一 `AGENTS.md` 或 `CLAUDE.md` 的用户可在预览时加 `--no-instructions`，由自己的规则负责记忆提示。核对预览后，去掉 `--dry-run` 执行同一条命令。多款工具需要同时访问同一个 PGLite 库时，应共用一个由单一进程托管的 MCP 服务。[gbrain setup 指南](https://github.com/garrytan/gbrain/blob/stable/docs/guides/setup.md)
+
+**验证归档**。本地 Claude Code 或 Codex 接入后，运行 `gbrain doctor --only harness_wiring` 检查 MCP 接线。`jstack doctor` 检查的是 JStack 插件和项目入口。Cursor、Pi 或 OMP 用户应先通过实际宿主支持的 MCP 客户端或适配器接入同一记忆库。然后对任一宿主做一次端到端检查：
+
+1. 新开会话，在获准写入的测试项目内，让助手用 `put_page` 在一个新的 `project/<测试项目>/lessons/<唯一标记>` 页面保存一行自选短语。
+2. 另开会话，只提供页面路径，让助手用 `get_page` 读回，对照原短语。能读取旧页但无法创建新页时，检查该 source 和路径的写权限。确认写入前，以归档报告中的待保存内容为准。
 
 ### 命令权限
 
@@ -187,6 +211,8 @@ jstack 只保留两层语义：`work` 用于执行、探索和验证，`gate` �
 ./jstack check --smoke         # 发布检查，要求 Claude Code 和 Pi 的真实 smoke 通过
 ./jstack smoke claude-code      # 单独验收项目安装后的 Claude Code 门禁
 ```
+
+用真实客户端检查新克隆中的自然语言首轮、问候和 Pi 委派，见[首轮路由验收](docs/testing/project-startup.md)。
 
 真实 smoke 需要模型和网络。全量 smoke 会报告 OMP、Cursor 和 Codex 的结果，这三者缺失或未通过时仍可通过发布检查。
 

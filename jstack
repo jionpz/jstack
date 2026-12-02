@@ -3572,9 +3572,18 @@ install_claude_user() { # <scope>
 
 接下来在 Claude Code 里：
   1. 运行 /reload-plugins，或新开一个会话
-  3. 在要用 spec 的仓库里运行一次 /spec:setup-matt-pocock-skills，选定 issue tracker 和领域文档的位置
-  4. 运行 /flow:route <任务描述> 开始工作。
+  2. 在要用 spec 的仓库里运行一次 /spec:setup-matt-pocock-skills，选定 issue tracker 和领域文档的位置
+  3. 运行 /flow:route <任务描述> 开始工作。
 EOF
+}
+
+gbrain_hint() {
+	say "可选的 gbrain 项目记忆：见 $ROOT/README.md 的「接入 gbrain 项目记忆」。"
+	if command -v gbrain >/dev/null; then
+		say "本机已有 gbrain CLI。本地 Claude Code / Codex 接线可用 gbrain doctor --only harness_wiring 检查。"
+	else
+		say "PATH 中未找到 gbrain CLI。已接远程 MCP 的用户可直接在会话里验证页面读写。"
+	fi
 }
 
 cmd_install() {
@@ -3888,12 +3897,12 @@ cmd_runs() {
 case "${1:-}" in
 managed-export) shift; python3 -sEB "$ROOT/scripts/managed-export.py" "$@" ;;
 tools) shift; python3 -sEB "$ROOT/scripts/tool-policy.py" "$@" ;;
-install) shift; cmd_install "$@" ;;
+install) shift; cmd_install "$@"; gbrain_hint ;;
 refresh) shift; cmd_refresh "$@" ;;
 release) shift; bash "$ROOT/scripts/release.sh" "$ROOT" "$@" ;;
 uninstall) shift; cmd_uninstall "$@" ;;
-install-pi) shift; cmd_install_pi "$@" ;;
-install-cursor) shift; cmd_install_cursor "$@" ;;
+install-pi) shift; cmd_install_pi "$@"; gbrain_hint ;;
+install-cursor) shift; cmd_install_cursor "$@"; gbrain_hint ;;
 sync) shift; cmd_sync "$@" ;;
 build) cmd_build ;;
 check) shift; cmd_check "$@" ;;

@@ -59,7 +59,9 @@
 | `src/flow/skills/route/stages.md` | 插件内置的阶段表；仓库级 `stages_file` 整表替换，不改插件文件 |
 | `.jstack/vendor/`、`.jstack/lock.json` | 项目级安装的产物，只能由 `./jstack install --all --scope project` 写入；`./jstack doctor` 核对版本、vendor 树哈希和入口链接。不要手改 |
 | `.claude/settings.json`、`.cursor/hooks.json`、`.codex/hooks.json` | 项目级安装写入的 harness hooks：只追加 flow 的两类门禁（提示、Stop），按 `.jstack/vendor/plugins/flow` 路径去重，文件里的其它 hooks 保留。旧版 guard 接线在 `refresh` 时移除 |
-| `.claude/rules/jstack-route.md`、根 `AGENTS.md` | 项目级安装为 Claude Code 生成独立规则，为 Pi、OMP、Cursor 和 Codex 写入 `AGENTS.md` 的 `jstack:route` 区块。`refresh` 只更新归属已核验的规则和区块。卸载移除对应规则或区块，保留区块外的文本。使用 `AGENTS.override.md` 的项目应在该覆盖文件里声明工作流 |
+| `.claude/rules/jstack-route.md`、根 `AGENTS.md` | 项目级安装为 Claude Code 生成独立规则，为 Pi、OMP、Cursor 和 Codex 写入 `AGENTS.md` 的 `jstack:route` 区块。两边使用同一段启动说明，直接指向 `.jstack/vendor/plugins/flow/skills/route/SKILL.md`；普通对话或已明确进入其他工作流时跳过。首次插入保留 BOM/frontmatter，并把区块放在正文开头的一级 `#` 标题之后。`refresh` 更新归属已核验的内容但保留受管块位置；卸载移除对应规则或区块，保留区块外文本并按原字节还原 CRLF 等格式 |
+| `AGENTS.override.md` | 仅在 Codex 已选且覆盖文件有效、非空时触发提示。`install` 和 `doctor` 会向 stderr 说明 Codex 优先读取该文件，并打印可复制的 `.jstack/vendor/plugins/flow/skills/route/SKILL.md` 回退路径；未安装 Codex 时不提示 |
+| `.pi/settings.json` | Pi 项目接线默认没有委派依赖，不声明 `npm:@tintinweb/pi-subagents`。只有 `--with-pi-recommended` 会添加声明，`--no-pi-recommended` 会移除由 jstack 记录归属的声明 |
 
 ## 示例
 
