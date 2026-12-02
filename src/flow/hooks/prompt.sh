@@ -57,14 +57,7 @@ main() {
 		return 0
 	}
 	if grep -q '^ask [^ ]' "$file"; then
-		if jstack_lock_acquire "$file"; then
-			trap '_jstack_release_held_lock' EXIT HUP INT TERM
-			if grep -q '^ask [^ ]' "$file"; then
-				grep -v '^ask ' "$file" | jstack_replace "$file" || { jstack_lock_release "$file"; return 0; }
-				jstack_run_snapshot "$file"
-			fi
-			jstack_lock_release "$file"
-		fi
+		python3 -sEB "$route/run_ledger.py" --session "$sid" _clear-ask >/dev/null 2>&1 || true
 	fi
 	path=$(jstack_get path "$file")
 	stage=$(jstack_get stage "$file")

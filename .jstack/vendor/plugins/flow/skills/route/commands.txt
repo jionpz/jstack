@@ -15,6 +15,8 @@ core	ask "<具体问题？>"	排队需用户拍板的问题，并在本轮回复
 core	end [--report-file <Markdown 文件或 ->]	所需阶段产出齐全后写运行记录、发布摘要并清理会话记录
 extra	show	打印当前阶段记录、凭据快照与 verify 回执
 extra	gate [--json]	检查当前阶段门禁还欠哪些凭据（只读）
+extra	status [--json]	打印当前运行、阶段、门禁欠项与待答问题摘要（只读）
+extra	events [--run <ID>]	输出指定运行（活动或已归档 done/）的 JSONL 事件日志（只读）
 extra	resume [--repo <任务仓库目录>] --ticket <引用>	查找本仓库未结束的运行记录
 extra	resume [--repo <任务仓库目录>] <运行 ID> --from-session <旧会话 ID> --ticket <当前引用>	确认原会话已退出或交接后接管未结束运行
 core	pending "<PR URL> <还剩什么>"	记录 PR 合并后仍需补做的 archive 事项；无参时列出本仓库待补
