@@ -85,7 +85,7 @@ cd jstack
 
 用 `./jstack doctor --updates --repo /path/to/project` 显式检查是否有官方稳定版可用（会联网；prompt hook 不再联网）。按发布 tag 检出安装源，再运行 `refresh`。参见[发布、升级和回滚](docs/releasing.md)。
 
-Pi 的项目接线默认没有委派依赖，不声明 `npm:@tintinweb/pi-subagents`。需要子 agent 时，用 `--with-pi-recommended` 显式添加声明，Pi 按原生机制加载。用 `--no-pi-recommended` 可移除归属已记录在 lock 的声明。
+Pi 的项目接线默认没有委派依赖，不声明 `npm:@tintinweb/pi-subagents`。需要子 agent 时，用 `--with-pi-recommended` 显式添加声明。在干净克隆中用 `pi list` 检查项目级包。如果本机尚未安装该包，在验证会话之外从项目根执行 `npm_config_ignore_scripts=true pi install -l "$(jq -r .recommended.pi.source .jstack/lock.json)"`，再打开新会话并信任项目扩展。`Agent` 工具可用后即可进行独立验证。用 `--no-pi-recommended` 可移除归属已记录在 lock 的声明。
 
 清退项目接线前，先预览：
 
