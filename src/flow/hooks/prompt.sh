@@ -51,7 +51,7 @@ main() {
 	[ -n "$receipt" ] && [ -f "$file" ] || {
 		text=$(printf '%s\n' "$receipt" "$warn" | sed '/^$/d')
 		if [ -n "$receipt" ]; then
-			text=$(printf '%s\n%s' "$text" 'jstack: 工程任务先用 route。小改动走短路径，仓库行为的只读问题走 investigate，普通对话直接回复。')
+			text=$(printf '%s\n%s' "$text" "jstack: 修改、审查、排错和仓库代码问题先加载本仓库的 route，按其阶段表执行。若技能列表里没有它，读取 $route/SKILL.md。普通对话直接回复；用户已明确调用其他入口时直接沿用。")
 		fi
 		[ -z "$text" ] || emit "$text" "$proto"
 		return 0

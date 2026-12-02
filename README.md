@@ -77,7 +77,9 @@ cd jstack
 
 在 Claude Code 的项目级安装中，可以从目标仓库使用 `/route` 入口。其他工具的调用方式见下方[兼容性说明](#支持的运行环境)。
 
-安装会在会话启动说明中要求工程任务先走 `route`。Claude Code 读取 `.claude/rules/jstack-route.md`。Pi、OMP、Cursor 和 Codex 共用根 `AGENTS.md` 中带标记的 JStack 区块。提交这些说明文件后，协作者 clone 仓库即可读取。
+按所选工具，安装器为 Claude Code 写入 `.claude/rules/jstack-route.md`，为其他四种工具写入根 `AGENTS.md` 的 `jstack:route` 区块。两处启动说明都指向 `.jstack/vendor/plugins/flow/skills/route/SKILL.md`。这段说明只要求工程任务先走 `route`；普通对话或已经明确进入其他工作流时跳过。提交这些文件后，协作者 clone 仓库即可读取。
+
+首次插入会保留 BOM 和 frontmatter，正文第一行非空内容是 一级 `#` 标题时把区块放在标题之后。刷新沿用已有受管块的位置，卸载只移除受管内容，并按原字节还原文件，包括 CRLF。若项目已有有效的非空 `AGENTS.override.md`，Codex 会优先读取它；`install` 和 `doctor` 会提示这一点，并打印可复制的 `.jstack/vendor/plugins/flow/skills/route/SKILL.md` 回退路径。未选择 Codex 时不提示。
 
 安装前可加 `--dry-run` 查看计划。**同一种工具不要同时启用用户级和项目级的 JStack**，以免插件或门禁重复加载。安装后用 `doctor` 核对版本、入口归属及 Git 忽略规则。
 
@@ -85,7 +87,7 @@ cd jstack
 
 用 `./jstack doctor --updates --repo /path/to/project` 显式检查是否有官方稳定版可用（会联网；prompt hook 不再联网）。按发布 tag 检出安装源，再运行 `refresh`。参见[发布、升级和回滚](docs/releasing.md)。
 
-Pi 的项目接线默认不声明子 agent 扩展包。需要该功能时，用 `--with-pi-recommended` 添加声明，Pi 按原生机制加载。用 `--no-pi-recommended` 可移除归属已记录在 lock 的声明。
+Pi 的项目接线默认没有委派依赖，不声明 `npm:@tintinweb/pi-subagents`。需要子 agent 时，用 `--with-pi-recommended` 显式添加声明。在干净克隆中用 `pi list` 检查项目级包。如果本机尚未安装该包，在验证会话之外从项目根执行 `npm_config_ignore_scripts=true pi install -l "$(jq -r .recommended.pi.source .jstack/lock.json)"`，再打开新会话并信任项目扩展。`Agent` 工具可用后即可进行独立验证。用 `--no-pi-recommended` 可移除归属已记录在 lock 的声明。
 
 清退项目接线前，先预览：
 
@@ -209,6 +211,8 @@ jstack 只保留两层语义：`work` 用于执行、探索和验证，`gate` �
 ./jstack check --smoke         # 发布检查，要求 Claude Code 和 Pi 的真实 smoke 通过
 ./jstack smoke claude-code      # 单独验收项目安装后的 Claude Code 门禁
 ```
+
+用真实客户端检查新克隆中的自然语言首轮、问候和 Pi 委派，见[首轮路由验收](docs/testing/project-startup.md)。
 
 真实 smoke 需要模型和网络。全量 smoke 会报告 OMP、Cursor 和 Codex 的结果，这三者缺失或未通过时仍可通过发布检查。
 

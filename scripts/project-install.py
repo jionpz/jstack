@@ -21,12 +21,15 @@ VENDOR = ".jstack/vendor"
 PI_SETTINGS = ".pi/settings.json"
 AGENT_INSTRUCTIONS = "AGENTS.md"
 CLAUDE_ROUTE_RULE = ".claude/rules/jstack-route.md"
+ROUTE_SKILL = ".jstack/vendor/plugins/flow/skills/route/SKILL.md"
 ROUTE_INSTRUCTIONS = (
-    b"## JStack workflow\n\n"
-    b"Start every engineering task in this repository with the `route` skill and follow its stage table. "
-    b"Use `/route` in Claude Code and Cursor, `/skill:route` in Pi and OMP, or select `route` "
-    b"in Codex's `/skills` picker.\n"
-)
+    "## JStack workflow\n\n"
+    "For code changes, reviews, debugging, or questions about this repository's code, "
+    "load this repository's `route` skill before investigating or editing. Follow its stage table. "
+    f"If the skill is missing from your catalog, read `{ROUTE_SKILL}` from the repository root.\n\n"
+    "Skip routing for ordinary conversation. If the user explicitly invoked another workflow entry, "
+    "follow that entry directly.\n"
+).encode("utf-8")
 ROUTE_BLOCK_START = b"<!-- BEGIN jstack:route -->"
 ROUTE_BLOCK_END = b"<!-- END jstack:route -->"
 ROUTE_MARKERS = re.compile(
@@ -34,8 +37,9 @@ ROUTE_MARKERS = re.compile(
     re.MULTILINE,
 )
 INSTRUCTIONS_HEADER = re.compile(
-    rb"\A(?:\xef\xbb\xbf)?(?:---[ \t]*\r?\n(?:[^\r\n]*\r?\n)*?(?:---|\.\.\.)[ \t]*\r?\n)?"
+    rb"\A(?:\xef\xbb\xbf)?(?:---[ \t]*\r?\n(?:[^\r\n]*\r?\n)*?(?:---|\.\.\.)[ \t]*(?:\r?\n|\Z))?"
 )
+FIRST_TITLE = re.compile(rb"(?:[ \t]*\r?\n)* {0,3}#(?:[ \t]+[^\r\n]*)?(?:\r?\n|\Z)")
 HOOKS = {".claude/settings.json", ".cursor/hooks.json", ".codex/hooks.json"}
 CODEX_HOOKS = ".codex/hooks.json"
 CURSOR_HOOKS = ".cursor/hooks.json"
@@ -585,6 +589,9 @@ def split_instructions(path, content, prior):
     markers = list(ROUTE_MARKERS.finditer(content))
     if prior is None and not markers:
         insert_at = INSTRUCTIONS_HEADER.match(content).end()
+        title = FIRST_TITLE.match(content, insert_at)
+        if title:
+            insert_at = title.end()
         return content[:insert_at], content[insert_at:]
     if (
         prior is None
@@ -596,8 +603,13 @@ def split_instructions(path, content, prior):
         raise ProjectError(f"{path} 的 JStack 区块边界已改动")
     before, after = markers[0].start("marker"), markers[1].end() + end.end()
     block = content[before:after]
-    if digest(block.replace(b"\r\n", b"\n")) != prior["sha256"]:
-        raise ProjectError(f"{path} 的 JStack 区块已改动")
+    normalized = block.replace(b"\r\n", b"\n")
+    if digest(normalized) != prior["sha256"]:
+        # A title at EOF needs its first newline. Only reclaim it if the lock owns it.
+        separator = re.search(rb"\r?\n\Z", content[:before])
+        if not separator or digest(b"\n" + normalized) != prior["sha256"]:
+            raise ProjectError(f"{path} 的 JStack 区块已改动")
+        before = separator.start()
     return content[:before], content[after:]
 
 
@@ -610,11 +622,28 @@ def install_instructions(repo, target, prior):
     if created_file and (repo / "CLAUDE.md").is_file():
         guidance += b"\nRead `CLAUDE.md` for the repository's existing instructions.\n"
     block = ROUTE_BLOCK_START + b"\n\n" + guidance + b"\n" + ROUTE_BLOCK_END + b"\n\n"
+    if before and before != b"\xef\xbb\xbf" and not before.endswith(b"\n"):
+        block = b"\n" + block
     proof = {"kind": "instructions", "sha256": digest(block), "created_file": created_file}
     if b"\r\n" in content:
         block = block.replace(b"\n", b"\r\n")
     updated = before + block + after
     return proof, updated if updated != content else None
+
+
+def warn_codex_override(repo, harnesses):
+    if "codex" not in harnesses:
+        return
+    override = repo / "AGENTS.override.md"
+    if not override.is_file():
+        return
+    with override.open("rb") as stream:
+        if not any(chunk.strip() for chunk in iter(lambda: stream.read(8192), b"")):
+            return
+    print(
+        "! Codex 优先读取 AGENTS.override.md。请核对其中的工程任务入口，可加入下列指令。\n"
+        f"  工程任务先读取 `{ROUTE_SKILL}` 并按其阶段表执行。", file=sys.stderr,
+    )
 
 
 def verify_record(repo, path, proof):
@@ -731,6 +760,7 @@ def install(repo, stage, dry, recommendation, locked, inventory):
     desired = json_object(stage / LOCK)
     previous = set(old.get("harnesses", {}))
     requested = set(desired["harnesses"])
+    warn_codex_override(repo, requested)
     if not previous <= requested or (locked and previous != requested):
         raise ProjectError("预检期间 harness 记录有变化，请重试")
     old_records = record_paths(old) if old.get("version") == 1 else set()
@@ -903,6 +933,7 @@ def doctor(repo, source, inventory):
     lock = read_lock(repo, inventory)
     if not lock:
         return
+    warn_codex_override(repo, lock.get("harnesses", {}))
     version = lock["version"]
     integrity, files, tree = vendor_snapshot(checked_path(repo, VENDOR))
     if tree is None or tree != lock.get("vendor", {}).get("tree"):

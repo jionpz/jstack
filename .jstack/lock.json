@@ -2,11 +2,11 @@
   "version": 2,
   "jstack": {
     "version": "0.1.0",
-    "commit": "fa11204f9830b93cde9d0a1da8a9c5825f5a3d80"
+    "commit": "05829918375d7caf577d92c3683b029709400bd3"
   },
   "vendor": {
-    "tree": "b10039cb756e01f6b0f3f91138b1e6378670b0953870d72909d76b8ae614c498",
-    "integrity": "2eec069a3897659deb9c3f8262ebafe441c2ad6287d234c950b9e4b0a28dbe33"
+    "tree": "0f1c26b555eebd7311b370f97a6b911315562f5e2c05fd36f4988a0e8d58382b",
+    "integrity": "5ee0f94b347985ea5e8f5461cf4962a0e5d3599dac18dffd1d7e9dbe46b7b83e"
   },
   "upstream": {
     "pstack": "b7b93c36be9bcc36a74db438e0fd385d660bc559",
@@ -24,7 +24,7 @@
       "version": "1.3.2+jstack.ea62521"
     },
     "flow": {
-      "version": "0.1.0+jstack.7773139"
+      "version": "0.1.0+jstack.c462bda"
     }
   },
   "harnesses": {
@@ -186,7 +186,7 @@
     },
     ".claude/rules/jstack-route.md": {
       "kind": "file",
-      "sha256": "203c538c349f96630bd3cf03d2ee07475e0f1fec54a45e17bfc1c7bca794748c",
+      "sha256": "fdcfbda3c6b89fc72d09e84a8448a1e8da4affc24b9ff0a7d5dcbd29cff5ccd4",
       "executable": false
     },
     ".claude/settings.json": {
@@ -349,7 +349,7 @@
     },
     "AGENTS.md": {
       "kind": "instructions",
-      "sha256": "3a9f3b277c1cc33672b3f883d022e7801187ecd2c2cb3f3babb40b907fbbc7b3",
+      "sha256": "582e3036437cdb97d34bdbb137aabade4a1e4314c1ab1494ef0b819b9f03a296",
       "created_file": false
     }
   }
