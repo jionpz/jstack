@@ -8,6 +8,37 @@
 set -eu
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 . "$here/lib.sh"
+
+usage() {
+	local code=${1:-2} cmd_file="$here/commands.txt" first=1 scope syntax summary
+	{
+		if [ -f "$cmd_file" ]; then
+			while IFS='	' read -r scope syntax summary; do
+				case $scope in
+				'' | \#*) continue ;;
+				esac
+				if [ "$first" -eq 1 ]; then
+					printf '用法：stage.sh %s\n' "$syntax"
+					printf '      %s\n' "$summary"
+					first=0
+				else
+					printf '      stage.sh %s  %s\n' "$syntax" "$summary"
+				fi
+			done <"$cmd_file"
+		else
+			printf '用法：stage.sh <子命令> [...]（缺少 %s）\n' "$cmd_file"
+		fi
+	} | if [ "$code" -eq 0 ]; then cat; else cat >&2; fi
+	exit "$code"
+}
+
+case ${1:-} in
+-h | --help | help)
+	[ $# -le 1 ] || usage 2
+	usage 0
+	;;
+esac
+
 sid=${JSTACK_SESSION_ID:-${PI_SESSION_ID:-${CLAUDE_CODE_SESSION_ID:-${CURSOR_CONVERSATION_ID:-${CODEX_SESSION_ID:-${WORKLOOP_SESSION_ID:-}}}}}}
 if [ -z "$sid" ]; then
 	echo "jstack: 这个 harness 没有会话 id，阶段门禁不生效"
@@ -24,35 +55,6 @@ fi
 stages=${JSTACK_STAGES_FILE:-$here/stages.md}
 [ -n "${JSTACK_STAGES_FILE:-}" ] || stages=$(jstack_stages_path "$stages")
 pending=$(jstack_pending_file)
-
-usage() {
-	cat >&2 <<'EOF'
-用法：stage.sh start [--size <XS|S|M|L|XL|Question>] [--ticket <引用>] [--repo <任务仓库目录>] <阶段>,<阶段>,... [--recheck-size]
-                                      记录阶段路径并进入第一个阶段；仓库依次取 --repo、JSTACK_REPO、当前目录所在的 git 根、当前目录。
-                                      已有记录的会话再 start 只能沿用它记下的仓库，--repo 不能换成别的仓库
-      stage.sh enter <阶段> [--ticket <引用>] 进入路径上的某个阶段
-      stage.sh size <XS|S|M|L|XL|Question> 更新任务规模
-      stage.sh evidence <文本>           记录当前阶段证据；verify 证据写成 "<命令> -> <结果>"
-      stage.sh verify [--retry]           执行配置的验证命令，或等待 Stop 已启动的验证
-      stage.sh review finding <ID> <说明>      在 review 阶段记录一条发现
-      stage.sh review resolution <ID> fixed|dismissed <理由>   记录每条发现的处置
-      stage.sh review complete <结论>         所有发现处理完后记录审查结论（允许零发现）
-      stage.sh land commit <SHA>         在 land 阶段记录 commit
-      stage.sh land pr <URL>             在 land 阶段记录 PR URL
-      stage.sh default <文本>            记录一个替用户采用的默认决定，写成 "<决定> -> <理由>"
-      stage.sh ask <具体问题>            排队一个问题；本轮回复必须包含该问题
-      stage.sh end [--report-file <Markdown 文件或 ->]
-                                      所需阶段产出齐全后写运行记录并删除会话记录；
-                                      有报告时同时尝试发布到 ticket / PR
-      stage.sh show                      打印当前记录
-      stage.sh resume [--repo <任务仓库目录>] --ticket <引用>    查找本仓库未结束的运行
-      stage.sh resume [--repo <任务仓库目录>] <运行 ID> --from-session <旧会话 ID> --ticket <当前引用>
-                                      接管未结束的运行，清除当前票的旧门禁证据
-      stage.sh pending [<PR URL> <文本>]  记一条合并后归档待补（PR 还没合）；不带参数时列出本仓库的待补
-      stage.sh settled <PR URL>          合并后归档做完，删掉这条待补
-EOF
-	exit 2
-}
 die() { printf 'jstack: %s\n' "$*" >&2; exit 1; }
 trap '_jstack_release_held_lock' EXIT HUP INT TERM
 
