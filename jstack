@@ -33,6 +33,7 @@
 #   ./jstack eval list | --selftest [任务名...]    列出任务；不调模型地校验每个任务的 check（check 也会跑）
 #   ./jstack doctor [--json] [--no-fail] [--updates] [--repo <dir>]
 #                                                  只读列出安装状态；--updates 显式检查官方稳定版（会联网）
+#   ./jstack run <子命令> [...]                     读写运行凭据账本与 JSONL 事件日志（stage.sh 的主入口）
 #   ./jstack runs [--repo <dir>] [--decision <text>] [--limit N] [--json] [--show <run-id>]
 #                                                  列出任务运行记录；完成和未完成的都有路径、证据与默认决定
 #   ./jstack report <run-id>                        按运行记录里的仓库重试发布已保存的收尾摘要
@@ -2669,6 +2670,13 @@ cmd_check() {
 		cat "$WORK/gate-matrix"
 		rc=1
 	fi
+	if python3 -IB "$ROOT/tests/run-ledger.py" >"$WORK/run-ledger" 2>&1; then
+		say "✓ Python 事件溯源账本测试通过"
+	else
+		say "✗ Python 事件溯源账本测试失败："
+		cat "$WORK/run-ledger"
+		rc=1
+	fi
 	if [ -n "$smoke" ]; then
 		cmd_smoke all || rc=1
 	fi
@@ -3908,6 +3916,7 @@ build) cmd_build ;;
 check) shift; cmd_check "$@" ;;
 smoke) shift; cmd_smoke "$@" ;;
 doctor) shift; cmd_doctor "$@" ;;
+run) shift; python3 -sEB "$ROOT/plugins/flow/skills/route/run_ledger.py" --commands "$ROOT/plugins/flow/skills/route/commands.txt" "$@" ;;
 runs) shift; cmd_runs "$@" ;;
 report) shift; python3 -IB "$ROOT/plugins/flow/skills/route/report.py" "$@" ;;
 retire)

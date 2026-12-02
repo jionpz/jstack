@@ -36,7 +36,8 @@ def _git(repo: Path, *args: str) -> tuple[int, str]:
 
 def parse_state(state_path: Path) -> dict[str, object]:
     """Parse a plain-text session state file into structured fields."""
-    lines = state_path.read_text(encoding="utf-8", errors="replace").splitlines()
+    raw = state_path.read_text(encoding="utf-8", errors="replace")
+    lines = (raw[:-1] if raw.endswith("\n") else raw).split("\n") if raw else []
     path_raw = ""
     stage = ""
     repo = ""
