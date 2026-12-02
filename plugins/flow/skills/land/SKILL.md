@@ -42,7 +42,7 @@ Open the PR ready, not as a draft. Write a one-minute briefing from the task, di
 - <what is not covered, or "None identified">
 ```
 
-Use the actual verify evidence. If there is no verification evidence, land is blocked. Do not paste secrets, raw logs, or a file-by-file essay. After the PR exists and its head is the commit you inspected, record `stage.sh land commit <SHA>` and `stage.sh land pr <URL>`.
+Use the actual verify evidence. If there is no verification evidence, land is blocked. Do not paste secrets, raw logs, or a file-by-file essay. After the PR exists and its head is the commit you inspected, record `stage.sh land commit <SHA>` and `stage.sh land pr <URL>`. The second command reads the PR's `refs/pull/N/head` (or `refs/merge-requests/N/head`) from the remote and refuses a URL whose head is not that commit; it is the only land step that needs the network.
 
 ## 4. Check CI once
 

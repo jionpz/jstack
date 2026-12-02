@@ -523,10 +523,16 @@ jstack_gate_missing() {
         elif [ "$(printf '%s' "$land_commit" | tr 'A-F' 'a-f')" != "$(git -C "$repo" rev-parse --verify "$land_commit" 2>/dev/null)" ]; then
             # 旧记录里 7 位十六进制串可能被同名分支解析出来；只认完整对象 id 本身。
             echo "land commit ${land_commit} 不是完整对象 id（可能是分支名或短前缀），先在 land 阶段重记"
+        elif ! git -C "$repo" merge-base --is-ancestor "$land_commit" HEAD 2>/dev/null; then
+            echo "land commit ${land_commit} 不在当前 HEAD 的历史里，不能作为本次落地凭据"
         fi
         if git -C "$repo" remote 2>/dev/null | grep -q .; then
             grep -Eq '^land pr https://[^ ]+' "$file" ||
                 echo "land 缺少 PR URL：仓库有 remote，须在 land 阶段记录 land pr <URL>"
+            if printf '%s' "$land_commit" | grep -Eq '^[0-9a-fA-F]{40}$|^[0-9a-fA-F]{64}$' &&
+                [ "$(git -C "$repo" rev-parse HEAD 2>/dev/null)" != "$(printf '%s' "$land_commit" | tr 'A-F' 'a-f')" ]; then
+                echo "land commit ${land_commit} 与当前 HEAD 不一致：PR 记录后又有提交，重新 land"
+            fi
         fi
         ;;
     esac

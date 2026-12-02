@@ -39,6 +39,9 @@ blocks() {
 	valid_json "$out" && printf '%s' "$out" | grep -qF '"decision":"block"' &&
 		printf '%s' "$out" | grep -qF 'jstack verify' && printf '%s' "$out" | grep -qF "$ST"
 }
+gate_says() {
+	hook stop "$(stop_in)" | grep -qF -- "$1"
+}
 json_str() {
 	local value=$1
 	value=${value//\\/\\\\}
@@ -542,11 +545,45 @@ printf 'land commit deadbeef\n' >>"$STATE"
 t "land commit 写了不存在的 SHA 会阻止 Stop" blocks "$(stop_in)"
 t "land commit 写了不存在的 SHA 会阻止 end" not stage end
 grep -v '^land commit deadbeef$' "$STATE" >"$STATE.tmp" && mv "$STATE.tmp" "$STATE"
-stage land commit "$(git -C "$GATE_REPO" rev-parse HEAD)" >/dev/null
+# 不在当前 HEAD 历史里的提交对象：有 tree、有 commit 类型，但不是本次落地。
+foreign=$(printf 'foreign\n' | git -C "$GATE_REPO" commit-tree "$(git -C "$GATE_REPO" rev-parse HEAD^{tree})")
+t "land commit 不在当前分支历史时在记录时被拒" not stage land commit "$foreign"
+t "被拒的异地 land commit 不写记录" not grep -q "^land commit $foreign" "$STATE"
+land_head=$(git -C "$GATE_REPO" rev-parse HEAD)
+# 本地裸仓冒充 PR 的 head ref，避免测试联网；insteadOf 把 fixture 的 https remote 指到它。
+PR_BARE="$T/gate-remote.git"
+git clone -q --bare "$GATE_REPO" "$PR_BARE"
+git -C "$PR_BARE" update-ref refs/pull/42/head "$land_head"
+git -C "$GATE_REPO" config url."file://$PR_BARE".insteadOf https://github.com/example/fixture.git
+stage land commit "$land_head" >/dev/null
+printf 'land commit %s\n' "$foreign" >>"$STATE"
+t "门禁拒绝不在 HEAD 历史里的 land commit" blocks "$(stop_in)"
+t "门禁拒绝不在 HEAD 历史里的 land commit 时 end 也停" not stage end
+# 去掉 remote，排除“HEAD 不一致”分支，单独确认祖先关系本身在门禁里生效。
+git -C "$GATE_REPO" remote remove origin
+t "无 remote 时门禁仍按祖先关系拒绝异地 land commit" gate_says '不在当前 HEAD 的历史里'
+git -C "$GATE_REPO" remote add origin https://github.com/example/fixture.git
+grep -v "^land commit $foreign$" "$STATE" >"$STATE.tmp" && mv "$STATE.tmp" "$STATE"
 t "有 remote 但缺少 PR URL 会阻止 Stop" blocks "$(stop_in)"
 t "有 remote 但缺少 PR URL 会阻止 end" not stage end
+# PR 记录必须对应本地 HEAD；先造一个后续提交，验证 land pr 和门禁都会发现。
+git -C "$GATE_REPO" commit -q --allow-empty -m ahead
+t "land commit 之后 HEAD 前进时拒绝记录 PR" not stage land pr https://github.com/example/fixture/pull/42
+t "被拒的 PR 不写记录" not grep -q '^land pr https://github.com/example/fixture/pull/42' "$STATE"
+git -C "$GATE_REPO" reset -q --hard "$land_head"
+# PR 的 head ref 与 land commit 不一致时必须拒绝记录。
+git -C "$PR_BARE" update-ref refs/pull/42/head "$foreign"
+t "PR head 不等于 land commit 时拒绝记录" not stage land pr https://github.com/example/fixture/pull/42
+# PR ref 不存在（或不可读）同样拒绝，不能把没核实的 URL 记成凭据。
+git -C "$PR_BARE" update-ref -d refs/pull/42/head
+t "PR head ref 读不到时拒绝记录" not stage land pr https://github.com/example/fixture/pull/42
+git -C "$PR_BARE" update-ref refs/pull/42/head "$land_head"
 stage land pr https://github.com/example/fixture/pull/42 >/dev/null
 t "verify、review、commit、PR 全齐后 Stop 放行" silent hook stop "$(stop_in)"
+# PR 记录后若又产生提交，门禁不能继续放行。
+git -C "$GATE_REPO" commit -q --allow-empty -m after-pr
+t "land pr 记录后 HEAD 前进会阻止 end" not stage end
+git -C "$GATE_REPO" reset -q --hard "$land_head"
 t "verify、review、commit、PR 全齐后可结束" stage end
 t "完成后状态文件被删除" test ! -e "$STATE"
 unset JSTACK_REPO
@@ -583,6 +620,11 @@ recheck_end_requires_review() {
 	local out
 	if out=$(recheck_stage "$1" "$2" end 2>&1); then return 1; fi
 	printf '%s' "$out" | grep -qF 'review 缺少审查结论'
+}
+recheck_end_requires_verify() {
+	local out
+	if out=$(recheck_stage "$1" "$2" end 2>&1); then return 1; fi
+	printf '%s' "$out" | grep -qF 'verify 缺少'
 }
 recheck_finish() {
 	recheck_stage "$1" "$2" enter archive >/dev/null &&
@@ -649,6 +691,16 @@ t "未完成 review 时保持原阶段" recheck_stage_is "$API_REPO" "$API_SID" 
 t "land 被拒绝后运行记录仍保留新增的 review" jq -e \
 	'.stage == "execute" and .path == "execute,verify,review,land,archive"' \
 	"$T/runs/active/$API_SID.json"
+# 越级不是“补一条 review 就够”：path 里的 verify 义务仍在，必须按当前代码树补凭据。
+# 保留一个工作树改动，确保义务由代码树而不是仅由 scope 复核触发。
+printf 'api task change\n' >"$API_REPO/api/contract.yaml"
+recheck_stage "$API_REPO" "$API_SID" enter review >/dev/null
+recheck_stage "$API_REPO" "$API_SID" review complete '回归检查完成' >/dev/null
+t "越级只补 review 结论仍因缺 verify 不能 end" recheck_end_requires_verify "$API_REPO" "$API_SID"
+t "越级被拒后停在 review，不丢已补的阶段" recheck_stage_is "$API_REPO" "$API_SID" review
+recheck_stage "$API_REPO" "$API_SID" enter verify >/dev/null
+recheck_stage "$API_REPO" "$API_SID" evidence 'fixture verify -> passed' >/dev/null
+t "补齐当前代码树的 verify 后才能继续" recheck_stage "$API_REPO" "$API_SID" enter land
 
 MANY_REPO="$T/recheck-many"
 MANY_SID=recheck-many

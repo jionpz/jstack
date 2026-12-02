@@ -52,7 +52,7 @@ flow 的 hook 只有两类：阶段提示和 Stop 证据检查，共用 `src/flo
 
 阶段状态是每个 session 一份纯文本，结果必须由明确的阶段命令写入。进入 `verify` 后用 `stage.sh evidence "<命令> -> <实际结果>"`；进入 `review` 后记录 `review finding` / `review resolution` / `review complete`；进入 `land` 后记录 `land commit`，远端仓库还需 `land pr`；进入 `archive` 后记录 `evidence archive`。Stop hook 和 `stage.sh end` 共用 `lib.sh` 的验证条件，旧格式自由文本不会自动视为阶段完成。
 
-义务跟代码走，不跟阶段指针走（#133 #135）。`start` 记录任务仓库绝对路径和当时的代码树 id（`start_tree`，在临时 index 副本上从 HEAD 重建文件级索引，再按忽略规则和稀疏检出规则对工作树做 `git add -A --sparse` 后 `write-tree`）。快照只描述工作树内容：暂存改动又还原的不算；受跟踪文件、未忽略的未跟踪文件都按磁盘内容计入；稀疏检出没检出的路径不算删除；`assume-unchanged` / `skip-worktree` 掩盖的改动会清标记重算。`--repo` 给子目录时归一化到 git 根。之后门禁、收尾报告、待补清单都只读记录里的仓库；从仓库外调用 `stage.sh`、hook 或 `./jstack report` 也落在任务仓（续跑用 `stage.sh resume --repo <目录>` 点名）。代码树相对 `start_tree` 有改动时，execute 之后的阶段一律要凭据。没有 `verify.command` 时，`evidence` 和 `review complete` 各自记下代码树，代码一变就过期；有 `verify.command` 时回执按快照失效重跑。`land commit` 记录时核对 SHA 在任务仓存在，只收完整对象 id。
+义务跟代码走，不跟阶段指针走（#133 #135）。`start` 记录任务仓库绝对路径和当时的代码树 id（`start_tree`，在临时 index 副本上从 HEAD 重建文件级索引，再按忽略规则和稀疏检出规则对工作树做 `git add -A --sparse` 后 `write-tree`）。快照只描述工作树内容：暂存改动又还原的不算；受跟踪文件、未忽略的未跟踪文件都按磁盘内容计入；稀疏检出没检出的路径不算删除；`assume-unchanged` / `skip-worktree` 掩盖的改动会清标记重算。`--repo` 给子目录时归一化到 git 根。之后门禁、收尾报告、待补清单都只读记录里的仓库；从仓库外调用 `stage.sh`、hook 或 `./jstack report` 也落在任务仓（续跑用 `stage.sh resume --repo <目录>` 点名）。代码树相对 `start_tree` 有改动时，execute 之后的阶段一律要凭据。没有 `verify.command` 时，`evidence` 和 `review complete` 各自记下代码树，代码一变就过期；有 `verify.command` 时回执按快照失效重跑。`land commit` 记录时核对 SHA 是任务仓里的提交、在当前 HEAD 历史里，只收完整对象 id；`land pr` 记录时读取 PR 的 head ref，核对它与 land commit 一致，门禁本身不联网。
 
 收尾报告按远端认 tracker（#134）：主机名来自 origin，不比 `github.com` 字面量；配了 `tracker.type` 就按配置；没配且远端主机不是 GitHub 时明确报错。origin 是本地文件路径时写本地 ticket。
 
