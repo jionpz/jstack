@@ -14,6 +14,8 @@ You verify the candidate the execute stage handed back. Author checks are input 
 
 ## Interactive route
 
+For S, M, and L, check the callable tools in this session first. In Pi, independent verification requires the `Agent` tool. If the delegation tool is absent or fails to start a fresh context, report `blocked`, name the missing tool, and leave verify pending. Never launch a verifier from the shell (including `pi -p` or another CLI), install a tool during verification, or record passing evidence from a substitute. A Pi project maintainer can enable the recommended extension with `--with-pi-recommended` and retry in a fresh session.
+
 1. Capture the exact candidate: the base and head revisions, plus any working-tree changes. Include everything the ticket changed, not only the last commit.
 2. Start a fresh context with the harness's native delegation tool. Do not fork or resume the main context. Use the harness's current model unless the user or harness explicitly provides a separate work model; never inherit a premium parent model just because that is the current model. Start two separate contexts when two reports are required. If a separate context cannot be started, report verification as blocked. Say in the report which model actually ran.
 3. Brief each verifier with only the original task or ticket, its acceptance criteria, the candidate diff or base/head, the worktree path, the commands needed to run it, and the applicable project constraints. Keep the author's reasoning, author check results, expected verdict, hidden checks, and the other verifier's report out of the brief.
