@@ -368,9 +368,35 @@ land)
         lower=$(printf '%s' "$value" | tr 'A-F' 'a-f')
         resolved=$(git -C "$repo" rev-parse --verify "$lower" 2>/dev/null)
         [ "$resolved" = "$lower" ] || die "commit 要写完整的提交 SHA，用 git rev-parse HEAD 取"
+        # 只记录当前 HEAD 历史里的提交：既不是任意对象，也不能是另一个分支上的提交（#135）。
+        git -C "$repo" merge-base --is-ancestor "$lower" HEAD 2>/dev/null ||
+            die "commit ${value} 不在当前 HEAD 的历史里，无法作为本次落地凭据"
         ;;
     pr)
         case $value in https://*/*/pull/[0-9]* | https://*/*/merge_requests/[0-9]*) ;; *) die "PR URL 应指向 pull 或 merge_requests" ;; esac
+        # PR 必须对应已经记录的 land commit，且本地 HEAD 不能再往前走（#135）。
+        repo=$(jstack_get repo "$file")
+        [ -n "$repo" ] || repo=${JSTACK_REPO:-$PWD}
+        land_commit=$(sed -n 's/^land commit //p' "$file" | tail -1)
+        [ -n "$land_commit" ] || die "先记录 land commit 再记录 PR URL"
+        head=$(git -C "$repo" rev-parse HEAD 2>/dev/null) || die "无法读取当前 HEAD"
+        [ "$head" = "$(printf '%s' "$land_commit" | tr 'A-F' 'a-f')" ] ||
+            die "当前 HEAD ${head} 与 land commit ${land_commit} 不一致；先提交并重记 land commit，或恢复到该提交"
+        # PR 的 head ref 也必须指向这次落地提交（#135）。GitHub 用 refs/pull/N/head，
+        # GitLab 用 refs/merge-requests/N/head；这条查询只在记录 PR 时发生，门禁不联网。
+        case $value in
+        */pull/*) pr_ref="refs/pull/${value##*/}/head" ;;
+        */merge_requests/*) pr_ref="refs/merge-requests/${value##*/}/head" ;;
+        esac
+        remote=origin
+        git -C "$repo" remote 2>/dev/null | grep -qx origin || remote=$(git -C "$repo" remote 2>/dev/null | head -1)
+        [ -n "$remote" ] || die "仓库没有 remote，无法核实 PR head"
+        pr_head=$(GIT_TERMINAL_PROMPT=0 git -C "$repo" ls-remote "$remote" "$pr_ref" 2>/dev/null |
+            awk 'NR == 1 { print $1 }')
+        [ -n "$pr_head" ] ||
+            die "无法读取 ${pr_ref}：PR 不存在、没有权限或网络不可用；核实后再记录"
+        [ "$pr_head" = "$(printf '%s' "$land_commit" | tr 'A-F' 'a-f')" ] ||
+            die "PR head ${pr_head} 与 land commit ${land_commit} 不一致；先推送并确认 PR 指向当前提交"
         ;;
     *) usage ;;
     esac

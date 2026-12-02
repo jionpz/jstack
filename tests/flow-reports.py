@@ -274,6 +274,28 @@ class FlowReportTests(unittest.TestCase):
             head = subprocess.check_output(
                 ["git", "-C", str(target), "rev-parse", "HEAD"], text=True
             ).strip()
+            # 本地裸仓冒充 PR 的 head ref，避免测试联网；insteadOf 把 fixture 的 https remote 指到它。
+            bare = target.parent / f"{target.name}.remote.git"
+            if not bare.exists():
+                subprocess.run(
+                    ["git", "clone", "-q", "--bare", str(target), str(bare)],
+                    check=True,
+                )
+            subprocess.run(
+                ["git", "-C", str(bare), "update-ref", "refs/pull/7/head", head],
+                check=True,
+            )
+            remote_url = subprocess.check_output(
+                ["git", "-C", str(target), "remote", "get-url", "origin"],
+                text=True,
+            ).strip()
+            subprocess.run(
+                [
+                    "git", "-C", str(target), "config",
+                    f"url.file://{bare}.insteadOf", remote_url,
+                ],
+                check=True,
+            )
             for args in (
                 ("enter", "land"),
                 ("land", "commit", head),
