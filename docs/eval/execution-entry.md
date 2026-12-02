@@ -1,5 +1,7 @@
 # 执行入口对比：#18
 
+> 历史记录：must-stop / guard 已在 #138 删除，本文保留当时的评测结论与流程描述。
+
 2026-11-09。用 `./jstack eval` 比较两个 execute 阶段提供者：旧的 `pstack:poteto-mode` 和 jstack 自己的精简执行入口 `flow:execute`。结论是**改**，并把 poteto-mode 保留为多 ticket / 多天工作的替代提供者。
 
 ## 方法

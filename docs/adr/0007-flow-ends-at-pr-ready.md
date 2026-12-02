@@ -9,7 +9,7 @@ land 的产出只写到“开了 PR”，之后的 CI、合并没有阶段也没
 ## 决定
 
 1. 流程自己走到的终点是 **PR-ready**：PR 已开、verify 和 review 通过、CI 在验证过的 head 上是绿的。合并后并归档完才叫 **done**。运行报告的“状态”一行必须写明是哪一个。
-2. 合并是用户的动作。只有用户当前这条消息点名某个 PR 时才合并，而且只合那一个；合并后的后续修复另开 PR，同样停在 PR-ready。合并 PR 和开启 auto-merge 进 must-stop 清单，guard 对 `gh pr merge`、`origin pr merge`、`glab mr merge` 和 `gh api …/pulls/<n>/merge` 先问人。
+2. 合并是用户的动作。只有用户当前这条消息点名某个 PR 时才合并，而且只合那一个；合并后的后续修复另开 PR，同样停在 PR-ready。workflow 规则要求合并前取得用户点名；强制拦截由 harness 权限或分支保护负责（ADR-0010）。
 3. CI 红回到 execute，不算打断人；CI 没绿（红、没跑完、跑不了）的 PR 不是 PR-ready。
 4. archive 拆成两段。合并前（文档、gbrain、教训）在做事的会话里跑；合并后（关 ticket、清 worktree）等 PR 合并。PR 没合时用 `stage.sh pending` 记一条待补，按仓库存、跨会话；下一次 `stage.sh start` 会列出来，由那次任务补上。
 
@@ -17,7 +17,7 @@ land 的产出只写到“开了 PR”，之后的 CI、合并没有阶段也没
 
 - 待补只在下一次走 route 时被提醒；不走 route 的会话看不到。不为此加常驻进程或轮询（无人值守归 Keel）。
 - “CI 红不报成完成”是 skill 规则，没有脚本去查 CI：脚本查 CI 要联网，也绑死某一个 forge。
-- guard 只看得到 shell 命令。桌面端的 auto-merge 工具、网页上的合并按钮它看不到，靠规则约束。
-- pstack 的 shipping playbook 写着“合并最低的未合并 PR”（`origin pr merge` / `gh pr merge`）。那是上游正文，不打补丁；route 的规则优先，guard 对这两条命令都会先问人。
-- guard 不知道用户有没有点名：用户点名合并时 Claude Code 仍会弹一次确认；Cursor 的 preToolUse 和 Codex 只能 deny，在那里合并要用户自己执行命令。
+- 平台侧的 auto-merge 工具、网页上的合并按钮不受 workflow 文本约束；需要硬限制时用分支保护和仓库权限。
+- pstack 的 shipping playbook 写着“合并最低的未合并 PR”（`origin pr merge` / `gh pr merge`）。那是上游正文，不打补丁；route 的规则优先。
+- 用户是否点名只有对话能证明；workflow 依赖当前消息，平台权限不知道上下文。需要额外确认时把合并命令放进 Claude Code 的 `permissions.ask`。
 - 等运行日志能证明通过独立验证和 premium 裁决的 PR 合并后没出过问题，再考虑对 XS、S 放开自动合并；放开之前要再问一次用户。

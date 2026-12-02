@@ -95,19 +95,13 @@ Pi 的项目接线默认不声明子 agent 扩展包。需要该功能时，用 
 
 > 环境要求：Git、Bash，以及相应的 AI 编程工具。部分安装或运行功能还需要 `jq`、`rg`、`gh`、`bun` 等依赖。当前仓库的静态 CI 覆盖 macOS 和 Linux；其他平台应先自行验证。
 
-### 可选的 must-stop 审批
+### 命令权限
 
-must-stop 默认关闭。更新已有项目时，`refresh` 会移除 JStack 之前安装的命令和文件审批接线。已有 `must_stop` 规则保存在配置里，只有显式开启后才生效。使用用户级插件的项目可以通过 `./jstack refresh --user` 更新支持的本机安装。
+jstack 不拦截 shell 命令或文件写入。命令权限由两层负责：各 harness 自己的 allow / ask / deny 或沙箱，以及 OS、容器、云账号、仓库分支保护等资源侧策略。workflow 只保留一条自然语言规则：破坏性、不可逆、安全敏感或跨边界的动作先取得用户确认。
 
-需要开启时，把以下字段合并到目标项目的 `.jstack/config.json`，然后运行 `./jstack refresh --repo /path/to/project`。项目尚未安装 JStack 时，设置字段后运行项目级 `install`。Claude Code、Cursor 和 Codex 的 must-stop 审批通过项目级安装注册。Pi 和 OMP 的扩展直接读取项目配置。设为 `false` 或删除该字段后再刷新即可关闭。
+flow 的 hook 只剩阶段提示和 Stop 证据检查。更新已有项目时，`refresh` 会移除 JStack 之前安装的 guard 接线，保留你自己的 hooks；仓库配置里残留的 `must_stop` 字段不会再生效，`doctor` 会提示删除。
 
-```json
-{
-  "must_stop_enabled": true
-}
-```
-
-阶段提示、验证门禁和 PR-ready 流程照常运行。各 harness 继续执行自己的权限策略。 [配置字段](docs/agents/jstack-config.md)
+各 harness 的配置位置和示例见[命令权限](docs/harness/permissions.md)。
 
 ## 一项任务如何推进？
 

@@ -38,9 +38,6 @@ def settings(repo):
         timeout = 600
     if type(timeout) not in (int, float) or not math.isfinite(timeout) or timeout <= 0:
         raise ValueError("verify.timeout_s 必须是正数")
-    if config.get("must_stop_enabled") is True and any(item.get("regex") for item in config.get("must_stop") or []):
-        if os.environ.get("JSTACK_NO_JQ") or shutil.which("jq") is None:
-            raise ValueError("验证命令需要 jq 才能检查仓库的 must-stop 模式")
     return command, timeout
 
 
@@ -73,6 +70,8 @@ def snapshot(repo, command, timeout):
     add(status)
     add(git("ls-files", "--stage", "-z"))
     add(git("diff", "--binary", "--no-ext-diff", "--no-textconv"))
+    # status 和 diff 都看不到 assume-unchanged / skip-worktree 标记掩盖的改动，再按工作树内容快照补一笔。
+    add(os.fsencode(tree(repo)))
     for name in git("ls-files", "--others", "--exclude-standard", "-z").split(b"\0"):
         if not name:
             continue
@@ -93,17 +92,92 @@ def snapshot(repo, command, timeout):
     return digest.hexdigest(), commit or None, bool(status)
 
 
+def tree(repo):
+    """Content id of the working tree, uncommitted changes included.
+
+    Rebuilds a temporary index from HEAD (file-level entries, no stat cache), marks the paths
+    that sparse checkout leaves absent as skip-worktree so they are not mistaken for deletions,
+    then runs `git add -A --sparse` against that copy and prints `git write-tree`. The result
+    describes the working tree, not the index: staged-then-reverted content does not count, and
+    committing the same content keeps the id. The user's index is never written.
+    """
+    def git(*args, env=None, stdin=None):
+        return subprocess.run(
+            ["git", "--no-optional-locks", *args], cwd=repo, env=env, check=True,
+            input=stdin, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        ).stdout
+
+    index = os.fsdecode(git("rev-parse", "--git-path", "index")).strip()
+    if index and not os.path.isabs(index):
+        index = os.path.join(repo, index)
+    has_index = bool(index) and Path(index).is_file()
+    with tempfile.TemporaryDirectory(prefix="jstack-tree-") as scratch:
+        target = Path(scratch) / "index"
+        if has_index:
+            shutil.copyfile(index, target)
+        env = {**os.environ, "GIT_INDEX_FILE": str(target)}
+        # -z 必须排在 --stdin 前面：update-index 读到 --stdin 时立刻按当时的设置读输入。
+
+        def update(flag, paths):
+            if paths:
+                git("update-index", flag, "-z", "--stdin", env=env, stdin=b"\0".join(paths) + b"\0")
+
+        head_ok = False
+        absent = []
+        if has_index:
+            head = subprocess.run(["git", "--no-optional-locks", "rev-parse", "--verify", "HEAD"],
+                                  cwd=repo, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                  stderr=subprocess.DEVNULL)
+            if head.returncode == 0:
+                head_ok = True
+                # 稀疏检出没检出的路径由稀疏规则判断，不看索引：`git rm --cached` 一个没检出的
+                # 路径不该让快照把工作树里本来就没有的文件记成删除。
+                patterns = []
+                try:
+                    sparse_on = os.fsdecode(git("config", "--bool", "core.sparseCheckout",
+                                                env=env)).strip() == "true"
+                except subprocess.CalledProcessError:
+                    sparse_on = False
+                if sparse_on:
+                    info = os.fsdecode(git("rev-parse", "--git-path", "info/sparse-checkout",
+                                           env=env)).strip()
+                    if not os.path.isabs(info):
+                        info = os.path.join(repo, info)
+                    try:
+                        patterns = [line for line in Path(info).read_text(encoding="utf-8").splitlines() if line]
+                    except OSError:
+                        patterns = []
+                # 锥形模式的产物是「/* + 每个目录的正向条目 + !parent/*/」；一个路径只有在它的
+                # 每一级父目录都被正向列出来时才算“应该检出”，否则是稀疏范围外，不算删除。
+                cones = {line.lstrip("/") for line in patterns if line.startswith("/") and line.endswith("/")}
+                root_files = "/*" in patterns
+
+                def in_cone(path):
+                    if not cones and not root_files:
+                        return True  # 没开稀疏检出：不在工作树里就是删除了
+                    text = os.fsdecode(path)
+                    parts = text.split("/")
+                    if len(parts) == 1:
+                        return root_files
+                    return all("/".join(parts[:index]) + "/" in cones for index in range(1, len(parts)))
+
+                tracked_paths = [entry for entry in git("ls-tree", "-r", "-z", "--name-only", "HEAD",
+                                                        env=env).split(b"\0") if entry]
+                absent = sorted(path for path in tracked_paths
+                                if not os.path.lexists(os.path.join(repo, os.fsdecode(path)))
+                                and not in_cone(path))
+        if head_ok:
+            # HEAD 重建：条目是完整文件级记录（稀疏索引的目录项随之展开），也没有 stat 缓存，
+            # 后面的 add 会按磁盘内容重新哈希；等长改写再恢复 mtime 也藏不住。
+            git("read-tree", "HEAD", env=env)
+            # 没检出的路径标回 skip-worktree，add 就不会把它记成删除；扩缩容稀疏检出都不改快照。
+            update("--skip-worktree", absent)
+        # --sparse：稀疏检出外观测不到的未跟踪文件也要能加进来，否则 add 直接报错、快照整条失败。
+        git("add", "-A", "--sparse", env=env)
+        return os.fsdecode(git("write-tree", env=env)).strip()
+
+
 def run_command(repo, command, timeout):
-    plugin = Path(__file__).resolve().parents[2]
-    event = json.dumps({"hook_event_name": "PreToolUse", "tool_name": "Bash",
-                        "tool_input": {"command": command}})
-    guard_result = subprocess.run(
-        ["bash", str(plugin / "hooks/guard.sh")], input=event, text=True, stdout=subprocess.PIPE,
-        cwd=repo, env={**os.environ, "JSTACK_REPO": str(repo), "CLAUDE_PLUGIN_ROOT": str(plugin)},
-        check=True,
-    )
-    if guard_result.stdout.strip():
-        raise ValueError("验证命令命中 must-stop，未执行")
     start = time.monotonic()
     timed_out = False
     with tempfile.TemporaryFile() as output:
@@ -175,9 +249,15 @@ def verify(repo, state, mode):
 
 
 def main():
-    mode, root, state_path = sys.argv[1:]
-    repo, state = Path(root).resolve(), Path(state_path).resolve()
+    argv = sys.argv[1:]
     try:
+        if argv and argv[0] == "tree":
+            if len(argv) != 2:
+                raise ValueError("用法：verify.py tree <仓库目录>")
+            print(tree(Path(argv[1]).resolve()))
+            return 0
+        mode, root, state_path = argv
+        repo, state = Path(root).resolve(), Path(state_path).resolve()
         if mode == "configured":
             return 0 if settings(repo) is not None else NO_COMMAND
         if verification_request(repo, state) is None:

@@ -36,7 +36,7 @@ export function runHook(root: string, name: string, payload: unknown, timeoutMs 
 	return { ok: true, out: (res.stdout || "").trim() };
 }
 
-// hook 输出里的字段：guard 的 permissionDecisionReason 在 hookSpecificOutput 里，其余在顶层。
+// hook 输出里的字段：stop 的 reason 等都在顶层。
 export function jsonField(out: string, field: string): string {
 	if (!out) return "";
 	let data: any;

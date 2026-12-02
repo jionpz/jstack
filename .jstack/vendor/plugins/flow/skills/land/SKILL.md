@@ -20,7 +20,7 @@ Check the current branch with `git branch --show-current`. Reuse the task branch
 
 Commit only the intended files, in small verified units. Use a Conventional Commits subject that says what changed and a body that says why. Keep unrelated user changes out of the commit. Never rewrite a pushed branch.
 
-Leave the working tree clean. Before recording the head SHA or pushing, confirm that HEAD is on the task branch. In a repository with no remote, record `stage.sh land commit <SHA>` and finish land.
+Leave the working tree clean, and keep the index and the working tree the same content: the gate's code snapshot describes the working tree only, so a change that is staged but reverted in the working tree is invisible to it. Before recording the head SHA or pushing, confirm that HEAD is on the task branch. `land commit` takes the full 40- or 64-character object id from `git rev-parse HEAD`; a branch or tag name is not accepted. In a repository with no remote, record `stage.sh land commit <SHA>` and finish land.
 
 ## 3. Open or update the PR
 
@@ -51,4 +51,4 @@ Confirm that the PR's head matches the inspected commit before and after waiting
 - Green on the inspected head: land is PR-ready. Report the PR URL, head SHA, the verification and decisions sections, and the check result.
 - Red, still unfinished after that one wait, or unable to run: land is not met. Name the exact failing, pending, or unavailable check and send the task back to execute for a fix and a fresh verify. Do not report the task as done.
 
-Never merge the PR, enable auto-merge, or push directly to the default branch unless the user's current message explicitly names that PR or action. Route owns that decision. If the repository enables must-stop, its guard also checks for PR merge commands.
+Never merge the PR, enable auto-merge, or push directly to the default branch unless the user's current message explicitly names that PR or action. Route owns that decision.

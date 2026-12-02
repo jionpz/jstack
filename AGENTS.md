@@ -1,3 +1,11 @@
+<!-- BEGIN jstack:route -->
+
+## JStack workflow
+
+Start every engineering task in this repository with the `route` skill and follow its stage table. Use `/route` in Claude Code and Cursor, `/skill:route` in Pi and OMP, or select `route` in Codex's `/skills` picker.
+
+<!-- END jstack:route -->
+
 # jstack 维护规则
 
 jstack 是用户长期维护的整条 AI 开发工作流。flow 定义工作流的阶段和门禁，上游 skill 只是当前绑定在某个阶段上的提供者，可以被改写或替换（ADR-0002）。模型分两层（ADR-0003），人工介入按风险自判（ADR-0004），任务只记在 tracker（ADR-0005），安装以项目级为一等公民、配置分用户级和仓库级（ADR-0006）。改动工作流前先读这几份 ADR。Claude Code 是主力 harness，同时支持 Pi、OMP、Codex、Cursor。
@@ -11,8 +19,8 @@ jstack 是用户长期维护的整条 AI 开发工作流。flow 定义工作流�
 - `upstream/<插件>/` 是上游原样副本，只能由 `./jstack sync <插件>` 写入。`pstack`（Claude Code 版）是整棵树；spec 只取 `jstack` 脚本里 `PICK` 列出的文件和目录。Cursor 版 pstack 没有独立上游。
 - `plugins/<插件>/` 是构建产物，只能由 `./jstack build` 写入。`plugins/pstack-cursor/` 是 `plugins/pstack` 的 Cursor 转换产物，不进 Claude marketplace；转换规则和替换文件在 `patches/pstack-cursor/`，`check` 会核对每条规则都命中差异、转换只改动规则覆盖的文件。`./jstack install-cursor` 把 pstack、spec、flow 三个产物整棵复制到 Cursor 的本地插件目录。Cursor 的本地插件加载器拒绝指向 `~/.cursor/plugins/local` 之外的符号链接，所以这里只复制。
 - `./jstack install --all --scope project` 生成 vendor、lock 和各 harness 的原生入口。`doctor` 核对版本、vendor 树哈希及入口所有权，`uninstall --scope project` 按 lock 清退全量或指定 harness 的接线。不要手改 vendor 或 lock。Pi / OMP 的项目门禁入口分别放在 `.pi/extensions/`、`.omp/extensions/`，相对转出 vendor 中的扩展。项目 agents 放在 `.agents/agents/`（Pi）、`.omp/agents/`、`.cursor/agents/`（取 Cursor 转换产物）。这些路径都记入 lock。`install` 和 `doctor` 用 Git 忽略规则核对产物能否随仓库提交。入口 skill 清单写在 `jstack` 的 `entry_skills()`（flow 的 route/archive、pstack 的 poteto-mode、spec 的五个入口 + setup），改清单要同步 README 和 ADR-0006。
-- flow 的门禁有两份配置：`src/flow/hooks/hooks.json`（Claude Code 格式）和 `src/flow/hooks/hooks.cursor.json`（Cursor 原生事件，`.cursor-plugin/plugin.json` 的 `hooks` 指向它）。两边输出协议不同：Cursor 的 `beforeShellExecution` 用 `permission`，`stop` 用 `followup_message`，`beforeSubmitPrompt` 用 `additional_context`；`preToolUse` 的 `ask` 不执行，脚本降级为 `deny`。改 hook 时 `tests/flow-hooks.sh` 会喂两种协议的输入。
-- Pi 和 OMP 的门禁扩展在 `src/flow/extensions/`：`common.ts` 只做协议翻译和调用 hook，判定逻辑仍然只在 `hooks/*.sh`；`pi.ts` 接 Pi 的 `before_agent_start` / `agent_before_settle` / `tool_call`，`omp.ts` 接 `session_start` / `before_agent_start` / `session_stop` / `tool_call`。`./jstack build` 把它们复制到 `plugins/flow/extensions/`。根 `package.json` 的 `pi.extensions` 指向 Pi 扩展；`./jstack install`（用户级）在 `~/.omp/agent/extensions/jstack-flow-gates.ts` 写 OMP 入口，转出插件里的 `omp.ts`。改扩展后跑 `./jstack smoke pi` / `./jstack smoke omp`；能力矩阵和降级写在 `docs/harness/gates.md`。
+- flow 的门禁有两份配置：`src/flow/hooks/hooks.json`（Claude Code 格式）和 `src/flow/hooks/hooks.cursor.json`（Cursor 原生事件，`.cursor-plugin/plugin.json` 的 `hooks` 指向它）。两边只注册阶段提示和 Stop 检查：Cursor 的 `stop` 用 `followup_message`，`beforeSubmitPrompt` 用 `additional_context`。命令权限由 harness 自己的权限设置负责（ADR-0010）。改 hook 时 `tests/flow-hooks.sh` 会喂两种协议的输入。
+- Pi 和 OMP 的门禁扩展在 `src/flow/extensions/`：`common.ts` 只做协议翻译和调用 hook，判定逻辑仍然只在 `hooks/*.sh`；`pi.ts` 接 Pi 的 `before_agent_start` / `agent_before_settle`，`omp.ts` 接 `session_start` / `before_agent_start` / `session_stop`。`./jstack build` 把它们复制到 `plugins/flow/extensions/`。根 `package.json` 的 `pi.extensions` 指向 Pi 扩展；`./jstack install`（用户级）在 `~/.omp/agent/extensions/jstack-flow-gates.ts` 写 OMP 入口，转出插件里的 `omp.ts`。改扩展后跑 `./jstack smoke pi` / `./jstack smoke omp`；能力矩阵和降级写在 `docs/harness/gates.md`。
 - spec 和 flow 同时带 `.claude-plugin/plugin.json`（Claude Code）和 `.cursor-plugin/plugin.json`（Cursor）。两个 manifest 的 `name` 必须等于插件名，`version` 由 `build` 同步重写；`jstack check` 会核对。spec 的 Cursor manifest 由 `patches/spec/0003-cursor-manifest.patch` 新建，flow 的直接放在 `src/flow/.cursor-plugin/`。
 - 要修改某个插件，就在 `patches/<插件>/` 下加补丁，格式见 README 的"维护"一节。不要直接改上面两个目录。`patches/pstack-cursor/` 不是 git 补丁目录：`rules.tsv` 是 Claude→Cursor 的转换表，其余是替换文件；改 pstack 的 skill 正文只改上游树或 `patches/pstack/`，不要为 Cursor 复制第二份。`check` 会核对规则命中和覆盖范围。
 - 补丁只修上游管不到、或不能原样收的部分：

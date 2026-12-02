@@ -33,9 +33,9 @@ Claude Code 有 `--scope project`，其余 harness 只有用户级安装；四�
 - `vendor/plugins/` 保持完整的插件布局，不摊平 skill。路径解析、相对链接、adapter 引用都按插件目录原样工作。
 - 只把 9 个入口 skill 链到各 harness 的项目 skill 目录：flow 的 `route`、`archive`，pstack 的 `poteto-mode`，spec 的 `grill-with-docs`、`to-spec`、`to-tickets`、`wayfinder`、`handoff`、`setup-matt-pocock-skills`。其余 skill 由 `locate.sh` 按物理路径读取，不进入发现目录。
 - 发现目录按实测：Claude Code 用 `.claude/skills`；Pi、OMP、Codex 和 Cursor 共用 `.agents/skills`（Pi 和 OMP 按项目向上查找，Codex 项目根实测可读，Cursor 应用内置读取）。链接用相对路径，仓库搬走也有效。旧安装留在 `.cursor/skills` 的 jstack 软链会在 install 时清理；`.agents` 里已有的同名入口视为用户配置，install 保留并跳过，不覆盖。
-- Claude Code 从 `.claude/skills` 加载入口，从 `.claude/agents` 加载两个 agent。flow 的三类 hook（提示、guard、Stop）写进项目 `.claude/settings.json`；guard 同时匹配 shell 与编辑工具。命令用 `${CLAUDE_PROJECT_DIR}` 指向 vendor。
-- Cursor 的三类 hook 写进 `.cursor/hooks.json`，其中 guard 接 `beforeShellExecution` 和 `preToolUse` 两个事件。命令用 `${CURSOR_PROJECT_DIR}` 指向 vendor。原生接线和 Claude 兼容导入共存时，项目 vendor 优先，用户级插件和导入副本在脚本入口退出；shell 只由 `beforeShellExecution` 处理，避免 `preToolUse` 重复调用。
-- Codex 的三类 hook 写进 `.codex/hooks.json`；guard 同时匹配 `Bash` 和 `apply_patch`。命令从会话目录定位当前 checkout 的 Git 根，再找 vendor。
+- Claude Code 从 `.claude/skills` 加载入口，从 `.claude/agents` 加载两个 agent。flow 的两类 hook（提示、Stop）写进项目 `.claude/settings.json`。命令用 `${CLAUDE_PROJECT_DIR}` 指向 vendor。
+- Cursor 的两类 hook（`beforeSubmitPrompt`、`stop`）写进 `.cursor/hooks.json`。命令用 `${CURSOR_PROJECT_DIR}` 指向 vendor。原生接线和 Claude 兼容导入共存时，项目 vendor 优先，用户级插件和导入副本在脚本入口退出。
+- Codex 的两类 hook（`UserPromptSubmit`、`Stop`）写进 `.codex/hooks.json`。命令从会话目录定位当前 checkout 的 Git 根，再找 vendor。
 - 工程任务的启动说明随项目安装。Claude Code 使用 `.claude/rules/jstack-route.md`。Pi、OMP、Cursor 和 Codex 共用根 `AGENTS.md` 中带独立指纹的 `jstack:route` 区块。安装、刷新和卸载保留区块外的项目说明。单独卸载一个 harness 时，其他 harness 仍可使用共用区块。
 
 ### 3. lock：安装可核查
@@ -70,7 +70,7 @@ Claude Code 有 `--scope project`，其余 harness 只有用户级安装；四�
 | 层 | 文件 | 只放 | 不放 |
 |---|---|---|---|
 | 用户级 | `~/.jstack/config.json` | 跨仓库不变项：通知字段（留给 #13） | 任何仓库相关内容；模型与预算（ADR-0009） |
-| 仓库级 | `<repo>/.jstack/config.json` | 随仓库变化项：tracker、领域文档位置、must-stop 开关及规则、阶段表文件、验证命令 | 模型名、provider、凭据 |
+| 仓库级 | `<repo>/.jstack/config.json` | 随仓库变化项：tracker、领域文档位置、阶段表文件、验证命令 | 模型名、provider、凭据、命令权限清单 |
 
 - 格式统一为 JSON：`jq` 已是运行时依赖，不引入 YAML 解析器。
 - 读取顺序：仓库级覆盖用户级；缺省值写在字段表里。仓库根由 `.jstack/config.json` 向上发现，`JSTACK_REPO` 可覆盖（测试用）。
@@ -85,7 +85,7 @@ Claude Code 有 `--scope project`，其余 harness 只有用户级安装；四�
 
 ### 6. 门禁可降级，不可静默
 
-flow 的三个 hook（阶段注入、Stop 证据、must-stop guard）目前有 Claude Code 和 Cursor 两套实现。Cursor 用自己的 hooks 配置（`.cursor-plugin/plugin.json` 声明 `hooks/hooks.cursor.json`，项目级写 `.cursor/hooks.json`）承载同样三件事：`beforeShellExecution` 对应 shell guard 并支持 `ask`，`preToolUse` 对应编辑工具和补丁的 guard（Cursor 不执行 `ask`，降级为 `deny`），`beforeSubmitPrompt` 对应阶段提示，`stop` 对应验证门禁；Cursor 的 `stop` 输入没有最后一条回复，标了 `ask` 时只能直接放行。其余 harness 按 #28 的调研结果落地能承载的部分；承载不了的写进 adapter 的降级说明，并由 route 在收尾报告里点名"本次跳过了哪些门禁"。仓库级 `must_stop` 追加项在所有 harness 上都是**必须停**清单的一部分，即使该 harness 没有 guard 脚本，route 也必须自己识别。
+flow 的两类 hook（阶段注入、Stop 证据）目前有 Claude Code 和 Cursor 两套实现。Cursor 用自己的 hooks 配置（`.cursor-plugin/plugin.json` 声明 `hooks/hooks.cursor.json`，项目级写 `.cursor/hooks.json`）承载同样两件事：`beforeSubmitPrompt` 对应阶段提示，`stop` 对应验证门禁。命令权限不再由 flow 拦截，交给 harness 与资源侧（ADR-0010）。其余 harness 按 #28 的调研结果落地能承载的部分；承载不了的写进 adapter 的降级说明，并由 route 在收尾报告里点名"本次跳过了哪些门禁"。
 
 ### 7. 模型变更仍是数据流向变更
 
@@ -97,7 +97,7 @@ flow 的三个 hook（阶段注入、Stop 证据、must-stop guard）目前有 C
 |---|---|
 | tracker 类型 / 本地目录 / 标签 | 仓库级 `tracker` |
 | 领域文档：GLOSSARY、ADR、约定库位置 | 仓库级 `domain_docs` |
-| must-stop 开关与追加规则 | 仓库级 `must_stop_enabled` 和 `must_stop[]` |
+| 命令权限 | harness 的权限设置与资源侧策略（ADR-0010） |
 | 阶段表（整表替换：换提供者、加阶段、删阶段） | 仓库级 `stages_file` |
 | 项目验证命令 | 仓库级 `verify` |
 | 模型分层与角色映射 | harness 与用户；jstack 不再配置（ADR-0009） |
@@ -116,8 +116,8 @@ flow 的三个 hook（阶段注入、Stop 证据、must-stop guard）目前有 C
 | F3 | Pi 的项目 skill 目录（`.agents/skills`、`.pi/skills` 或其它）与软链跟随行为 | #26 已实测：Pi 从 cwd 及祖先目录发现 `.agents/skills`，用户级 `~/.agents/skills` 单独算；软链按物理路径跟随，`locate.sh` 已验证 |
 | F4 | OMP 的项目 skill 目录与软链行为 | #26 已实测：OMP 按 cwd 向上找 `.agents/skills`，也认 `.omp/skills`；项目级与 Pi 共用 `.agents/skills` |
 | F5 | Cursor 项目 `.cursor/skills` 是否接受指向仓库内的符号链接（已知本地插件目录拒绝 `~/.cursor/plugins/local` 之外的链接） | #26 部分实测：Cursor 应用内置 `.cursor/skills` 扫描；软链的真机加载仍需手动验证（`smoke cursor` 只覆盖本地插件加载器） |
-| F6 | Pi extension / OMP hook 能否承载阶段注入、Stop 证据检查、命令 guard 中的哪些 | #28 |
-| F7 | Cursor 的 hooks（若存在）事件模型能否承载 guard / Stop；不能时如何降级 | #27 已实测：Cursor 3.27 有完整 hooks 运行时。插件清单可指向 Cursor 原生配置；`beforeShellExecution` 的 `ask` 会弹确认（`preToolUse` 的 `ask` 不执行，降级为 `deny`），`stop` 输出 `followup_message`，`beforeSubmitPrompt` 输出 `additional_context`。`stop` 输入没有最后一条回复，`ask` 只能无条件放行。项目级写 `.cursor/hooks.json` |
+| F6 | Pi extension / OMP hook 能否承载阶段注入与 Stop 证据检查 | 已落地；命令权限由 harness 与资源侧承载（ADR-0010） |
+| F7 | Cursor 的 hooks（若存在）事件模型能否承载阶段提示与 Stop | #27 已实测：Cursor 3.27 有完整 hooks 运行时；`stop` 输出 `followup_message`，`beforeSubmitPrompt` 输出 `additional_context`。项目级写 `.cursor/hooks.json`。命令权限改由 Cursor 自己的命令 allowlist 负责（ADR-0010） |
 | F8 | 四个 harness 同时存在用户级与项目级安装时的优先级与去重规则 | #25 |
 | F9 | Cursor 是否读取项目 `.agents/skills` | 2026-11-10 从 Cursor 应用 bundle 实测：扫描列表包含 `.agents/skills`、`.cursor/skills`、`.claude/skills`、`.codex/skills`；项目级入口统一放 `.agents/skills`，旧 `.cursor/skills` 软链由 install 清理 |
 

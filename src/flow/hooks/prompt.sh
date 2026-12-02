@@ -40,7 +40,7 @@ main() {
 		proto=codex
 	fi
 	sid=$(jstack_hook_sid "$input")
-	file=$(jstack_state_file "$sid") && receipt="jstack 提示门禁注入：session=${sid}（仅证明提示 hook 已运行，Stop/guard 未由此验证）"
+	file=$(jstack_state_file "$sid") && receipt="jstack 提示门禁注入：session=${sid}（仅证明提示 hook 已运行，Stop 未由此验证）"
 	# 有任务记录时仓库以记录为准（#133）：从仓库外的目录被调用，仓库配置和阶段表仍按任务仓找。
 	# 显式的 JSTACK_REPO 环境变量优先，留作手工覆盖。
 	if [ -n "$file" ] && [ -f "$file" ] && [ -z "${JSTACK_REPO:-}" ]; then

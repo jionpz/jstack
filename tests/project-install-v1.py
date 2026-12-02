@@ -79,4 +79,48 @@ with tempfile.TemporaryDirectory(prefix="jstack-v1-upgrade-") as temporary:
     doctor = run("doctor")
     assert doctor.returncode == 0, doctor.stderr
 
+    # A repo installed before #138 still carries guard hooks in its settings and
+    # in the lock proof. Refresh must remove them without touching prompt/Stop.
+    settings_path = repo / ".claude/settings.json"
+    settings = json.loads(settings_path.read_bytes())
+    guard_handler = {
+        "type": "command",
+        "command": 'JSTACK_CURSOR_HOOK_SOURCE=claude-project exec "${CLAUDE_PROJECT_DIR}/.jstack/vendor/plugins/flow/hooks/guard.sh" --stage-only',
+        "timeout": 10,
+    }
+    user_notification = {"type": "command", "command": "printf user-notification", "timeout": 10}
+    settings["hooks"]["Notification"] = [{"hooks": [user_notification]}]
+    user_pretool = {
+        "matcher": "Write",
+        "hooks": [{"type": "command", "command": "printf user-pretool", "timeout": 10}],
+    }
+    settings["hooks"]["PreToolUse"] = [
+        {"matcher": "Bash", "hooks": [guard_handler]},
+        user_pretool,
+    ]
+    settings_path.write_bytes((json.dumps(settings, indent=2) + "\n").encode())
+    lock = json.loads(lock_path.read_bytes())
+    proof = lock["managed"][".claude/settings.json"]
+    proof["fragments"].append(["PreToolUse", {"matcher": "Bash"}, guard_handler])
+    proof["created_events"].append("PreToolUse")
+    proof["sha256"] = project_install.fingerprint(proof["fragments"])
+    lock_path.write_bytes((json.dumps(lock, indent=2) + "\n").encode())
+
+    migrated = run("refresh")
+    assert migrated.returncode == 0, migrated.stderr
+    settings = json.loads(settings_path.read_bytes())
+    assert settings["hooks"]["Notification"] == [{"hooks": [user_notification]}]
+    assert settings["hooks"]["PreToolUse"] == [user_pretool]
+    assert set(settings["hooks"]) == {"UserPromptSubmit", "Stop", "Notification", "PreToolUse"}
+    proof = json.loads(lock_path.read_bytes())["managed"][".claude/settings.json"]
+    assert "PreToolUse" not in proof["created_events"]
+    assert [fragment[0] for fragment in proof["fragments"]] == ["UserPromptSubmit", "Stop"]
+
+    config_path = repo / ".jstack/config.json"
+    config_path.write_text('{"must_stop_enabled": true}\n', encoding="utf-8")
+    doctor = run("doctor")
+    assert doctor.returncode == 0, doctor.stderr
+    assert "docs/harness/permissions.md" in doctor.stderr, doctor.stderr
+    assert "must_stop_enabled" in doctor.stderr, doctor.stderr
+
 print("v1 agent migration and user-edit protection passed.")

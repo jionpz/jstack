@@ -90,7 +90,7 @@ def boundary(name):
     parts = name.lower().split("/")
     return (
         parts[0] in {".jstack", ".github"}
-        or parts[-1] in {"must-stop.md", "openapi.json", "openapi.yaml", "openapi.yml"}
+        or parts[-1] in {"openapi.json", "openapi.yaml", "openapi.yml"}
         or bool(set(parts[:-1]) & {"api", "public", "schema", "schemas", "hooks", "permissions"})
     )
 

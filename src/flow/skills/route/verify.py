@@ -38,9 +38,6 @@ def settings(repo):
         timeout = 600
     if type(timeout) not in (int, float) or not math.isfinite(timeout) or timeout <= 0:
         raise ValueError("verify.timeout_s 必须是正数")
-    if config.get("must_stop_enabled") is True and any(item.get("regex") for item in config.get("must_stop") or []):
-        if os.environ.get("JSTACK_NO_JQ") or shutil.which("jq") is None:
-            raise ValueError("验证命令需要 jq 才能检查仓库的 must-stop 模式")
     return command, timeout
 
 
@@ -181,16 +178,6 @@ def tree(repo):
 
 
 def run_command(repo, command, timeout):
-    plugin = Path(__file__).resolve().parents[2]
-    event = json.dumps({"hook_event_name": "PreToolUse", "tool_name": "Bash",
-                        "tool_input": {"command": command}})
-    guard_result = subprocess.run(
-        ["bash", str(plugin / "hooks/guard.sh")], input=event, text=True, stdout=subprocess.PIPE,
-        cwd=repo, env={**os.environ, "JSTACK_REPO": str(repo), "CLAUDE_PLUGIN_ROOT": str(plugin)},
-        check=True,
-    )
-    if guard_result.stdout.strip():
-        raise ValueError("验证命令命中 must-stop，未执行")
     start = time.monotonic()
     timed_out = False
     with tempfile.TemporaryFile() as output:

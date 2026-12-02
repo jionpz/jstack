@@ -30,7 +30,7 @@ Keel 接收并保存完整内容和摘要；旧任务不受本地文件或后续
 调查模型没有原生工具，通过 `read_files` 向 Keel 请求相对路径。所有需要人工的问题以 `waiting_decision` 提案提交；Keel 先运行天问并保存建议，再接受真实用户答复。完成报告须引用已观察的路径和内容摘要。
 
 调查包仍是影子模式：不自动批准、不修改源码、不调用 shell、不部署，也不运行完整
-L/XL/pstack/land/archive 路线。现有交互式 route、must-stop 与插件安装行为保持原有
+L/XL/pstack/land/archive 路线。现有交互式 route、命令权限与插件安装行为保持原有
 语义。模型和凭据由 Keel 的运行环境明确配置，不由项目包指定。
 
 验证：`python3 tests/managed-export.py` 的确定性测试已加入 `./jstack check`。真实模型
@@ -66,8 +66,8 @@ managed route 按阶段表的 `Managed ticket` 列生成
 archive provider，实际关闭与清理仍由 Keel 的 archive 执行器负责。
 
 route 包的 `content_digest` 覆盖除自身以外的完整包，包括五档规则、固定阶段模板、
-规划说明、tool policy、must-stop、`archive_gate` 和 `sources`。`sources` 固定记录 9 个
-来源（route、阶段表、planner、must-stop、tool policy 与四个阶段 provider）的路径、
+规划说明、tool policy、停用的 `must_stop` 字段、`archive_gate` 和 `sources`。`sources` 固定记录 8 个
+来源（route、阶段表、planner、tool policy 与四个阶段 provider）的路径、
 SHA256 和字节数；任一内容变化都会同时改变对应来源摘要和包摘要。`source_commit`
 记录导出基线，作为补充来源信息；任务运行时的准确内容身份以包摘要为准。缺文件、
 空文件、越界软链、缺 archive gate、缺规模、缺 provider/profile 或内容被替换都会
@@ -104,7 +104,7 @@ Keel 1.0 将 `flow:verify` 派给单独的 QA 阶段，每次尝试接收一份�
 verify 应报告 `blocked`。Keel 1.0 会接受单份通过报告，双验证需要 launcher 增加门禁。
 交互式 route 自己派发和收集验证报告。
 
-包会嵌入 route、阶段表、must-stop、四个 provider 的完整内容，读取
+包会嵌入 route、阶段表、四个 provider 的完整内容；`must_stop` 固定为停用说明，读取
 `tool-policy.json` 并生成 stage/profile/harness 映射及 `content_digest`。`sources`
 记录每个固定来源的路径、SHA256 与字节数；包的 `content_digest` 覆盖完整包内容，
 排除该字段本身。provider 文件缺失、为空、越界软链、stage 行缺 provider/profile、
@@ -119,6 +119,6 @@ SHA 的必需 check 通过。
 `ticket.description`，兼容既有包。
 
 验证：`python3 tests/managed-export.py` 覆盖调查包、ticket 四阶段、route 五档与
-展开上限、固定阶段模板、route 的 9 个来源摘要、archive gate、planner 说明嵌入、
+展开上限、固定阶段模板、route 的 8 个来源摘要、archive gate、planner 说明嵌入、
 可选 ticket 正文、`branch_ready` / `pr_ready` 两种完成目标、摘要稳定性、越界软链、
 缺来源/缺 provider/缺 profile/非法 size 与内容变化。

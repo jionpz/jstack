@@ -191,6 +191,8 @@ def take_over(state_dir, run_id, old_session, ticket, new_session, repo):
                     "evidence archive ",
                     "review ",
                     "land ",
+                    "tree verify ",
+                    "tree review ",
                 )
             ):
                 line = "prior " + line

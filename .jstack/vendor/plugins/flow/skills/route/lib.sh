@@ -3,6 +3,7 @@
 #   path <逗号分隔的阶段>    stage <当前阶段>    evidence <文本>（可多行）
 #   default <文本>（替用户采用的默认决定）    ask <问题>（存在即等人）
 #   started / started_epoch / run / repo / ticket / ticket_explicit / size / asks / base（运行记录用的元数据）
+#   start_tree <代码树 id>（start 时的工作树内容）    tree <阶段> <代码树 id>（verify 证据、review 结论记录时的代码树，之后代码一变即过期）
 # 合并后归档的待补清单是 <状态目录的上一级>/pending/<仓库 key>，每行 "<PR URL> <还剩什么>"，按仓库存、跨会话。
 # 运行记录在 <状态目录的上一级>/runs：完成的任务一行一条 JSON；未完成的任务留在 runs/active/<会话 id>.json。
 # JSTACK_NO_JQ 非空时当作没有 jq，只用于测试 sed 退路。
@@ -250,8 +251,7 @@ jstack_hook_sid() {
 	printf '%s\n' "${sid:-${JSTACK_SESSION_ID:-${PI_SESSION_ID:-${CLAUDE_CODE_SESSION_ID:-${CURSOR_CONVERSATION_ID:-${CODEX_SESSION_ID:-${WORKLOOP_SESSION_ID:-}}}}}}}"
 }
 
-# Codex 的 hook 输入带 turn_id（Claude Code / Cursor 都没有），用来区分输出协议：
-# Codex 的 PreToolUse 不认 ask，必须改成 deny；UserPromptSubmit 要输出 hookSpecificOutput。
+# Codex 的 hook 输入带 turn_id（Claude Code / Cursor 都没有），UserPromptSubmit 要输出 hookSpecificOutput。
 jstack_is_codex() { [ -n "$(jstack_json_str turn_id "$1")" ]; }
 
 jstack_json_escape() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'; }
@@ -282,7 +282,7 @@ sys.exit(not (isinstance(entries, list) and any(
 PY
 }
 
-# Cursor 里同一个 guard / prompt / stop 可能同时由项目原生 hooks、本地 Cursor 插件和
+# Cursor 里同一个 prompt / stop 可能同时由项目原生 hooks、本地 Cursor 插件和
 # Claude 兼容导入加载。项目投影存在时，让非项目副本退出，只执行项目 vendor 那一份。
 # 只在 Cursor 会话、项目事件确实注册了同一脚本时生效；无法解析配置就继续执行。
 jstack_cursor_defer() {
@@ -324,22 +324,24 @@ jstack_repo_root() {
 	done
 }
 
+# 目录 $1 的任务仓库：在 git 工作树里就是 git 根（物理路径），否则是目录本身。目录不存在时返回 1。
+# start / resume 记录和比对的都是这个值：report.py 和 resume.py 拿 git 根和记录比，记成子目录会对不上。
+jstack_repo_normalize() {
+	local dir root
+	dir=$(cd "$1" 2>/dev/null && pwd -P) || return 1
+	if root=$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null) && root=$(cd "$root" && pwd -P); then
+		printf '%s\n' "$root"
+	else
+		printf '%s\n' "$dir"
+	fi
+}
+
 # 仓库级配置的路径；没有配置文件时返回 1。
 jstack_repo_config() {
 	local root
 	root=$(jstack_repo_root) || return 1
 	[ -f "$root/.jstack/config.json" ] || return 1
 	printf '%s\n' "$root/.jstack/config.json"
-}
-
-jstack_must_stop_enabled() {
-	local cfg
-	cfg=$(jstack_repo_config) || return 1
-	if jstack_has_jq; then
-		jq -e '.must_stop_enabled == true' "$cfg" >/dev/null 2>&1
-	else
-		python3 -I -c 'import json, sys; sys.exit(json.load(open(sys.argv[1])).get("must_stop_enabled") is not True)' "$cfg" 2>/dev/null
-	fi
 }
 
 # 用 jq 表达式读仓库级配置；没有 jq 或没有配置时返回 1。
@@ -378,25 +380,48 @@ jstack_cfg_summary() {
 	jstack_cfg '
 		(if (.stages_file // "") != "" then "阶段表=" + .stages_file else empty end),
 		(if (.tracker.type // "") != "" then "tracker=" + .tracker.type else empty end),
-		(if (.verify.command // "") != "" then "验证命令=" + .verify.command else empty end),
-		(if .must_stop_enabled == true then
-			"must-stop=已开启", ((.must_stop // []) | length | select(. > 0) | "must-stop 追加=\(.) 条")
-		else empty end)
+		(if (.verify.command // "") != "" then "验证命令=" + .verify.command else empty end)
 	'
 }
 
-# 仓库追加的 must-stop 命令模式，每行 "hook<TAB>正则"。
-# 用 \u0001 拼字段再换成 TAB：@tsv 会把正则里的反斜杠再转义一次。
-jstack_cfg_patterns() {
-	jstack_cfg '(.must_stop // [])[] | select(.regex != null and .regex != "") |
-		"\(.hook // .action // "repo")\u0001\(.regex)"' | tr '\001' '\t'
+# 当前工作树的代码快照 id：含未提交改动，与 HEAD 和 index 的暂存状态无关（临时 index 上 git add -A 再 write-tree）。
+# 同一份内容提交前后 id 不变，内容一变 id 就变。不是 git 仓库或没有 python3 时返回 1。
+jstack_run_tree() {
+	local repo=$1
+	[ -n "$repo" ] && [ -d "$repo" ] && command -v python3 >/dev/null 2>&1 || return 1
+	git -C "$repo" rev-parse --is-inside-work-tree >/dev/null 2>&1 || return 1
+	python3 -I "${BASH_SOURCE[0]%/*}/verify.py" tree "$repo" 2>/dev/null
 }
 
-# 仓库追加的 must-stop 路径模式，每行 "hook<TAB>路径正则<TAB>允许正则"。
-jstack_cfg_path_patterns() {
-	jstack_cfg '(.must_stop // [])[] | select(.path_regex != null and .path_regex != "") |
-		"\(.hook // .action // "repo")\u0001\(.path_regex)\u0001\(.allow_path_regex // "")"' |
-		tr '\001' '\t'
+# hook 输入 $1 所属会话的任务仓库（start 记下的绝对路径）；没有记录或没记 repo 时返回 1。
+# hook 从仓库外的目录被调用时 $PWD 不是任务仓，配置和门禁都要按这个仓库找（#133）。
+jstack_session_repo() {
+	local sid file repo
+	sid=$(jstack_hook_sid "$1") && [ -n "$sid" ] || return 1
+	file=$(jstack_state_file "$sid") && [ -f "$file" ] || return 1
+	repo=$(jstack_get repo "$file")
+	[ -n "$repo" ] && [ -d "$repo" ] || return 1
+	printf '%s\n' "$repo"
+}
+
+# 相对 start 时的代码树有没有改动。以 start 记下的 start_tree 为准，而不是以 base 和工作树脏不脏为准：
+# 任务开始前就存在的未提交改动不算这次运行的改动。没记 start_tree 或算不出当前树时返回 1。
+# 当前树 id 可由调用方算好后经 $2 传入，一次门禁只算一次树。
+jstack_run_changed() {
+	local file=$1 tree=${2:-} repo recorded
+	recorded=$(jstack_get start_tree "$file")
+	[ -n "$recorded" ] || return 1
+	[ -n "$tree" ] || { repo=$(jstack_get repo "$file"); tree=$(jstack_run_tree "$repo") || return 1; }
+	[ "$recorded" != "$tree" ]
+}
+
+# 阶段 $2 的凭据（verify 证据、review 结论）记在哪棵代码树上；树变了返回 0。没记树或算不出当前树时不判过期。
+jstack_receipt_stale() {
+	local file=$1 stage=$2 tree=${3:-} repo recorded
+	recorded=$(sed -n "s/^tree $stage //p" "$file" | tail -1)
+	[ -n "$recorded" ] || return 1
+	[ -n "$tree" ] || { repo=$(jstack_get repo "$file"); tree=$(jstack_run_tree "$repo") || return 1; }
+	[ "$recorded" != "$tree" ]
 }
 
 jstack_run_verify() {
@@ -431,16 +456,28 @@ jstack_run_verify() {
 # An unscoped evidence line from an older session is intentionally insufficient.
 # Hook and CLI call the same function so Stop and end cannot disagree.
 jstack_gate_missing() {
-    local file=$1 mode=${2:-wait} path stage repo verify_result verify_status
+    local file=$1 mode=${2:-wait} path stage repo tree verify_result verify_status land_commit
     [ -f "$file" ] || return 0
     path=$(jstack_get path "$file")
     stage=$(jstack_get stage "$file")
     [ -n "$path" ] && [ -n "$stage" ] || { echo "阶段状态缺少 path/stage"; return 0; }
-    # Clarification and investigation may end a turn before execution starts.
-    printf '%s\n' "$path" | tr ',' '\n' | awk -v s="$stage" '
-        !($0 in i) { i[$0] = NR }
-        END { exit !(("execute" in i) && (s in i) && i[s] >= i["execute"]) }
-    ' || return 0
+    # 仓库只读记录里的值：从仓库外的目录调用时，$PWD 不是任务仓（#133）。
+    repo=$(jstack_get repo "$file")
+    [ -n "$repo" ] || repo=${JSTACK_REPO:-$PWD}
+    # 当前代码树只算一次，下面三处判断共用；状态里没有任何树记录（旧记录、非 git 仓库）时不算。
+    tree=
+    if grep -qE '^(start_tree|tree (verify|review)) ' "$file"; then
+        tree=$(jstack_run_tree "$repo") || tree=
+    fi
+    # 义务由改动决定，不由当前指针决定（#135）：相对 start 有代码改动时，路径上 execute 之后的阶段
+    # 全部要有凭据，enter 回 clarify、不 enter execute 直接 end、--recheck-size 越级都不消除义务。
+    # 没有改动时仍按指针位置判断：clarify 和 investigate 可以先结束一轮。
+    if ! jstack_run_changed "$file" "$tree"; then
+        printf '%s\n' "$path" | tr ',' '\n' | awk -v s="$stage" '
+            !($0 in i) { i[$0] = NR }
+            END { exit !(("execute" in i) && (s in i) && i[s] >= i["execute"]) }
+        ' || return 0
+    fi
     case ",$path," in
     *,verify,*)
         verify_status=0
@@ -448,6 +485,11 @@ jstack_gate_missing() {
         case $verify_status in
         0) ;;
         10)
+            # 配置了验证命令时回执按快照（含未跟踪文件）自动失效重跑，本身就是对当前内容的核验；
+            # 没有命令、只靠文本证据时，证据必须记在当前代码树上（#135）：记完又改码就要重记。
+            if jstack_receipt_stale "$file" verify "$tree"; then
+                echo "verify 证据已过期：记录验证后代码有改动，重新 enter verify 并记录 evidence"
+            fi
             grep -q '^evidence verify [^ ]' "$file" ||
                 echo "verify 缺少本阶段的验证结果：先 enter verify，再 evidence \"<命令> -> <结果>\""
             ;;
@@ -457,6 +499,9 @@ jstack_gate_missing() {
     esac
     case ",$path," in
     *,review,*)
+        if jstack_receipt_stale "$file" review "$tree"; then
+            echo "review 结论已过期：审查后代码有改动，重新 enter review 并记录 review complete"
+        fi
         grep -q '^review complete [^ ]' "$file" ||
             echo "review 缺少审查结论：先 enter review，再 review complete \"<结论>\""
         awk '
@@ -470,14 +515,25 @@ jstack_gate_missing() {
     esac
     case ",$path," in
     *,land,*)
-        grep -Eq '^land commit [0-9a-fA-F]{7,64}$' "$file" ||
-            echo "land 缺少 commit SHA：先 enter land，再 land commit <SHA>"
-        repo=$PWD
-        [ -z "${JSTACK_REPO:-}" ] || repo=$JSTACK_REPO
+        land_commit=$(sed -n 's/^land commit //p' "$file" | tail -1)
+        if ! printf '%s' "$land_commit" | grep -Eq '^[0-9a-fA-F]{40}$|^[0-9a-fA-F]{64}$'; then
+            echo "land 缺少完整 commit SHA（40 或 64 位十六进制）：先 enter land，再 land commit <SHA>"
+        elif [ "$(git -C "$repo" cat-file -t "$land_commit" 2>/dev/null)" != commit ]; then
+            echo "land commit ${land_commit} 在任务仓库 ${repo} 里不是提交对象，先用 git log 核对"
+        elif [ "$(printf '%s' "$land_commit" | tr 'A-F' 'a-f')" != "$(git -C "$repo" rev-parse --verify "$land_commit" 2>/dev/null)" ]; then
+            # 旧记录里 7 位十六进制串可能被同名分支解析出来；只认完整对象 id 本身。
+            echo "land commit ${land_commit} 不是完整对象 id（可能是分支名或短前缀），先在 land 阶段重记"
+        fi
         if git -C "$repo" remote 2>/dev/null | grep -q .; then
             grep -Eq '^land pr https://[^ ]+' "$file" ||
                 echo "land 缺少 PR URL：仓库有 remote，须在 land 阶段记录 land pr <URL>"
         fi
+        ;;
+    esac
+    case ",$path," in
+    *,archive,*)
+        grep -q '^evidence archive [^ ]' "$file" ||
+            echo "archive 缺少归档记录：先 enter archive，按 flow:archive 做完后 evidence \"<做了什么>\""
         ;;
     esac
 }

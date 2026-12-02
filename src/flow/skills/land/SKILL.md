@@ -51,4 +51,4 @@ Confirm that the PR's head matches the inspected commit before and after waiting
 - Green on the inspected head: land is PR-ready. Report the PR URL, head SHA, the verification and decisions sections, and the check result.
 - Red, still unfinished after that one wait, or unable to run: land is not met. Name the exact failing, pending, or unavailable check and send the task back to execute for a fix and a fresh verify. Do not report the task as done.
 
-Never merge the PR, enable auto-merge, or push directly to the default branch unless the user's current message explicitly names that PR or action. Route owns that decision. If the repository enables must-stop, its guard also checks for PR merge commands.
+Never merge the PR, enable auto-merge, or push directly to the default branch unless the user's current message explicitly names that PR or action. Route owns that decision.

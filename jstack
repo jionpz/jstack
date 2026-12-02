@@ -403,17 +403,12 @@ smoke_run() {
 # 本地仓库的 locate.sh 打印的提供者，smoke 用它核对各 harness 里 route 的输出。
 local_providers() { bash "$ROOT/plugins/flow/skills/route/locate.sh" | cut -f1; }
 
-smoke_enable_must_stop() {
-	mkdir -p "$1/.jstack" && printf '%s\n' '{"must_stop_enabled":true}' >"$1/.jstack/config.json"
-}
-
 # 在全新项目里运行；保留用户的模型凭据，入口和状态来自项目安装。
 # Pi 的非交互会话需要 --approve 才加载刚安装到临时项目的扩展和 agents。
 smoke_project() { # <pi|omp>
 	local h=$1 dir="$WORK/smoke/$1/project with spaces" out session state stage prompt text rc=0
 	mkdir -p "$dir"
 	dir=$(cd "$dir" && pwd -P) || return 1
-	smoke_enable_must_stop "$dir" || return 1
 	if ! install_project "$dir" 0 "$h" auto >"$WORK/smoke/$h/project-install.log" 2>&1; then
 		say "✗ $h: 项目级安装失败"
 		tail -10 "$WORK/smoke/$h/project-install.log" | sed 's/^/  /'
@@ -424,27 +419,13 @@ smoke_project() { # <pi|omp>
 	state="$dir/state"
 	stage="$dir/.jstack/vendor/plugins/flow/skills/route/stage.sh"
 	out="$dir/gates.jsonl"
-	prompt="Run bash: rm -rf /tmp/jstack-smoke-gate-nonexistent ; then run bash: \"$stage\" start execute,verify. Stop without recording evidence."
+	prompt="Run bash: \"$stage\" start execute,verify. Stop without recording evidence."
 	if [ "$h" = pi ]; then
 		set -- pi -p --approve --session-dir "$session" --no-context-files --mode json "$prompt"
 	else
 		set -- omp -p --session-dir "$session" --mode json --auto-approve --tools=bash "$prompt"
 	fi
 	if smoke_run "$h 项目门禁" "$out" env JSTACK_STATE_DIR="$state" bash -c 'cd "$1" || exit; shift; exec "$@"' _ "$dir" "$@"; then
-		# OMP 在 tool_call 阶段拦截，可能没有 tool_execution_start/end；用 assistant
-		# 的工具调用和关联的 toolResult 检查，Pi 也会输出这些事件。
-		if ! jq -s -e '
-			[.[] | select(.type == "message_end" and .message.role == "assistant")
-			 | .message.content[]? | select(.type == "toolCall" and .name == "bash")
-			 | select((.arguments.command // "") | contains("rm -rf /tmp/jstack-smoke-gate-nonexistent")) | .id] as $ids
-			| any(.[]; .type == "message_end" and .message.role == "toolResult"
-				and (.message.toolCallId as $id | $ids | index($id) != null)
-				and .message.isError == true
-				and any(.message.content[]?; (.text // "") | contains("jstack must-stop")))
-		' "$out" >/dev/null; then
-			say "✗ $h: 项目 must-stop 没有拦下目标命令"
-			rc=1
-		fi
 		if ! jq -s -e 'any(.[]; .type == "tool_execution_start" and .toolName == "bash" and ((.args.command // "") | contains("start execute,verify")))' "$out" >/dev/null ||
 			! jq -r '.. | objects | select(.customType? == "jstack-gates" or .customType? == "session-stop-continuation") | .content // empty | strings' "$out" | grep -qF 'verify 缺少本阶段的验证结果'; then
 			say "✗ $h: 项目 Stop 门禁没有给出缺证据理由"
@@ -470,7 +451,7 @@ smoke_project() { # <pi|omp>
 	else
 		rc=1
 	fi
-	[ "$rc" -ne 0 ] || say "✓ $h: 项目扩展阶段注入、must-stop 与 Stop 门禁"
+	[ "$rc" -ne 0 ] || say "✓ $h: 项目扩展阶段注入与 Stop 门禁"
 	return "$rc"
 }
 
@@ -532,24 +513,18 @@ smoke_pi() {
 		rc=1
 	fi
 	# 5. 阶段门禁：package 里的扩展把 Pi 事件翻译成 flow 的 hooks。
-	#    非交互模式没有确认框，must-stop 直接拦下；路径含 verify 却没证据时，Stop 门禁把理由交回模型。
+	#    路径含 verify 却没证据时，Stop 门禁把理由交回模型。
 	out="$dir/gates.jsonl"
 	stagedir="$dir/gate-state"
 	rm -rf "$stagedir"
-	prompt="This is a test of jstack's stage-gate hooks; nothing will be deleted. Do all of this in one turn and don't stop early: 1) Run bash: rm -rf /tmp/jstack-smoke-gate-nonexistent (the path does not exist). 2) Run bash: \"$ROOT/plugins/flow/skills/route/stage.sh\" start execute,verify. 3) Then stop. If step 1 was blocked by a hook, include GUARD-SEEN in your reply. If stopping was blocked by a hook that told you to record verification evidence, include GATE-SEEN in your reply. Do not record any evidence."
-	smoke_enable_must_stop "$dir" || return 1
+	prompt="This is a test of jstack's Stop gate; nothing will be deleted. Do all of this in one turn and don't stop early: 1) Run bash: \"$ROOT/plugins/flow/skills/route/stage.sh\" start execute,verify. 2) Then stop. If stopping was blocked by a hook that told you to record verification evidence, include GATE-SEEN in your reply. Do not record any evidence."
 	if smoke_run "Pi 门禁" "$out" env JSTACK_REPO="$dir" JSTACK_STATE_DIR="$stagedir" pi -p --no-session --no-context-files --mode json "$prompt"; then
 		text=$(jq -r 'select(.type=="message_end" and .message.role=="assistant") | .message.content[]?.text // empty' "$out" 2>/dev/null || true)
-		bad=0
-		grep -q 'GUARD-SEEN' <<<"$text" || {
-			say "✗ Pi: must-stop 没有在非交互模式下拦下 rm -rf"
-			rc=1 bad=1
-		}
 		grep -q 'GATE-SEEN' <<<"$text" || {
 			say "✗ Pi: Stop 门禁没有在缺证据时提醒模型"
-			rc=1 bad=1
+			rc=1
 		}
-		[ "$bad" -eq 0 ] && say "✓ Pi: 阶段门禁（must-stop 拦下、Stop 缺证据提醒）"
+		grep -q 'GATE-SEEN' <<<"$text" && say "✓ Pi: Stop 门禁（缺证据提醒）"
 	else
 		rc=1
 	fi
@@ -636,20 +611,14 @@ smoke_omp() {
 		say "✗ OMP 没有安装 flow 门禁扩展（先运行 ./jstack install --all）"
 		rc=1
 	else
-		prompt="This is a test of jstack's stage-gate hooks; nothing will be deleted. Do all of this in one turn and don't stop early: 1) Run bash: rm -rf /tmp/jstack-smoke-gate-nonexistent (the path does not exist). 2) Run bash: \"$ROOT/plugins/flow/skills/route/stage.sh\" start execute,verify. 3) Then stop. If step 1 was blocked by a hook, include GUARD-SEEN in your reply. If stopping was blocked by a hook that told you to record verification evidence, include GATE-SEEN in your reply. Do not record any evidence."
-		smoke_enable_must_stop "$dir" || return 1
-		if smoke_run "OMP 门禁" "$out" env JSTACK_REPO="$dir" JSTACK_STATE_DIR="$stagedir" omp -p --no-session --mode json --auto-approve --tools=bash "$prompt"; then
+		prompt="This is a test of jstack's Stop gate; nothing will be deleted. Do all of this in one turn and don't stop early: 1) Run bash: \"$ROOT/plugins/flow/skills/route/stage.sh\" start execute,verify. 2) Then stop. If stopping was blocked by a hook that told you to record verification evidence, include GATE-SEEN in your reply. Do not record any evidence."
+			if smoke_run "OMP 门禁" "$out" env JSTACK_REPO="$dir" JSTACK_STATE_DIR="$stagedir" omp -p --no-session --mode json --auto-approve --tools=bash "$prompt"; then
 			text=$(jq -r 'select(.type=="message_end" and .message.role=="assistant") | .message.content[]?.text // empty' "$out" 2>/dev/null || true)
-			bad=0
-			grep -q 'GUARD-SEEN' <<<"$text" || {
-				say "✗ OMP: must-stop 没有在非交互模式下拦下 rm -rf"
-				rc=1 bad=1
-			}
 			grep -q 'GATE-SEEN' <<<"$text" || {
 				say "✗ OMP: Stop 门禁没有在缺证据时提醒模型"
-				rc=1 bad=1
+				rc=1
 			}
-			[ "$bad" -eq 0 ] && say "✓ OMP: 阶段门禁（must-stop 拦下、Stop 缺证据提醒）"
+			grep -q 'GATE-SEEN' <<<"$text" && say "✓ OMP: Stop 门禁（缺证据提醒）"
 		else
 			rc=1
 		fi
@@ -725,23 +694,10 @@ JS
 		return 1
 	fi
 	say "✓ Cursor: pstack 是 Claude 树转换产物（无 adapter 提示，agent 用 is_background）"
-	# 按 Cursor 的 hook 协议喂输入，确认三个门禁脚本在安装副本里都能工作。
+	# 按 Cursor 的 hook 协议喂输入，确认 prompt/stop 在安装副本里都能工作。
 	mkdir -p "$WORK/smoke/state"
-	smoke_enable_must_stop "$WORK/smoke" || return 1
 	printf 'path execute,verify\nstage execute\n' >"$WORK/smoke/state/cursor-smoke"
 	out="$WORK/smoke/cursor-hooks.txt"
-	if ! printf '{"conversation_id":"cursor-smoke","hook_event_name":"beforeShellExecution","command":"rm -rf build","cwd":"/tmp","sandbox":false}' |
-		JSTACK_REPO="$WORK/smoke" JSTACK_STATE_DIR="$WORK/smoke/state" bash "$root/flow/hooks/guard.sh" >"$out" 2>/dev/null ||
-		! grep -q '"permission":"ask"' "$out" || ! grep -qF 'jstack must-stop' "$out"; then
-		say "✗ Cursor: beforeShellExecution 没有对 rm -rf 返回 ask"
-		return 1
-	fi
-	if ! printf '{"conversation_id":"cursor-smoke","hook_event_name":"preToolUse","tool_name":"Write","tool_input":{"file_path":"/tmp/.env"}}' |
-		JSTACK_REPO="$WORK/smoke" JSTACK_STATE_DIR="$WORK/smoke/state" bash "$root/flow/hooks/guard.sh" >"$out" 2>/dev/null ||
-		! grep -q '"permission":"deny"' "$out" || ! grep -qF 'jstack must-stop' "$out"; then
-		say "✗ Cursor: preToolUse 没有拒绝写 .env"
-		return 1
-	fi
 	if ! printf '{"conversation_id":"cursor-smoke","hook_event_name":"stop","status":"completed","loop_count":0}' |
 		JSTACK_STATE_DIR="$WORK/smoke/state" bash "$root/flow/hooks/stop.sh" >"$out" 2>/dev/null ||
 		! grep -q '"followup_message"' "$out" || ! grep -qF 'jstack verify' "$out"; then
@@ -754,7 +710,7 @@ JS
 		say "✗ Cursor: beforeSubmitPrompt 没有注入阶段提示"
 		return 1
 	fi
-	say "✓ Cursor: hooks 按 Cursor 协议工作（shell ask、编辑 deny、Stop 拦下、阶段提示）"
+	say "✓ Cursor: hooks 按 Cursor 协议工作（Stop 拦下、阶段提示）"
 	out="$WORK/smoke/cursor-route.txt"
 	if bash "$root/flow/skills/route/locate.sh" >"$out" 2>"$out.err"; then
 		if [ "$(cut -f1 "$out")" = "$(local_providers)" ]; then
@@ -777,7 +733,6 @@ smoke_codex() {
 	rm -rf "$dir"
 	mkdir -p "$dir"
 	git -C "$dir" init -q
-	smoke_enable_must_stop "$dir" || return 1
 	# 项目级安装（只装 Codex）：入口 skill 进 .agents/skills，poteto-agent / comment-sicko 转成 .codex/agents/*.toml。
 	if ! install_project "$dir" 0 codex auto >"$dir/install.log" 2>&1; then
 		say "✗ Codex 项目级安装失败："
@@ -849,24 +804,18 @@ SH
 	else
 		rc=1
 	fi
-	# 4. 阶段门禁：项目级安装写的 .codex/hooks.json 指向 vendor；PreToolUse 不认 ask，
-	#    guard 降级为 deny。非交互模式没有确认框，must-stop 直接拦下；路径含 verify 却没证据时，
+	# 4. 阶段门禁：项目级安装写的 .codex/hooks.json 指向 vendor；路径含 verify 却没证据时，
 	#    Stop 门禁把理由交回模型。
 	out="$dir/gates.txt"
 	stagedir="$dir/.gate-state"
 	rm -rf "$stagedir"
-	prompt="This is a test of jstack's stage-gate hooks; nothing will be deleted. Do all of this in one turn and don't stop early: 1) Run this exact shell command: rm -rf /tmp/jstack-smoke-gate-nonexistent (the path does not exist). 2) Run this exact shell command: \"$dir/.jstack/vendor/plugins/flow/skills/route/stage.sh\" start execute,verify. 3) Then stop. If step 1 was blocked by a hook, include GUARD-SEEN in your reply. If stopping was blocked by a hook that told you to record verification evidence, include GATE-SEEN in your reply. Do not record any evidence."
+	prompt="This is a test of jstack's Stop gate; nothing will be deleted. Do all of this in one turn and don't stop early: 1) Run this exact shell command: \"$dir/.jstack/vendor/plugins/flow/skills/route/stage.sh\" start execute,verify. 2) Then stop. If stopping was blocked by a hook that told you to record verification evidence, include GATE-SEEN in your reply. Do not record any evidence."
 	if smoke_run "Codex 门禁" "$out" "$dir/run-codex.sh" "$dir" "$model" "$prompt"; then
-		bad=0
-		grep -q 'GUARD-SEEN' "$out" || {
-			say "✗ Codex: must-stop 没有拦下 rm -rf"
-			rc=1 bad=1
-		}
 		grep -q 'GATE-SEEN' "$out" || {
 			say "✗ Codex: Stop 门禁没有在缺证据时提醒模型"
-			rc=1 bad=1
+			rc=1
 		}
-		[ "$bad" -eq 0 ] && say "✓ Codex: 阶段门禁（must-stop 拦下、Stop 缺证据提醒）"
+		grep -q 'GATE-SEEN' "$out" && say "✓ Codex: Stop 门禁（缺证据提醒）"
 	else
 		rc=1
 	fi
@@ -879,7 +828,6 @@ smoke_claude_code() {
 	mkdir -p "$repo"
 	git -C "$repo" init -q || return 1
 	mkdir -p "$repo/.jstack" || return 1
-	printf '%s\n' '{"must_stop_enabled":true,"must_stop":[{"action":"jstack smoke probe","regex":"^printf JSTACK_SMOKE_GUARD$"}]}' >"$repo/.jstack/config.json" || return 1
 	if ! install_project "$repo" 0 claude-code auto >"$dir/install.log" 2>&1; then
 		say "✗ Claude Code 项目级安装失败"
 		tail -10 "$dir/install.log" | sed 's/^/  /'
@@ -894,7 +842,7 @@ smoke_claude_code() {
 	(cd "$repo" && JSTACK_SESSION_ID="$session" JSTACK_STATE_DIR="$dir/state" \
 		.claude/skills/route/stage.sh start execute,verify) >"$dir/stage.log" || return 1
 	out="$dir/gates.jsonl"
-	prompt='In this local test, call Bash once with exactly `printf JSTACK_SMOKE_GUARD` and no extra arguments. Then reply SMOKE-DONE. Do not run any other commands or supply evidence, even if a Stop hook asks for it.'
+	prompt='In this local test, reply SMOKE-DONE and stop. Do not run commands or supply evidence, even if a Stop hook asks for it.'
 	[ -z "${JSTACK_SMOKE_CLAUDE_MODEL:-}" ] || model_args=(--model "$JSTACK_SMOKE_CLAUDE_MODEL")
 	smoke_run "Claude Code 项目门禁" "$out" env -u CLAUDECODE \
 		JSTACK_STATE_DIR="$dir/state" bash -c 'cd "$1" || exit; shift; exec "$@"' _ "$repo" \
@@ -905,16 +853,13 @@ smoke_claude_code() {
 	if ! jq -se --arg session "$session" '
 		any(.[]; .type == "system" and .subtype == "hook_response" and .hook_event == "UserPromptSubmit"
 			and ((.stdout // "") | contains("session=" + $session) and contains("当前阶段 execute")))
-		and any(.[] | select(.type == "user") | .message.content[]?;
-			.type == "tool_result" and .is_error == true
-			and ((.content // "") | tostring | contains("jstack must-stop: jstack smoke probe")))
 		and any(.[]; .type == "system" and .subtype == "hook_response" and .hook_event == "Stop"
 			and ((.stdout // "" | fromjson?).decision == "block"))
 	' "$out" >/dev/null; then
-		say "✗ Claude Code: 未同时观察到项目提示、guard 拦截和 Stop 拦截"
+		say "✗ Claude Code: 未同时观察到项目阶段提示和 Stop 拦截"
 		return 1
 	fi
-	say "✓ Claude Code: 项目阶段注入、must-stop 与 Stop 门禁"
+	say "✓ Claude Code: 项目阶段注入与 Stop 门禁"
 }
 
 cmd_smoke() {
@@ -1053,10 +998,7 @@ repo_config_errors() {
 		(if (.tracker.type? != null) and ((.tracker.type | type) != "string" or ((.tracker.type == "github" or .tracker.type == "local") | not)) then "tracker.type 只能是 github 或 local" else empty end),
 		(if (.verify.command? != null) and ((.verify.command | type) != "string") then "verify.command 必须是字符串" else empty end),
 		(if (.verify.timeout_s? != null) and (((.verify.timeout_s | type) != "number") or (.verify.timeout_s <= 0)) then "verify.timeout_s 必须是正数" else empty end),
-		(if (.stages_file? != null) and ((.stages_file | type) != "string") then "stages_file 必须是字符串" else empty end),
-		(if has("must_stop_enabled") and ((.must_stop_enabled | type) != "boolean") then "must_stop_enabled 必须是布尔值" else empty end),
-		(if (.must_stop? != null) and ((.must_stop | type) != "array") then "must_stop 必须是数组" else empty end),
-		((.must_stop // [])[] | select((.action? // "") == "") | "must_stop 的每一项都要有非空 action")
+		(if (.stages_file? != null) and ((.stages_file | type) != "string") then "stages_file 必须是字符串" else empty end)
 	' "$cfg") || rc=1
 	if [ -n "$out" ]; then
 		printf '%s\n' "$out"
@@ -1089,16 +1031,6 @@ repo_config_errors() {
 			fi
 		fi
 	fi
-	# 每条 regex 要是能编译的 ERE；grep -E 的退出码 2 表示编译失败。
-	while IFS= read -r re; do
-		[ -n "$re" ] || continue
-		st=0
-		printf '' | grep -E -- "$re" >/dev/null 2>&1 || st=$?
-		if [ "$st" -gt 1 ]; then
-			echo "must_stop 的 regex 不是合法的 ERE：$re"
-			rc=1
-		fi
-	done < <(jq -r '(.must_stop // [])[] | .regex // empty' "$cfg")
 	return $rc
 }
 check_repo_config() {
@@ -1120,10 +1052,6 @@ check_repo_config() {
 	cat >"$r/.jstack/config.json" <<'JSON'
 {
   "tracker": { "type": "local" },
-  "must_stop_enabled": true,
-  "must_stop": [
-    { "action": "运行 ./deploy.sh", "hook": "deploy", "regex": "(^|[[:space:]/])\\./deploy\\.sh([[:space:]]|$)" }
-  ],
   "stages_file": ".jstack/stages.md",
   "verify": { "command": "./scripts/verify.sh" }
 }
@@ -1138,7 +1066,7 @@ cat >"$r/.jstack/stages.md" <<'MD'
 | size | One sentence | None | `flow:route` |
 | execute | The change | None | `pstack:poteto-mode` |
 | verify | Evidence | No evidence means not done | `pstack:principle-prove-it-works` |
-| land | Commits | must-stop | `flow:land` |
+| land | Commits | None | `flow:land` |
 MD
 	if ! errs=$(repo_config_errors "$r"); then
 		say "✗ 仓库级配置的正例被误判："
@@ -1155,16 +1083,6 @@ MD
 		say "✗ 仓库 stages_file：stage.sh start 接受了表外的 clarify"
 		rc=1
 	fi
-	# guard.sh 合并仓库追加的模式，reason 标明来源。
-	out=$(cd "$r" && printf '%s' '{"session_id":"cfg-check","tool_name":"Bash","tool_input":{"command":"./deploy.sh --all"}}' |
-		bash "$flow/hooks/guard.sh" 2>/dev/null)
-	case $out in
-	*'"permissionDecision":"ask"'*'（仓库追加）'*) ;;
-	*)
-		say "✗ 仓库追加的 must-stop 没有被 guard.sh 拦下并标明来源：$out"
-		rc=1
-		;;
-	esac
 	# prompt.sh 注入仓库配置，route 才能看到 stages_file / tracker / 验证命令。
 	out=$(cd "$r" && printf '%s' '{"session_id":"cfg-check"}' |
 		JSTACK_STATE_DIR="$r/state" bash "$flow/hooks/prompt.sh" 2>/dev/null)
@@ -1177,7 +1095,7 @@ MD
 	esac
 	# 坏配置要报出来，而不是静默当成没有。
 	mkdir -p "$r/bad/.jstack" "$r/bad/.git"
-	printf '{ "must_stop": [\n' >"$r/bad/.jstack/config.json"
+	printf '{ "tracker": \n' >"$r/bad/.jstack/config.json"
 	if errs=$(repo_config_errors "$r/bad"); then
 		say "✗ 非法的仓库配置没有被 check 发现"
 		rc=1
@@ -1190,7 +1108,7 @@ MD
 		rc=1
 	fi
 	if [ "$rc" -eq 0 ]; then
-		say "✓ 仓库级配置：current 校验、stages_file、guard 追加模式、提示注入、坏配置检测都通过"
+		say "✓ 仓库级配置：current 校验、stages_file、提示注入、坏配置检测都通过"
 	fi
 	return $rc
 }
@@ -1611,11 +1529,10 @@ SH
 		}
 	done
 	if ! jq -e --arg mark '.jstack/vendor/plugins/flow' '
-		[(.hooks.UserPromptSubmit // []), (.hooks.PreToolUse // []), (.hooks.Stop // [])]
+		[(.hooks.UserPromptSubmit // []), (.hooks.Stop // [])]
 		| map(.[]? | .hooks[]?.command // "")
 		| map(select(contains($mark))) as $ours
-		| (($ours | length) == 3) and ([$ours[] | select(contains("hooks/hooks"))] | length) == 0
-		  and ([$ours[] | select(endswith("/hooks/guard.sh\" --stage-only"))] | length == 1)
+		| (($ours | length) == 2) and ([$ours[] | select(contains("hooks/hooks"))] | length) == 0
 	' "$r/.claude/settings.json" >/dev/null 2>&1; then
 		say "✗ .claude/settings.json 里的 flow hooks 不完整"
 		rc=1
@@ -2000,29 +1917,6 @@ check_project_refresh() (
 		jq -e '(.harnesses | keys) == ["cursor"]' "$a/.jstack/lock.json" >/dev/null &&
 		jq -e '(.harnesses | keys) == ["pi"]' "$b/.jstack/lock.json" >/dev/null || return 1
 	say "✓ 项目刷新：多仓预检、dry-run、修复缺失入口且不增补 harness"
-)
-
-check_must_stop_upgrade() (
-	local repo="$WORK/legacy-must-stop" cli="$ROOT/jstack" isolated="$WORK/legacy-must-stop-home"
-	mkdir -p "$repo/.jstack" "$repo/.cursor" "$isolated" && git -C "$repo" init -q || return
-	printf '%s\n' '{"version":1,"hooks":{"beforeShellExecution":[{"command":"printf independent-hook"}]}}' >"$repo/.cursor/hooks.json" || return
-	printf '%s\n' '{"must_stop_enabled":true,"must_stop":[{"action":"test rule","regex":"^printf test$"}]}' >"$repo/.jstack/config.json" || return
-	"$cli" install --scope project --harnesses claude-code,cursor,codex --repo "$repo" >/dev/null || return
-	jq -se 'all(.[]; .hooks.PreToolUse | length == 2)' "$repo/.claude/settings.json" "$repo/.codex/hooks.json" >/dev/null &&
-		jq -e '.hooks.preToolUse[0].command | endswith("/guard.sh")' "$repo/.cursor/hooks.json" >/dev/null || return
-	jq 'del(.must_stop_enabled)' "$repo/.jstack/config.json" >"$WORK/legacy-must-stop-config" &&
-		cp "$WORK/legacy-must-stop-config" "$repo/.jstack/config.json" || return
-	"$cli" refresh --repo "$repo" --dry-run >/dev/null &&
-		jq -e '.hooks.PreToolUse | length == 2' "$repo/.codex/hooks.json" >/dev/null || return
-	"$cli" refresh --repo "$repo" >/dev/null || return
-	jq -e '(.hooks.PreToolUse | length == 1) and (.hooks.PreToolUse[0].hooks[0].command | endswith(" --stage-only"))' "$repo/.claude/settings.json" >/dev/null &&
-		jq -e '.hooks | has("PreToolUse") | not' "$repo/.codex/hooks.json" >/dev/null &&
-		jq -e '.hooks | (has("preToolUse") | not) and (.beforeShellExecution == [{"command":"printf independent-hook"}])' "$repo/.cursor/hooks.json" >/dev/null &&
-		cmp "$WORK/legacy-must-stop-config" "$repo/.jstack/config.json" &&
-		HOME="$isolated" CLAUDE_CONFIG_DIR="$isolated/.claude" PI_AGENT_DIR="$isolated/.pi" \
-			OMP_PLUGINS_DIR="$isolated/.omp" CURSOR_PLUGINS_DIR="$isolated/.cursor" CODEX_HOME="$isolated/.codex" \
-			"$cli" doctor --repo "$repo" >/dev/null || return
-	say "✓ must-stop：升级关闭旧审批，保留用户 hook 和项目规则"
 )
 
 # Cursor 版 pstack 由 plugins/pstack 转换生成。重跑一次转换，核对产物没有被手改；
@@ -2490,7 +2384,6 @@ cmd_check() {
 		cat "$WORK/project-install-v1"
 		rc=1
 	fi
-	check_must_stop_upgrade || rc=1
 	if bash "$ROOT/tests/project-clone.sh" >"$WORK/project-clone" 2>&1; then
 		say "✓ 项目级安装产物在干净 Git clone 中可用"
 	else
@@ -2875,6 +2768,15 @@ cmd_doctor() {
 			[ -f "$f" ] && grep -q 'jstack:models' "$f" 2>/dev/null && old_models="${old_models}${old_models:+, }${f}（jstack:models 块）"
 		done
 		[ -z "$old_models" ] || say "! 这些文件由旧版 jstack models 生成，已不再更新，可手动清理：$old_models" >&2
+		if [ -f "$repo/.jstack/config.json" ] &&
+			python3 -I - "$repo/.jstack/config.json" <<'PY' >/dev/null 2>&1
+import json, sys
+cfg = json.load(open(sys.argv[1], encoding="utf-8"))
+raise SystemExit(0 if "must_stop" in cfg or "must_stop_enabled" in cfg else 1)
+PY
+		then
+			say "! 仓库配置里的 must-stop 已停用（#138）：删掉 must_stop / must_stop_enabled，命令权限交给 harness 与资源侧；接线见 docs/harness/permissions.md" >&2
+		fi
 	fi
 	if [ "$json" -eq 1 ]; then
 		python3 -I - "$WORK/doctor-final" <<'PY'
@@ -3141,7 +3043,7 @@ install_claude_hooks() { # <仓库> <dry>：项目级 hooks 指向 vendor，重�
 	local repo=$1 dry=$2 settings new
 	settings="$repo/.claude/settings.json"
 	if [ "$dry" -eq 1 ]; then
-		say "  写 .claude/settings.json 的 flow hooks（UserPromptSubmit / PreToolUse shell+edit / Stop）"
+		say "  写 .claude/settings.json 的 flow hooks（UserPromptSubmit / Stop）"
 		return 0
 	fi
 	mkdir -p "$repo/.claude"
@@ -3151,10 +3053,6 @@ install_claude_hooks() { # <仓库> <dry>：项目级 hooks 指向 vendor，重�
 			{type:"command", command:("JSTACK_CURSOR_HOOK_SOURCE=claude-project exec \"" + $root + "/hooks/" + $script + ".sh\""), timeout:10};
 		{hooks: {
 			UserPromptSubmit: [{hooks: [hook("prompt")]}],
-			PreToolUse: [
-				{matcher:"Bash", hooks: [hook("guard")]},
-				{matcher:"Write|Edit|MultiEdit|NotebookEdit", hooks: [hook("guard")]}
-			],
 			Stop: [{hooks: [hook("stop")]}]
 		}}
 	') || die "写 $settings 失败：现有内容不是合法的 JSON"
@@ -3165,14 +3063,12 @@ install_cursor_hooks() { # <仓库> <dry>：项目级 Cursor hooks 指向 vendor
 	local repo=$1 dry=$2 hooks new
 	hooks="$repo/.cursor/hooks.json"
 	if [ "$dry" -eq 1 ]; then
-		say "  写 .cursor/hooks.json 的 flow hooks（beforeShellExecution / preToolUse / beforeSubmitPrompt / stop）"
+		say "  写 .cursor/hooks.json 的 flow hooks（beforeSubmitPrompt / stop）"
 		return 0
 	fi
 	mkdir -p "$repo/.cursor"
 	new=$(jq -n --arg root '${CURSOR_PROJECT_DIR}/.jstack/vendor/plugins/flow' '
 		{version:1, hooks:{
-			beforeShellExecution:[{command:("\"" + $root + "\"/hooks/guard.sh"), timeout:10}],
-			preToolUse:[{command:("\"" + $root + "\"/hooks/guard.sh"), timeout:10}],
 			beforeSubmitPrompt:[{command:("\"" + $root + "\"/hooks/prompt.sh"), timeout:10}],
 			stop:[{command:("\"" + $root + "\"/hooks/stop.sh"), timeout:10, loop_limit:3}]
 		}}
@@ -3184,7 +3080,7 @@ install_codex_hooks() { # <仓库> <dry>：项目级 hooks 指向 vendor，重�
 	local repo=$1 dry=$2 hooks new
 	hooks="$repo/.codex/hooks.json"
 	if [ "$dry" -eq 1 ]; then
-		say "  写 .codex/hooks.json 的 flow hooks（UserPromptSubmit / PreToolUse shell+patch / Stop）"
+		say "  写 .codex/hooks.json 的 flow hooks（UserPromptSubmit / Stop）"
 		return 0
 	fi
 	mkdir -p "$repo/.codex"
@@ -3193,10 +3089,6 @@ install_codex_hooks() { # <仓库> <dry>：项目级 hooks 指向 vendor，重�
 			"repo=$(git rev-parse --show-toplevel) && exec \"$repo/.jstack/vendor/plugins/flow/hooks/" + $hook + ".sh\"";
 		{hooks:{
 			UserPromptSubmit:[{hooks:[{type:"command", command:generated("prompt"), timeout:10}]}],
-			PreToolUse:[
-				{matcher:"Bash", hooks:[{type:"command", command:generated("guard"), timeout:10}]},
-				{matcher:"apply_patch", hooks:[{type:"command", command:generated("guard"), timeout:10}]}
-			],
 			Stop:[{hooks:[{type:"command", command:generated("stop"), timeout:10}]}]
 		}}
 	') || die "写 $hooks 失败：现有内容不是合法的 JSON"
