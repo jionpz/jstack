@@ -3,26 +3,37 @@
 // - agent_before_settle -> stop.sh：缺验证证据时请求一次续跑，把理由作为自定义消息发给模型。
 // 判定逻辑在 hooks/*.sh；这里只做协议翻译。Pi package 通过根 package.json 的 pi.extensions 加载本文件。
 
-import { flowRoot, isSubagent, jsonField, lastAssistantText, runHook, sessionId } from "./common.ts";
+import {
+	STOP_RETRY_LIMIT,
+	eventCwd,
+	flowRoot,
+	isSubagent,
+	jsonField,
+	lastAssistantText,
+	runHook,
+	sessionId,
+} from "./common.ts";
 
 export default function (pi: any) {
 	const root = flowRoot();
 	if (!root) return;
 	// Pi 没有 Claude 的 stop_hook_active：agent_before_settle 的 continue 只针对本次结算，
 	// 下一轮又是 false，模型硬顶着不记证据时会无限续跑。按 Cursor 的 loop_limit 兜一层：
-	// 同一条用户消息最多拦 3 次，之后放行；用户发新消息或门禁满足时清零。
+	// 同一条用户消息最多拦 3 次，之后放行；只有真正的用户新消息或门禁满足时才清零。
 	const blocked = new Map<string, number>();
-	const limit = 3;
 
 	pi.on("before_agent_start", async (event: any, ctx: any) => {
 		if (isSubagent(ctx)) return;
 		const sid = sessionId(ctx);
 		if (!sid) return;
-		if (event?.messageType === "user") blocked.delete(sid);
-		const hook = runHook(root, "prompt", {
+		if (event?.messageType === "user" && !event?.isContinuation && event?.customType !== "jstack-gates") {
+			blocked.delete(sid);
+		}
+		const hook = await runHook(root, "prompt", {
 			session_id: sid,
 			hook_event_name: "UserPromptSubmit",
 			prompt: String(event?.prompt ?? ""),
+			cwd: eventCwd(event, ctx),
 		});
 		if (!hook.ok || !hook.out) return;
 		return { message: { customType: "jstack-gates", content: hook.out, display: false } };
@@ -34,11 +45,12 @@ export default function (pi: any) {
 		if (event?.outcome && event.outcome !== "completed") return;
 		const sid = sessionId(ctx);
 		if (!sid) return;
-		if ((blocked.get(sid) ?? 0) >= limit) return;
-		const hook = runHook(root, "stop", {
+		if ((blocked.get(sid) ?? 0) >= STOP_RETRY_LIMIT) return;
+		const hook = await runHook(root, "stop", {
 			session_id: sid,
 			hook_event_name: "Stop",
 			stop_hook_active: Boolean(event?.continue),
+			cwd: eventCwd(event, ctx),
 			last_assistant_message: lastAssistantText(event?.context?.contextMessages, event?.context?.pendingMessages),
 		});
 		if (!hook.ok) return;

@@ -69,9 +69,40 @@ def snapshot(repo, command, timeout):
     add(json.dumps([str(repo), command, timeout, commit]).encode("utf-8"))
     add(status)
     add(git("ls-files", "--stage", "-z"))
-    add(git("diff", "--binary", "--no-ext-diff", "--no-textconv"))
+    skip_tracked = []
+    for raw_name in git("diff-files", "--name-only", "-z").split(b"\0"):
+        if not raw_name:
+            continue
+        text_name = os.fsdecode(raw_name)
+        try:
+            file_mode = os.lstat(os.path.join(repo, text_name)).st_mode
+        except OSError:
+            continue
+        if not (stat.S_ISREG(file_mode) or stat.S_ISLNK(file_mode) or stat.S_ISDIR(file_mode)):
+            skip_tracked.append(text_name)
+            print(f"jstack verify: 跳过非常规路径 {text_name}", file=sys.stderr)
+            add(b"non-regular:" + raw_name)
+    diff_args = ["git", "--no-optional-locks", "diff", "--binary", "--no-ext-diff", "--no-textconv"]
+    if skip_tracked:
+        diff_args.extend(["--", ".", *(f":(exclude,literal){p}" for p in skip_tracked)])
+    diff_hash = hashlib.sha256()
+    diff_proc = subprocess.Popen(
+        diff_args,
+        cwd=repo,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+    )
+    assert diff_proc.stdout is not None
+    try:
+        for block in iter(lambda: diff_proc.stdout.read(65536), b""):
+            diff_hash.update(block)
+    finally:
+        diff_proc.stdout.close()
+    if diff_proc.wait() != 0:
+        raise subprocess.CalledProcessError(diff_proc.returncode, diff_proc.args)
+    add(diff_hash.digest())
     # status 和 diff 都看不到 assume-unchanged / skip-worktree 标记掩盖的改动，再按工作树内容快照补一笔。
-    add(os.fsencode(tree(repo)))
+    add(os.fsencode(tree(repo, warn_non_regular=False)))
     for name in git("ls-files", "--others", "--exclude-standard", "-z").split(b"\0"):
         if not name:
             continue
@@ -88,11 +119,12 @@ def snapshot(repo, command, timeout):
                     content.update(block)
             add(content.digest())
         else:
-            raise ValueError(f"无法核对未跟踪路径 {os.fsdecode(name)}")
+            print(f"jstack verify: 跳过非常规未跟踪路径 {os.fsdecode(name)}", file=sys.stderr)
+            add(b"non-regular")
     return digest.hexdigest(), commit or None, bool(status)
 
 
-def tree(repo):
+def tree(repo, *, warn_non_regular=True):
     """Content id of the working tree, uncommitted changes included.
 
     Rebuilds a temporary index from HEAD (file-level entries, no stat cache), marks the paths
@@ -173,7 +205,32 @@ def tree(repo):
             # 没检出的路径标回 skip-worktree，add 就不会把它记成删除；扩缩容稀疏检出都不改快照。
             update("--skip-worktree", absent)
         # --sparse：稀疏检出外观测不到的未跟踪文件也要能加进来，否则 add 直接报错、快照整条失败。
-        git("add", "-A", "--sparse", env=env)
+        # FIFO / socket 等非常规文件会让 git add 失败或阻塞，提前排除。
+        skip_paths = []
+        changed_tracked = git("diff-files", "--name-only", "-z", env=env).split(b"\0")
+        untracked = git("ls-files", "--others", "--exclude-standard", "-z", env=env).split(b"\0")
+        for raw_name, is_untracked in (
+            *((n, False) for n in changed_tracked if n),
+            *((n, True) for n in untracked if n),
+        ):
+            text_name = os.fsdecode(raw_name)
+            try:
+                file_mode = os.lstat(os.path.join(repo, text_name)).st_mode
+            except OSError:
+                continue
+            if not (stat.S_ISREG(file_mode) or stat.S_ISLNK(file_mode) or stat.S_ISDIR(file_mode)):
+                skip_paths.append(text_name)
+                if warn_non_regular:
+                    label = "跳过非常规未跟踪路径" if is_untracked else "跳过非常规路径"
+                    print(f"jstack verify: {label} {text_name}", file=sys.stderr)
+            elif is_untracked and stat.S_ISDIR(file_mode):
+                skip_paths.append(text_name.rstrip("/") or text_name)
+                if warn_non_regular:
+                    print(f"jstack verify: 跳过非常规未跟踪路径 {text_name}", file=sys.stderr)
+        if skip_paths:
+            git("add", "-A", "--sparse", "--", ".", *(f":(exclude,literal){p}" for p in skip_paths), env=env)
+        else:
+            git("add", "-A", "--sparse", env=env)
         return os.fsdecode(git("write-tree", env=env)).strip()
 
 

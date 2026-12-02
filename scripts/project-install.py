@@ -314,7 +314,25 @@ def owned_hook_forms(path):
                 yield [[cursor_event, {}, handler]]
                 continue
             if path == CODEX_HOOKS:
-                commands = [f'repo=$(git rev-parse --show-toplevel) && exec "$repo/{FLOW}/hooks/{script}.sh"']
+                hook_rel = f"{FLOW}/hooks/{script}.sh"
+                upward_cmd = (
+                    "input=$(cat); cwd=; "
+                    "if command -v jq >/dev/null 2>&1; then "
+                    "cwd=$(printf '%s' \"$input\" | jq -r '.cwd // empty' 2>/dev/null || true); "
+                    "elif command -v python3 >/dev/null 2>&1; then "
+                    "cwd=$(printf '%s' \"$input\" | python3 -IB -c 'import json,sys; print(json.load(sys.stdin).get(\"cwd\") or \"\")' 2>/dev/null || true); "
+                    "fi; "
+                    "d=${cwd:-$PWD}; [ -d \"$d\" ] || d=$PWD; d=$(cd \"$d\" 2>/dev/null && pwd -P) || d=$PWD; "
+                    f"r=; c=$d; while :; do [ -x \"$c/{hook_rel}\" ] && {{ r=$c; break; }}; "
+                    "[ \"$c\" = / ] && break; c=$(dirname \"$c\"); done; "
+                    "[ -n \"$r\" ] || r=$(git -C \"$d\" rev-parse --show-toplevel 2>/dev/null || true); "
+                    f"[ -n \"$r\" ] && [ -x \"$r/{hook_rel}\" ] || exit 0; "
+                    f"printf '%s' \"$input\" | exec \"$r/{hook_rel}\""
+                )
+                commands = [
+                    upward_cmd,
+                    f'repo=$(git rev-parse --show-toplevel) && exec "$repo/{hook_rel}"',
+                ]
             else:
                 suffix = f'exec "${{CLAUDE_PROJECT_DIR}}/{FLOW}/hooks/{script}.sh"'
                 timeout = "10 and .loop_limit == 3" if script == "stop" else "10"

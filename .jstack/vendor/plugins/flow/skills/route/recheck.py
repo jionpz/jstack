@@ -29,11 +29,31 @@ def worktree_paths(root, head):
 
 
 def staged_files(root):
-    entries = git(root, *DIFF, "--cached", "--raw", "--no-abbrev", "--").split(b"\0")
+    raw = git(root, *DIFF, "--cached", "--raw", "--no-abbrev", "--")
+    entries = [entry for entry in raw.split(b"\0") if entry]
     staged = {}
-    for metadata, name in zip(entries[::2], entries[1::2]):
-        _, mode, _, object_id, _ = metadata.decode().split()
-        staged[os.fsdecode(name)] = [mode, object_id]
+    i = 0
+    while i < len(entries):
+        metadata = entries[i].decode("utf-8", errors="replace")
+        parts = metadata.split()
+        if len(parts) == 5 and i + 1 < len(entries):
+            staged[os.fsdecode(entries[i + 1])] = [parts[1], parts[3]]
+            i += 2
+        elif i + 1 < len(entries):
+            staged[os.fsdecode(entries[i + 1])] = ["unmerged", metadata]
+            i += 2
+        else:
+            staged[metadata] = ["unmerged", metadata]
+            i += 1
+    unmerged_raw = git(root, "ls-files", "--unmerged", "-z", "--")
+    unmerged = {}
+    for entry in unmerged_raw.split(b"\0"):
+        if not entry:
+            continue
+        meta, name = entry.decode("utf-8", errors="replace").split("\t", 1)
+        unmerged.setdefault(name, []).append(meta)
+    for name, metas in unmerged.items():
+        staged[name] = ["unmerged", ",".join(sorted(metas))]
     return staged
 
 

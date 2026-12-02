@@ -35,7 +35,7 @@ jq -e '
 jq -e '
   ([.hooks.UserPromptSubmit[0].hooks[0].command,
     .hooks.Stop[0].hooks[0].command] |
-    all(startswith("repo=$(git rev-parse --show-toplevel) && exec \"$repo/.jstack/vendor/plugins/flow/hooks/"))) and
+    all(contains(".jstack/vendor/plugins/flow/hooks/") and contains("dirname") and contains("git -C"))) and
   (.hooks | has("PreToolUse") | not)
 ' "$REPO/.codex/hooks.json" >/dev/null || die "Codex hooks are not portable"
 say "Project hook templates contain only prompt and Stop adapters"

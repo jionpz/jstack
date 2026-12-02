@@ -2,11 +2,11 @@
   "version": 2,
   "jstack": {
     "version": "0.1.0",
-    "commit": "6e1730e84d20bd5a1600ff0341b0e042af75f9ff"
+    "commit": "604ca2107e3c58a00b30bd0f9122a8536f985399"
   },
   "vendor": {
-    "tree": "bd40bc7b92208cac258bb83d4c401daed9d8f0cd25de4a8bb7fdbb18bb01abf9",
-    "integrity": "4efdd971dc1056da2b2fd401ee861e945e9e7489d223e49bfcf9f05e517679df"
+    "tree": "88491dd6e37990c0b1daeb7e02985679ea3e0adafb4774b98d8a1371b5d14456",
+    "integrity": "208951e634110164f197b9814d13709787de95a9a915d8dce9f3d1e044c6a463"
   },
   "upstream": {
     "pstack": "b7b93c36be9bcc36a74db438e0fd385d660bc559",
@@ -24,7 +24,7 @@
       "version": "1.3.2+jstack.ea62521"
     },
     "flow": {
-      "version": "0.1.0+jstack.8397f2e"
+      "version": "0.1.0+jstack.c7399a7"
     }
   },
   "harnesses": {
@@ -264,14 +264,14 @@
     },
     ".codex/hooks.json": {
       "kind": "hooks",
-      "sha256": "6413b095921fe890f9cb60722a9db718710df5598d406c1cc52d619b19049a98",
+      "sha256": "d119466df985e45198fcc48584305fe4a10c5299ba1e6266a4193393498e955f",
       "fragments": [
         [
           "UserPromptSubmit",
           {},
           {
             "type": "command",
-            "command": "repo=$(git rev-parse --show-toplevel) && exec \"$repo/.jstack/vendor/plugins/flow/hooks/prompt.sh\"",
+            "command": "input=$(cat); cwd=; if command -v jq >/dev/null 2>&1; then cwd=$(printf '%s' \"$input\" | jq -r '.cwd // empty' 2>/dev/null || true); elif command -v python3 >/dev/null 2>&1; then cwd=$(printf '%s' \"$input\" | python3 -IB -c 'import json,sys; print(json.load(sys.stdin).get(\"cwd\") or \"\")' 2>/dev/null || true); fi; d=${cwd:-$PWD}; [ -d \"$d\" ] || d=$PWD; d=$(cd \"$d\" 2>/dev/null && pwd -P) || d=$PWD; r=; c=$d; while :; do [ -x \"$c/.jstack/vendor/plugins/flow/hooks/prompt.sh\" ] && { r=$c; break; }; [ \"$c\" = / ] && break; c=$(dirname \"$c\"); done; [ -n \"$r\" ] || r=$(git -C \"$d\" rev-parse --show-toplevel 2>/dev/null || true); [ -n \"$r\" ] && [ -x \"$r/.jstack/vendor/plugins/flow/hooks/prompt.sh\" ] || exit 0; printf '%s' \"$input\" | exec \"$r/.jstack/vendor/plugins/flow/hooks/prompt.sh\"",
             "timeout": 10
           }
         ],
@@ -280,7 +280,7 @@
           {},
           {
             "type": "command",
-            "command": "repo=$(git rev-parse --show-toplevel) && exec \"$repo/.jstack/vendor/plugins/flow/hooks/stop.sh\"",
+            "command": "input=$(cat); cwd=; if command -v jq >/dev/null 2>&1; then cwd=$(printf '%s' \"$input\" | jq -r '.cwd // empty' 2>/dev/null || true); elif command -v python3 >/dev/null 2>&1; then cwd=$(printf '%s' \"$input\" | python3 -IB -c 'import json,sys; print(json.load(sys.stdin).get(\"cwd\") or \"\")' 2>/dev/null || true); fi; d=${cwd:-$PWD}; [ -d \"$d\" ] || d=$PWD; d=$(cd \"$d\" 2>/dev/null && pwd -P) || d=$PWD; r=; c=$d; while :; do [ -x \"$c/.jstack/vendor/plugins/flow/hooks/stop.sh\" ] && { r=$c; break; }; [ \"$c\" = / ] && break; c=$(dirname \"$c\"); done; [ -n \"$r\" ] || r=$(git -C \"$d\" rev-parse --show-toplevel 2>/dev/null || true); [ -n \"$r\" ] && [ -x \"$r/.jstack/vendor/plugins/flow/hooks/stop.sh\" ] || exit 0; printf '%s' \"$input\" | exec \"$r/.jstack/vendor/plugins/flow/hooks/stop.sh\"",
             "timeout": 10
           }
         ]

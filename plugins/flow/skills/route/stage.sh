@@ -54,6 +54,7 @@ EOF
 	exit 2
 }
 die() { printf 'jstack: %s\n' "$*" >&2; exit 1; }
+trap '_jstack_release_held_lock' EXIT HUP INT TERM
 
 need_state() { [ -f "$file" ] || die "还没有阶段记录，先运行 stage.sh start <阶段>,<阶段>,..."; }
 
@@ -115,6 +116,7 @@ start)
 		repo=$(cd "$repo_opt" 2>/dev/null && pwd -P) || die "任务仓库不存在：$repo_opt"
 		repo_opt=$(jstack_repo_normalize "$repo")
 	fi
+	jstack_lock_acquire "$file" || die "无法获取状态文件锁"
 	if [ -f "$file" ]; then
 		recorded_repo=$(jstack_get repo "$file")
 		if [ "$(jstack_get path "$file")" = "$1" ]; then
@@ -159,7 +161,7 @@ start)
 		baseline=$(python3 "$here/recheck.py" capture "$repo") || die "无法记录改动范围基线"
 	fi
 	mkdir -p "$dir"
-	find "$dir" -type f -mmin +10080 -delete 2>/dev/null || true
+	jstack_cleanup_stale "$dir"
 	if [ -z "$ticket" ]; then
 		ticket=$(printf '%s\n' "$branch" | sed -n 's/.*[Ii]ssue-\([0-9][0-9]*\).*/#\1/p')
 		[ -z "$ticket" ] || ticket_explicit=1
@@ -212,6 +214,7 @@ enter)
 		*) usage ;;
 		esac
 	done
+	jstack_lock_acquire "$file" || die "无法获取状态文件锁"
 	need_state
 	path=$(jstack_get path "$file")
 	if { [ "$stage_name" = verify ] || [ "$stage_name" = land ]; } &&
@@ -267,6 +270,7 @@ size)
 	XS | S | M | L | XL | Question) ;;
 	*) die "未知任务规模：$1（可用：XS、S、M、L、XL、Question）" ;;
 	esac
+	jstack_lock_acquire "$file" || die "无法获取状态文件锁"
 	need_state
 	awk -v s="$1" 'BEGIN { done = 0 } /^size / { print "size " s; done = 1; next } { print } END { if (!done) print "size " s }' "$file" | jstack_replace "$file"
 	jstack_run_snapshot "$file"
@@ -275,6 +279,7 @@ size)
 evidence)
 	text=$(printf '%s' "$*" | tr '\r\n' '  ' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
 	[ -n "$text" ] || die "证据不能为空，写成 \"<命令> -> <结果>\""
+	jstack_lock_acquire "$file" || die "无法获取状态文件锁"
 	need_state
 	stage=$(jstack_get stage "$file")
 	{ cat "$file"; printf 'evidence %s %s\n' "$stage" "$text"; } | jstack_replace "$file"
@@ -304,6 +309,7 @@ verify)
 	;;
 review)
     [ $# -ge 2 ] || usage
+    jstack_lock_acquire "$file" || die "无法获取状态文件锁"
     need_state
     [ "$(jstack_get stage "$file")" = review ] || die "先 enter review 再记录审查"
     kind=$1; shift
@@ -338,6 +344,7 @@ review)
     ;;
 land)
     [ $# -eq 2 ] || usage
+    jstack_lock_acquire "$file" || die "无法获取状态文件锁"
     need_state
     [ "$(jstack_get stage "$file")" = land ] || die "先 enter land 再记录落地凭据"
     kind=$1 value=$2
@@ -374,6 +381,7 @@ land)
 default)
 	text=$(printf '%s' "$*" | tr '\r\n' '  ' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
 	[ -n "$text" ] || die "默认决定不能为空，写成 \"<决定> -> <理由>\""
+	jstack_lock_acquire "$file" || die "无法获取状态文件锁"
 	need_state
 	{ cat "$file"; printf 'default %s\n' "$text"; } | jstack_replace "$file"
 	jstack_run_snapshot "$file"
@@ -381,6 +389,7 @@ default)
 	;;
 ask)
     [ $# -gt 0 ] || usage
+    jstack_lock_acquire "$file" || die "无法获取状态文件锁"
     need_state
     text=$(printf '%s' "$*" | tr '\r\n' '  ' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
     case $text in *\?* | *？*) ;; *) die "ask 必须包含一条具体问句（? 或 ？）" ;; esac
@@ -415,6 +424,7 @@ end)
 		*) usage ;;
 		esac
 	done
+    jstack_lock_acquire "$file" || die "无法获取状态文件锁"
     need_state
     missing=$(jstack_gate_missing "$file")
     [ -z "$missing" ] || die "阶段未完成，不能清除记录：$missing"
@@ -429,7 +439,9 @@ end)
 		[ -s "$report_file" ] || die "运行摘要不能为空"
 	fi
 	run=$(jstack_run_finish "$file" "$report_file")
-	rm -f "$file" "$file.verify.json" "$report_tmp"
+	rm -f "$file" "$file.verify.json" "$file.verify.lock" "$report_tmp"
+	jstack_lock_release "$file"
+	rm -f "$file.lock"
 	echo "jstack: 已清除阶段记录（run ${run}）"
 	if [ -n "$report_file" ]; then
 		if command -v python3 >/dev/null 2>&1; then
@@ -472,8 +484,10 @@ resume)
 		[ -n "$1" ] && [ "$2" = --from-session ] && [ -n "$3" ] &&
 			[ "$4" = --ticket ] && [ -n "$5" ] || usage
 		jstack_state_file "$3" >/dev/null || die "旧会话 ID 不能用作文件名"
+		jstack_lock_acquire "$file" || die "无法获取状态文件锁"
 		python3 -IB "$here/resume.py" take-over "$state_dir" "$1" "$3" "$5" "$sid" "$repo"
 		jstack_run_snapshot "$file"
+		jstack_lock_release "$file"
 		;;
 	*) usage ;;
 	esac
@@ -484,16 +498,20 @@ pending)
 	else
 		text=$(printf '%s' "$*" | tr '\r\n' '  ' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
 		[ -n "$text" ] || die "待补不能为空，写成 \"<PR URL> <还剩什么>\""
+		jstack_lock_acquire "$pending" || die "无法获取待补清单锁"
 		mkdir -p "$(dirname "$pending")"
 		{ [ ! -f "$pending" ] || awk -v u="${text%% *}" '$1 != u' "$pending"; printf '%s\n' "$text"; } | jstack_replace "$pending"
+		jstack_lock_release "$pending"
 		echo "jstack: 已记录合并后归档待补：${text}"
 	fi
 	;;
 settled)
 	[ $# -eq 1 ] && [ -n "$1" ] || usage
+	jstack_lock_acquire "$pending" || die "无法获取待补清单锁"
 	[ -s "$pending" ] && awk -v u="$1" '$1 == u { f = 1 } END { exit !f }' "$pending" || die "待补清单里没有 $1"
 	awk -v u="$1" '$1 != u' "$pending" | jstack_replace "$pending"
 	[ -s "$pending" ] || rm -f "$pending"
+	jstack_lock_release "$pending"
 	echo "jstack: 已清掉待补：$1"
 	;;
 *) usage ;;
