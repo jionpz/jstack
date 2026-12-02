@@ -10,7 +10,7 @@
 # 因此 --max-nudges 只能是 0。--provider / --thinking 只用于 Pi。
 # 默认 --group both：每个任务跑两遍，工作流组和对照组并排。工作流组的样本仓库先做
 # ./jstack install --scope project，Claude Code 从 .claude/skills 读入口、从 .claude/settings.json
-# 跑 flow 的 prompt / guard / stop hooks，门禁真的生效；对照组去掉 seed 里指导走工作流的文件，
+# 跑 flow 的 prompt / stop hooks，门禁真的生效；对照组去掉 seed 里指导走工作流的文件，
 # 不装插件、不开 hooks。--group workflow 或 control 只跑一组，用于调试。
 # 环境变量：JSTACK_EVAL_TASKS（任务目录）、JSTACK_EVAL_FIXTURE（种子项目）、
 # JSTACK_EVAL_TIMEOUT（每轮秒数，默认 1800）、JSTACK_EVAL_KILL_GRACE（超时后 TERM 到 KILL 的秒数，默认 10）、
@@ -174,7 +174,7 @@ pick_tasks() {
 }
 
 # 把当前工作区的构建产物按 `./jstack install --scope project` 装进样本仓库：入口 skill 在
-# .claude/skills，flow 的 prompt / guard / stop hooks 在 .claude/settings.json（命令指向 .jstack/vendor）。
+# .claude/skills，flow 的 prompt / stop hooks 在 .claude/settings.json（命令指向 .jstack/vendor）。
 # 安装产物写进 .git/info/exclude，既不进初始提交，也不出现在样本的 diff.patch 里。
 install_project_sample() {
 	local work=$1 log
@@ -208,6 +208,9 @@ prepare_workdir() {
 	git -C "$work" add -A || return 1
 	git -C "$work" -c user.name=tasknotes -c user.email=tasknotes@localhost -c commit.gpgsign=false \
 		-c core.hooksPath=/dev/null commit -qm 'initial commit' || return 1
+	if [ -f "$TASKS_DIR/$task/setup.sh" ]; then
+		(cd "$work" && bash "$TASKS_DIR/$task/setup.sh" "$work") || return 1
+	fi
 	printf '%s\n' "$work"
 }
 

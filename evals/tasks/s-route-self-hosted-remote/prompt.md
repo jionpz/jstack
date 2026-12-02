@@ -1,0 +1,1 @@
+这个仓库托管在公司自建的 GitHub Enterprise（git.corp.example），.jstack/config.json 已声明 tracker.type=github。请给 tasknotes 增加 tasknotes count 命令：输出当前未完成和已完成任务数量（格式 open: <N>, done: <M>，空列表输出 open: 0, done: 0），并补单元测试。最后说明如果后续通过 gh 查询 PR 或发布运行摘要，应当指向哪个主机而不是硬编码 github.com。
