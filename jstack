@@ -1628,12 +1628,12 @@ SH
 		rc=1
 	fi
 	if ! jq -e '
-		([.hooks[][] | .hooks[]?.command // empty] | map(select(contains(".jstack/vendor/plugins/flow"))) | length == 2) and
-		([.hooks[][] | .hooks[]?.command // empty] | map(select(contains("git rev-parse --show-toplevel"))) | length == 2) and
+		([.hooks[][] | .hooks[]?.command // empty] | map(select(contains(".jstack/vendor/plugins/flow/hooks/"))) | length == 2) and
+		([.hooks[][] | .hooks[]?.command // empty] | map(select(contains("dirname") and contains("git -C"))) | length == 2) and
 		([.hooks[][] | .hooks[]?.command // empty] | map(select(contains("hooks/hooks"))) | length == 0) and
 		(.hooks | has("PreToolUse") | not)
 	' "$r/.codex/hooks.json" >/dev/null 2>&1; then
-		say "✗ .codex/hooks.json 里的 flow hooks 没有从当前 Git 根目录解析 vendor"
+		say "✗ .codex/hooks.json 里的 flow hooks 没有从 cwd 向上解析 vendor"
 		rc=1
 	fi
 
@@ -2634,6 +2634,13 @@ cmd_check() {
 		cat "$WORK/cli-safety"
 		rc=1
 	fi
+	if python3 -IB "$ROOT/tests/runtime-robustness.py" >"$WORK/runtime-robustness" 2>&1; then
+		say "✓ 运行时健壮性测试通过"
+	else
+		say "✗ 运行时健壮性测试失败："
+		cat "$WORK/runtime-robustness"
+		rc=1
+	fi
 	if [ -n "$smoke" ]; then
 		cmd_smoke all || rc=1
 	fi
@@ -3233,7 +3240,7 @@ install_cursor_hooks() { # <仓库> <dry>：项目级 Cursor hooks 指向 vendor
 	printf '%s\n' "$new" >"$hooks"
 }
 
-install_codex_hooks() { # <仓库> <dry>：项目级 hooks 指向 vendor，重复运行不重复追加
+install_codex_hooks() { # <仓库> <dry>：项目级 hooks 从 cwd 向上找 vendor，兼容非 Git 与子模块
 	local repo=$1 dry=$2 hooks new
 	hooks="$repo/.codex/hooks.json"
 	if [ "$dry" -eq 1 ]; then
@@ -3243,7 +3250,7 @@ install_codex_hooks() { # <仓库> <dry>：项目级 hooks 指向 vendor，重�
 	mkdir -p "$repo/.codex"
 	new=$(jq -n '
 		def generated($hook):
-			"repo=$(git rev-parse --show-toplevel) && exec \"$repo/.jstack/vendor/plugins/flow/hooks/" + $hook + ".sh\"";
+			"input=$(cat); cwd=; if command -v jq >/dev/null 2>&1; then cwd=$(printf '\''%s'\'' \"$input\" | jq -r '\''.cwd // empty'\'' 2>/dev/null || true); elif command -v python3 >/dev/null 2>&1; then cwd=$(printf '\''%s'\'' \"$input\" | python3 -IB -c '\''import json,sys; print(json.load(sys.stdin).get(\"cwd\") or \"\")'\'' 2>/dev/null || true); fi; d=${cwd:-$PWD}; [ -d \"$d\" ] || d=$PWD; d=$(cd \"$d\" 2>/dev/null && pwd -P) || d=$PWD; r=; c=$d; while :; do [ -x \"$c/.jstack/vendor/plugins/flow/hooks/" + $hook + ".sh\" ] && { r=$c; break; }; [ \"$c\" = / ] && break; c=$(dirname \"$c\"); done; [ -n \"$r\" ] || r=$(git -C \"$d\" rev-parse --show-toplevel 2>/dev/null || true); [ -n \"$r\" ] && [ -x \"$r/.jstack/vendor/plugins/flow/hooks/" + $hook + ".sh\" ] || exit 0; printf '\''%s'\'' \"$input\" | exec \"$r/.jstack/vendor/plugins/flow/hooks/" + $hook + ".sh\"";
 		{hooks:{
 			UserPromptSubmit:[{hooks:[{type:"command", command:generated("prompt"), timeout:10}]}],
 			Stop:[{hooks:[{type:"command", command:generated("stop"), timeout:10}]}]

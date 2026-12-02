@@ -42,6 +42,121 @@ jstack_replace() {
 	return 1
 }
 
+_JSTACK_HELD_LOCK=
+
+_jstack_release_held_lock() {
+	case ${_JSTACK_HELD_LOCK:-} in
+	'') ;;
+	fd:9)
+		exec 9>&- || true
+		_JSTACK_HELD_LOCK=
+		;;
+	*)
+		if [ ! -f "${_JSTACK_HELD_LOCK}/pid" ] || [ "$(cat "${_JSTACK_HELD_LOCK}/pid" 2>/dev/null || true)" = "$$" ]; then
+			rm -rf "$_JSTACK_HELD_LOCK" 2>/dev/null || true
+		fi
+		_JSTACK_HELD_LOCK=
+		;;
+	esac
+}
+
+# 跨进程互斥锁：优先走内核 flock（随进程退出自动释放，无竞态），无 python3 时回退到 mkdir 锁。
+jstack_lock_acquire() {
+	local target=$1 lock="${1}.lock.d" i=0 empty_ticks=0 pid
+	mkdir -p "$(dirname "$target")" 2>/dev/null || return 1
+	if command -v python3 >/dev/null 2>&1; then
+		exec 9>"${target}.lock" || return 1
+		if python3 -IB -c 'import fcntl; fcntl.flock(9, fcntl.LOCK_EX)'; then
+			_JSTACK_HELD_LOCK=fd:9
+			return 0
+		fi
+		exec 9>&- || true
+		return 1
+	fi
+	while [ "$i" -lt 500 ]; do
+		if mkdir "$lock" 2>/dev/null; then
+			printf '%s\n' "$$" >"$lock/pid" 2>/dev/null || true
+			_JSTACK_HELD_LOCK=$lock
+			return 0
+		fi
+		if [ -f "$lock/pid" ]; then
+			empty_ticks=0
+			pid=$(cat "$lock/pid" 2>/dev/null || true)
+			case $pid in
+			'' | *[!0-9]*) ;;
+			*)
+				if ! kill -0 "$pid" 2>/dev/null; then
+					rm -rf "$lock" 2>/dev/null || true
+					continue
+				fi
+				;;
+			esac
+		else
+			empty_ticks=$((empty_ticks + 1))
+			if [ "$empty_ticks" -ge 50 ]; then
+				rm -rf "$lock" 2>/dev/null || true
+				empty_ticks=0
+				continue
+			fi
+		fi
+		i=$((i + 1))
+		sleep 0.02
+	done
+	return 1
+}
+
+jstack_lock_release() {
+	local lock="${1}.lock.d"
+	if [ "${_JSTACK_HELD_LOCK:-}" = fd:9 ]; then
+		exec 9>&- || true
+		_JSTACK_HELD_LOCK=
+		return 0
+	fi
+	if [ ! -f "$lock/pid" ] || [ "$(cat "$lock/pid" 2>/dev/null || true)" = "$$" ]; then
+		rm -rf "$lock" 2>/dev/null || true
+	fi
+	[ "${_JSTACK_HELD_LOCK:-}" != "$lock" ] || _JSTACK_HELD_LOCK=
+}
+
+# 清理超过 7 天的会话文件及对应的 runs/active 孤儿记录，并清理无会话文件的 active 孤儿。
+jstack_cleanup_stale() {
+	local dir=$1 active_dir cleaned=0 f base active
+	active_dir="$(jstack_run_root)/active"
+	while IFS= read -r f; do
+		[ -n "$f" ] || continue
+		base=$(basename "$f")
+		case $base in
+		*.verify.json | *.verify.lock | *.lock)
+			rm -f "$f" 2>/dev/null || true
+			continue
+			;;
+		esac
+		rm -f "$f" "${f}.verify.json" "${f}.verify.lock" "${f}.lock" 2>/dev/null || true
+		if active=$(jstack_run_active "$base" 2>/dev/null) && [ -f "$active" ]; then
+			rm -f "$active" 2>/dev/null || true
+		fi
+		cleaned=$((cleaned + 1))
+	done < <(find "$dir" -maxdepth 1 -type f -mmin +10080 2>/dev/null || true)
+
+	while IFS= read -r f; do
+		[ -n "$f" ] || continue
+		rm -rf "$f" 2>/dev/null || true
+	done < <(find "$dir" -maxdepth 1 -type d -name '*.lock.d' -mmin +10080 2>/dev/null || true)
+
+	if [ -d "$active_dir" ]; then
+		for active in "$active_dir"/*.json; do
+			[ -e "$active" ] || continue
+			base=$(basename "$active" .json)
+			if [ ! -f "$dir/$base" ] || [ -n "$(find "$active" -maxdepth 0 -mmin +10080 2>/dev/null || true)" ]; then
+				rm -f "$active" "$dir/$base" "$dir/$base.verify.json" "$dir/$base.verify.lock" "$dir/$base.lock" 2>/dev/null || true
+				cleaned=$((cleaned + 1))
+			fi
+		done
+	fi
+
+	[ "$cleaned" -eq 0 ] || echo "jstack: 已清理 ${cleaned} 条过期或孤儿运行记录"
+}
+
 # 运行记录根目录。和状态目录放在同一级，不跟随仓库提交。
 jstack_run_root() {
 	printf '%s/runs\n' "$(dirname "$(jstack_state_dir)")"
@@ -58,9 +173,17 @@ jstack_run_active() {
 	printf '%s/active/%s.json\n' "$(jstack_run_root)" "$1"
 }
 
-# JSON 字符串转义；状态里的证据和默认决定已折叠成单行，这里再兜底去掉换行和制表符。
+# JSON 字符串转义；状态里的证据和默认决定已折叠成单行，这里再兜底去掉换行、制表符与其余控制字符。
 jstack_run_escape() {
-	printf '%s' "$1" | tr '\r\n\t' '   ' | sed 's/\\/\\\\/g; s/"/\\"/g'
+	local s=$1 clean
+	if command -v python3 >/dev/null 2>&1; then
+		clean=$(LC_ALL=C printf '%s' "$s" | tr -d '\000-\010\013\014\016-\037\177')
+		if [ "$clean" != "$s" ]; then
+			python3 -IB -c 'import json, re, sys; print(json.dumps(re.sub(r"[\r\n\t]", " ", sys.argv[1]), ensure_ascii=False)[1:-1])' "$s"
+			return
+		fi
+	fi
+	printf '%s' "$s" | tr '\r\n\t' '   ' | sed 's/\\/\\\\/g; s/"/\\"/g'
 }
 
 # 状态文件里所有 "<key> <文本>" 行，输出成 JSON 字符串数组。
@@ -76,10 +199,20 @@ jstack_run_json_list() {
 	printf ']'
 }
 
-# 把 Markdown 报告编码成 JSON 字符串；换行写成 \n，保证运行记录仍是一行一个对象。
+# 把 Markdown 报告编码成 JSON 字符串；控制字符按 \uXXXX 转义，保证运行记录仍是一行一个合法对象。
 jstack_run_report_json() {
 	local file=$1
 	[ -f "$file" ] || { printf 'null'; return 0; }
+	if command -v python3 >/dev/null 2>&1; then
+		python3 -IB - "$file" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+print(json.dumps(Path(sys.argv[1]).read_text(encoding="utf-8", errors="replace"), ensure_ascii=False))
+PY
+		return
+	fi
 	awk 'BEGIN { printf "\"" } {
 		gsub(/\\/, "\\\\")
 		gsub(/"/, "\\\"")
@@ -254,7 +387,17 @@ jstack_hook_sid() {
 # Codex 的 hook 输入带 turn_id（Claude Code / Cursor 都没有），UserPromptSubmit 要输出 hookSpecificOutput。
 jstack_is_codex() { [ -n "$(jstack_json_str turn_id "$1")" ]; }
 
-jstack_json_escape() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'; }
+jstack_json_escape() {
+	local s=$1 clean
+	if command -v python3 >/dev/null 2>&1; then
+		clean=$(LC_ALL=C printf '%s' "$s" | tr -d '\000-\037\177')
+		if [ "$clean" != "$s" ]; then
+			python3 -IB -c 'import json, sys; print(json.dumps(sys.argv[1], ensure_ascii=False)[1:-1])' "$s"
+			return
+		fi
+	fi
+	printf '%s' "$s" | sed 's/\\/\\\\/g; s/"/\\"/g'
+}
 
 # Cursor 配置文件 $1 的事件 $2 是否注册了命令 $3。
 jstack_cursor_config_has() {
