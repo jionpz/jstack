@@ -93,8 +93,12 @@ injection_receipt() {
 	esac
 	printf '%s' "$text" | grep -qF "jstack 提示门禁注入：session=$SID" &&
 		printf '%s' "$text" | grep -qF 'Stop 未由此验证' &&
-		printf '%s' "$text" | grep -qF '工程任务先用 route' &&
-		printf '%s' "$text" | grep -qF '普通对话直接回复'
+		printf '%s' "$text" | grep -qF 'skills/route/SKILL.md' &&
+		printf '%s' "$text" | grep -qF '普通对话' &&
+		{ printf '%s' "$text" | grep -qF '其他入口' ||
+			printf '%s' "$text" | grep -qF '其他工作流'; } &&
+		! printf '%s' "$text" |
+			grep -Eq '(^|[[:space:]`(])/(flow:[a-z-]+|skill:[a-z-]+|route|skills)([[:space:]`),.]|$)'
 }
 old_file_cleaned() {
 	mkdir -p "$JSTACK_STATE_DIR"

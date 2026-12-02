@@ -146,7 +146,7 @@ claude --allowedTools "Read Grep Glob LS Edit Write Bash Task"
 安装行为：
 
 - `./jstack install-pi` 和 `./jstack install --all` 在用户作用域安装 jstack package 后，检查用户作用域是否已有 subagents；没有才执行原生 `pi install npm:@tintinweb/pi-subagents@0.23.2 --approve`。
-- 项目级 `./jstack install --scope project` 检查仓库作用域；没有则执行带 `-l` 的安装，cwd 是该仓库，结果记入 `.jstack/lock.json` 的 `recommended.pi`（source、固定版本、scope、`.pi/settings.json`），并作为 lock 记录参与 `doctor` 核对。
+- 项目级安装默认使用仓库内的 skills 和门禁扩展。`--with-pi-recommended` 在 `.pi/settings.json` 声明子代理包并将来源记入 `.jstack/lock.json`，由 Pi 加载。交互式 S/M/L 验证需要独立上下文，缺少委派工具时按 `flow:verify` 报告 `blocked`。
 - 安装命令设置 `npm_config_ignore_scripts=true`，禁用 lifecycle scripts。脚本不读写 provider、models、auth 或权限配置。
 - 已有包按作用域跳过并报告实测版本和路径；用户作用域已装不会让项目作用域误判为已装。已有较新版本保留，不降级。
 - `--dry-run` 只查询本地 `pi list` 并打印将执行的命令，不联网、不安装、不写文件。

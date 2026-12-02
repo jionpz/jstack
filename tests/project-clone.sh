@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -16,6 +17,10 @@ from pathlib import Path
 
 repo_root = Path(sys.argv[1]).resolve()
 failures: list[str] = []
+route_begin = b"<!-- BEGIN jstack:route -->"
+route_end = b"<!-- END jstack:route -->"
+route_skill = b".jstack/vendor/plugins/flow/skills/route/SKILL.md"
+pi_delegation_package = "npm:@tintinweb/pi-subagents"
 
 
 def check(label: str, condition: bool, detail: str = "") -> None:
@@ -41,6 +46,24 @@ def run(
         text=True,
         capture_output=True,
         check=False,
+    )
+
+
+def route_guidance(content: bytes) -> bytes:
+    start = content.find(route_begin)
+    end = content.find(route_end, start + len(route_begin))
+    if start < 0 or end < 0:
+        return b""
+    return content[start + len(route_begin):end].strip(b"\r\n")
+
+
+def codex_override_warning(stderr: str, repo: Path) -> bool:
+    fallback = route_skill.decode()
+    warning = stderr.casefold()
+    return (
+        "agents.override.md" in warning
+        and fallback in stderr
+        and (repo / fallback).is_file()
     )
 
 
@@ -83,6 +106,10 @@ with tempfile.TemporaryDirectory(prefix="jstack project clone ") as temporary:
     check("initialize isolated source repository", init.returncode == 0, init.stderr)
     (source / ".jstack").mkdir()
     (source / ".jstack/config.json").write_text('{"must_stop_enabled": true}\n', encoding="utf-8")
+    (source / "AGENTS.override.md").write_text(
+        "# Codex project override\n\nKeep this local instruction.\n",
+        encoding="utf-8",
+    )
     install = run(
         [
             str(repo_root / "jstack"),
@@ -98,6 +125,40 @@ with tempfile.TemporaryDirectory(prefix="jstack project clone ") as temporary:
     )
     check("generate all project harness projections", install.returncode == 0, install.stderr)
     check("installer never invokes a harness", not (temp / "harness-calls.txt").exists())
+    check(
+        "install warns when Codex has a non-empty override",
+        codex_override_warning(install.stderr, source),
+        install.stderr,
+    )
+    doctor = run(
+        [str(repo_root / "jstack"), "doctor", "--repo", str(source)],
+        cwd=repo_root,
+        env=env,
+    )
+    check(
+        "doctor warns when Codex has a non-empty override",
+        doctor.returncode == 0 and codex_override_warning(doctor.stderr, source),
+        doctor.stderr,
+    )
+
+    for label, harness, override in (("unselected", "pi", "# Local override"), ("blank", "codex", " \r\n")):
+        other = temp / label
+        other.mkdir()
+        (other / "AGENTS.override.md").write_text(override, encoding="utf-8")
+        for args in (["install", "--scope", "project", "--harnesses", harness], ["doctor"]):
+            result = run([str(repo_root / "jstack"), *args, "--repo", str(other)], env=env)
+            check(f"{args[0]} skips override notice for {label} project", result.returncode == 0
+                  and "AGENTS.override.md" not in result.stderr, result.stderr)
+
+    # Codex reads the target, so a dangling link and a whitespace-only target do not shadow AGENTS.md.
+    (other / "AGENTS.override.md").unlink()
+    (other / "AGENTS.override.md").symlink_to("instructions.md")
+    for contents, expected_notice in ((None, False), (" \n", False), ("Use my instructions", True)):
+        if contents is not None:
+            (other / "instructions.md").write_text(contents, encoding="utf-8")
+        result = run([str(repo_root / "jstack"), "doctor", "--repo", str(other)], env=env)
+        check(f"doctor checks override link target {contents!r}", result.returncode == 0
+              and ("AGENTS.override.md" in result.stderr) == expected_notice, result.stderr)
 
     if install.returncode == 0:
         staged = run(["git", "add", "-A"], cwd=source, env=env)
@@ -148,13 +209,57 @@ with tempfile.TemporaryDirectory(prefix="jstack project clone ") as temporary:
 
             agents = clone / "AGENTS.md"
             claude_rule = clone / ".claude/rules/jstack-route.md"
-            route_marker = b"<!-- BEGIN jstack:route -->"
-            route_instruction = b"Start every engineering task in this repository with the `route` skill"
-            check("clone has shared startup instructions", agents.is_file()
-                  and route_instruction in agents.read_bytes())
-            check("clone has a Claude Code startup rule without CLAUDE.md",
-                  claude_rule.is_file() and route_instruction in claude_rule.read_bytes()
-                  and not (clone / "CLAUDE.md").exists())
+            agents_bytes = agents.read_bytes() if agents.is_file() else b""
+            claude_bytes = claude_rule.read_bytes() if claude_rule.is_file() else b""
+            shared_guidance = route_guidance(agents_bytes)
+            claude_guidance = claude_bytes.strip(b"\r\n")
+            guidance_lower = shared_guidance.lower()
+            check(
+                "shared and Claude startup guidance use the same copy",
+                shared_guidance
+                and shared_guidance == claude_guidance
+                and not (clone / "CLAUDE.md").exists(),
+            )
+            check(
+                "startup guidance points to the project-local route skill",
+                route_skill in shared_guidance and route_skill in claude_guidance,
+            )
+            check(
+                "startup guidance skips ordinary conversation and explicit other entry points",
+                b"ordinary conversation" in guidance_lower
+                and b"skip" in guidance_lower
+                and any(
+                    phrase in guidance_lower
+                    for phrase in (
+                        b"another workflow entry",
+                        b"another entry point",
+                        b"another skill",
+                        b"other workflow entry",
+                        b"other entry point",
+                        b"other skill",
+                        b"different workflow",
+                        b"different entry",
+                        b"different skill",
+                    )
+                ),
+            )
+            check(
+                "startup guidance has no slash-command menu",
+                re.search(
+                    rb"(?<![A-Za-z0-9_./])/(?:flow:[a-z-]+|skill:[a-z-]+|route|skills)"
+                    rb"(?![A-Za-z0-9_./:-])",
+                    shared_guidance,
+                )
+                is None,
+            )
+
+            settings = clone / ".pi/settings.json"
+            settings_text = settings.read_text(encoding="utf-8") if settings.is_file() else ""
+            check(
+                "default Pi project install has no delegation dependency",
+                pi_delegation_package not in settings_text,
+                settings_text,
+            )
 
             for harness in ("pi", "omp"):
                 extension = clone / f".{harness}/extensions/jstack-flow-gates.ts"
@@ -251,9 +356,10 @@ with tempfile.TemporaryDirectory(prefix="jstack project clone ") as temporary:
                 refresh = run([*cli, "refresh", "--repo", str(clone)], env=env)
                 check("refresh preserves user bytes and keeps one route block",
                       refresh.returncode == 0 and agents.read_bytes() == expected
-                      and expected.count(route_marker) == 1, refresh.stderr)
+                      and expected.count(route_begin) == 1, refresh.stderr)
 
-                modified = expected.replace(route_instruction, b"Edited route instructions")
+                expected_guidance = route_guidance(expected)
+                modified = expected.replace(expected_guidance, b"Edited route instructions", 1)
                 agents.write_bytes(modified)
                 for action in (["refresh", "--dry-run"], ["doctor"], ["uninstall", "--scope", "project"]):
                     result = run([*cli, *action, "--repo", str(clone)], env=env)
@@ -273,17 +379,82 @@ with tempfile.TemporaryDirectory(prefix="jstack project clone ") as temporary:
                       remaining.stderr)
 
                 header = b"\xef\xbb\xbf---\r\ndescription: Local instructions\r\n---\r\n"
-                long_document = header + user_text + b"\r\nKeep this instruction." * 2000
+                title = b"# Repository instructions"
+                long_document = header + b"\r\n" + title + b"\r\n\r\nKeep this instruction." * 2000
                 agents.write_bytes(long_document)
                 reinstall = run([*cli, "install", "--scope", "project", "--harnesses", "codex",
                                  "--repo", str(clone)], env=env)
-                check("install puts the route block after frontmatter and before the existing body",
-                      reinstall.returncode == 0
-                      and agents.read_bytes().startswith(header + route_marker)
-                      and agents.read_bytes().endswith(long_document[len(header):]), reinstall.stderr)
+                installed = agents.read_bytes() if reinstall.returncode == 0 else b""
+                title_at = installed.find(title)
+                block_at = installed.find(route_begin)
+                body_at = installed.find(b"Keep this instruction.")
+                check(
+                    "install keeps a leading title before the route block",
+                    reinstall.returncode == 0
+                    and installed.startswith(header)
+                    and title_at >= 0
+                    and title_at < block_at < body_at,
+                    reinstall.stderr,
+                )
                 remaining = run(uninstall, env=env)
-                check("uninstall restores a long preexisting document with frontmatter",
-                      remaining.returncode == 0 and agents.read_bytes() == long_document, remaining.stderr)
+                check(
+                    "uninstall restores a BOM, frontmatter, CRLF, and titled document byte for byte",
+                    remaining.returncode == 0 and agents.read_bytes() == long_document,
+                    remaining.stderr,
+                )
+
+                title_without_newline = header + b"\r\n# Repository instructions"
+                agents.write_bytes(title_without_newline)
+                reinstall = run([*cli, "install", "--scope", "project", "--harnesses", "codex",
+                                 "--repo", str(clone)], env=env)
+                installed = agents.read_bytes() if reinstall.returncode == 0 else b""
+                check(
+                    "install handles a CRLF title with no final newline",
+                    reinstall.returncode == 0
+                    and installed.startswith(title_without_newline)
+                    and route_begin in installed[len(title_without_newline):]
+                    and b"\n" not in installed.replace(b"\r\n", b""),
+                    reinstall.stderr,
+                )
+                remaining = run(uninstall, env=env)
+                check(
+                    "uninstall restores a CRLF title with no final newline byte for byte",
+                    remaining.returncode == 0 and agents.read_bytes() == title_without_newline,
+                    remaining.stderr,
+                )
+
+                for closer in (b"---", b"..."):
+                    frontmatter = b"---\ndescription: local\n" + closer
+                    agents.write_bytes(frontmatter)
+                    add = run([*cli, "install", "--scope", "project", "--harnesses", "codex",
+                               "--repo", str(clone)], env=env)
+                    check("keep frontmatter ending at EOF", add.returncode == 0 and
+                          agents.read_bytes().startswith(frontmatter + b"\n" + route_begin), add.stderr)
+                    remove = run(uninstall, env=env)
+                    check("restore frontmatter ending at EOF", remove.returncode == 0 and
+                          agents.read_bytes() == frontmatter, remove.stderr)
+
+                positioned_document = (
+                    header
+                    + b"\r\n# Repository instructions\r\n\r\nKeep the original body.\r\n"
+                )
+                agents.write_bytes(positioned_document)
+                reinstall = run([*cli, "install", "--scope", "project", "--harnesses", "codex",
+                                 "--repo", str(clone)], env=env)
+                installed = agents.read_bytes() if reinstall.returncode == 0 else b""
+                block_at = installed.find(route_begin)
+                before = installed[:block_at] + b"User preface before the block.\r\n\r\n"
+                expected = before + installed[block_at:] + b"User suffix after the block.\r\n"
+                agents.write_bytes(expected)
+                refresh = run([*cli, "refresh", "--repo", str(clone)], env=env)
+                check(
+                    "refresh preserves the existing managed block position",
+                    reinstall.returncode == 0
+                    and block_at > installed.find(b"# Repository instructions")
+                    and refresh.returncode == 0
+                    and agents.read_bytes() == expected,
+                    refresh.stderr,
+                )
 
 if failures:
     print(f"\n{len(failures)} project clone regression assertion(s) failed.", file=sys.stderr)
