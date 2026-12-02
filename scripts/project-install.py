@@ -7,6 +7,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -61,6 +62,14 @@ MISSING = object()
 
 class ProjectError(Exception):
     pass
+
+
+class TerminatedError(BaseException):
+    pass
+
+
+def _raise_terminated(signum, frame):
+    raise TerminatedError(f"收到信号 {signum}")
 
 
 def digest(data):
@@ -645,6 +654,8 @@ def apply_changes(repo, changes, dry):
     created = []
     applied = []
     recovery = set()
+    prev_term = signal.getsignal(signal.SIGTERM)
+    signal.signal(signal.SIGTERM, _raise_terminated)
     try:
         for rel, source in changes.items():
             target = checked_path(repo, rel)
@@ -666,7 +677,7 @@ def apply_changes(repo, changes, dry):
                 os.replace(target, temp / "old")
             if mode(temp / "new") is not None:
                 os.replace(temp / "new", target)
-    except (OSError, ProjectError, KeyboardInterrupt):
+    except (OSError, ProjectError, KeyboardInterrupt, TerminatedError):
         for target, temp, existed in reversed(applied):
             try:
                 if existed and mode(temp / "old") is None:
@@ -680,11 +691,12 @@ def apply_changes(repo, changes, dry):
                 print(f"! 无法恢复 {target}，备份留在 {temp}", file=sys.stderr)
         raise
     finally:
+        signal.signal(signal.SIGTERM, prev_term)
         for _, temp in prepared:
             if temp not in recovery:
-                shutil.rmtree(temp)
+                shutil.rmtree(temp, ignore_errors=True)
         for parent in reversed(created):
-            if not any(parent.iterdir()):
+            if parent.exists() and not any(parent.iterdir()):
                 parent.rmdir()
 
 
@@ -959,6 +971,9 @@ def main():
 if __name__ == "__main__":
     try:
         main()
+    except TerminatedError as exc:
+        print(f"jstack: {exc}", file=sys.stderr)
+        sys.exit(128 + signal.SIGTERM)
     except (ProjectError, OSError, KeyError, TypeError, ValueError) as exc:
         print(f"jstack: {exc}", file=sys.stderr)
         sys.exit(1)

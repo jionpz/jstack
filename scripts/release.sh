@@ -3,7 +3,9 @@ set -euo pipefail
 
 root=$1
 shift
+host=github.com
 repo=jionpz/jstack
+gh_repo="${host}/${repo}"
 
 die() {
 	printf 'jstack release: %s\n' "$*" >&2
@@ -28,9 +30,9 @@ tag="v${version}"
 
 require_candidate() {
 	local main ci
-	main=$(gh api "repos/$repo/git/ref/heads/main" --jq .object.sha)
+	main=$(gh api --hostname "$host" "repos/$repo/git/ref/heads/main" --jq .object.sha)
 	[ "$candidate" = "$main" ] || die "候选 $candidate 与官方 main $main 不一致"
-	ci=$(gh run list --repo "$repo" --workflow check.yml --commit "$candidate" \
+	ci=$(gh run list --repo "$gh_repo" --workflow check.yml --commit "$candidate" \
 		--branch main --event push --limit 1 --json status,conclusion \
 		--jq 'any(.[]; .status == "completed" and .conclusion == "success")')
 	[ "$ci" = true ] || die "官方 main 的候选提交尚未通过 CI"
@@ -38,7 +40,7 @@ require_candidate() {
 
 require_new_version() {
 	local published
-	published=$(gh api --paginate "repos/$repo/releases?per_page=100" \
+	published=$(gh api --hostname "$host" --paginate "repos/$repo/releases?per_page=100" \
 		--jq '.[] | select(.draft == false and .prerelease == false) | .tag_name')
 	printf '%s\n' "$published" | python3 -I -c '
 import re, sys
@@ -63,7 +65,7 @@ require_candidate
 require_new_version
 existing=$(git ls-remote "https://github.com/$repo.git" "refs/tags/$tag" "refs/tags/$tag^{}")
 if [ -z "$existing" ]; then
-	gh api --method POST "repos/$repo/git/refs" -f "ref=refs/tags/$tag" -f "sha=$candidate" >/dev/null
+	gh api --hostname "$host" --method POST "repos/$repo/git/refs" -f "ref=refs/tags/$tag" -f "sha=$candidate" >/dev/null
 else
 	commit=$(printf '%s\n' "$existing" | awk -v ref="refs/tags/$tag" '$2==ref {tag=$1} $2==ref"^{}" {peeled=$1} END {print (peeled ? peeled : tag)}')
 	[ "$commit" = "$candidate" ] || die "$tag 已指向其他提交，请选择新版本"
@@ -71,11 +73,13 @@ fi
 
 notes="验证提交：${candidate}。静态 CI、Claude Code 和 Pi smoke 已通过。"
 for harness in omp cursor codex; do
-	if grep -q "^! ${harness} smoke 未通过或未安装" "$smoke_log"; then
+	if grep -q "^✓ ${harness} smoke 通过$" "$smoke_log"; then
+		result="通过"
+	elif grep -q "^! ${harness} smoke 未通过或未安装" "$smoke_log"; then
 		result="未通过或未安装"
 	else
-		result="通过"
+		result="未运行"
 	fi
 	notes=$(printf '%s\n- %s smoke %s' "$notes" "$harness" "$result")
 done
-gh release create "$tag" --repo "$repo" --verify-tag --latest --generate-notes --notes "$notes"
+gh release create "$tag" --repo "$gh_repo" --verify-tag --latest --generate-notes --notes "$notes"

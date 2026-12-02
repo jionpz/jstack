@@ -105,6 +105,7 @@ if [ "${RELEASE_SMOKE_RESULT:-0}" -ne 0 ]; then
 	printf 'stub smoke failure\n' >&2
 	exit "$RELEASE_SMOKE_RESULT"
 fi
+printf '✓ omp smoke 通过\n'
 printf '! cursor smoke 未通过或未安装（尽力而为）\n'
 SH
 chmod +x "$BIN/git" "$BIN/gh" "$FIXTURE/jstack"
@@ -184,13 +185,15 @@ else
 	cat "$T/publish.err" >&2
 fi
 check "tag 写请求绑定完整候选 SHA" \
-	contains "gh-api-post api --method POST repos/jionpz/jstack/git/refs -f ref=refs/tags/v1.2.3 -f sha=$SHA" "$LOG"
+	contains "gh-api-post api --hostname github.com --method POST repos/jionpz/jstack/git/refs -f ref=refs/tags/v1.2.3 -f sha=$SHA" "$LOG"
 check "release 只到达 gh stub 模拟端点" \
-	contains "gh-release-create release create v1.2.3 --repo jionpz/jstack --verify-tag --latest --generate-notes" "$LOG"
+	contains "gh-release-create release create v1.2.3 --repo github.com/jionpz/jstack --verify-tag --latest --generate-notes" "$LOG"
 check "Git 远程查询由本地 stub 接管" \
 	contains "git ls-remote https://github.com/jionpz/jstack.git refs/tags/v1.2.3 refs/tags/v1.2.3^{}" "$LOG"
 check "没有真实 git 推送、clone 或 fetch" no_git_network_writes
-check "发布说明记录可选宿主的实际结果" contains "cursor smoke 未通过或未安装" "$LOG"
+check "发布说明记录通过的宿主" contains "omp smoke 通过" "$LOG"
+check "发布说明记录未通过或未安装的宿主" contains "cursor smoke 未通过或未安装" "$LOG"
+check "发布说明将缺少记录的宿主记为未运行" contains "codex smoke 未运行" "$LOG"
 
 if [ "$failures" -gt 0 ]; then
 	printf '%s 个 release 测试断言失败\n' "$failures" >&2
