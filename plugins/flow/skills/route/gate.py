@@ -12,6 +12,10 @@ import sys
 import tempfile
 from pathlib import Path
 
+_ROUTE_DIR = str(Path(__file__).resolve().parent)
+if _ROUTE_DIR not in sys.path:
+    sys.path.insert(0, _ROUTE_DIR)
+import contract
 import verify
 
 
@@ -228,8 +232,17 @@ def evaluate_gate(
     if start_tree or "verify" in trees or "review" in trees:
         current_tree = _current_tree(repo_dir)
 
+    lock_data: dict[str, object] | None = None
+    contract_err = ""
+    is_git_rc, is_git_out = _git(repo_dir, "rev-parse", "--is-inside-work-tree")
+    if is_git_rc == 0 and is_git_out == "true":
+        try:
+            lock_data = contract.enforce_contract(repo_dir, state_path.parent)
+        except contract.ContractError as exc:
+            contract_err = str(exc)
+
     changed = bool(start_tree and current_tree and start_tree != current_tree)
-    if not changed:
+    if not changed and not contract_err:
         if "execute" not in path or stage not in path or path.index(stage) < path.index("execute"):
             return {
                 "ok": True,
@@ -242,6 +255,8 @@ def evaluate_gate(
             }
 
     missing: list[str] = []
+    if contract_err:
+        missing.append(contract_err)
     evidence_stages: set[str] = state["evidence_stages"]  # type: ignore[assignment]
 
     if "verify" in path:
@@ -249,6 +264,11 @@ def evaluate_gate(
         if v_rc == 0:
             pass
         elif v_rc == verify.NO_COMMAND:
+            if lock_data and lock_data.get("requiredChecks"):
+                try:
+                    contract.check_receipt(repo_dir, pre_push=False, sessions_dir=state_path.parent)
+                except contract.ContractError as exc:
+                    missing.append(str(exc))
             recorded_verify = trees.get("verify", "")
             if recorded_verify and current_tree and recorded_verify != current_tree:
                 missing.append("verify 证据已过期：记录验证后代码有改动，重新 enter verify 并记录 evidence")

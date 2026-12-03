@@ -271,6 +271,11 @@ def receipt_result(record):
 
 
 def verify(repo, state, mode):
+    route_dir = str(Path(__file__).resolve().parent)
+    if route_dir not in sys.path:
+        sys.path.insert(0, route_dir)
+    import contract
+
     receipt = state.with_name(state.name + ".verify.json")
     lock = state.with_name(state.name + ".verify.lock")
     with lock.open("ab") as lock_file:
@@ -282,6 +287,10 @@ def verify(repo, state, mode):
 
         if not state.is_file():
             raise ValueError("阶段记录已清除")
+        try:
+            lock_data = contract.enforce_contract(repo, state.parent)
+        except contract.ContractError as error:
+            raise ValueError(str(error)) from None
         request = verification_request(repo, state)
         if request is None:
             return NO_COMMAND
@@ -289,8 +298,46 @@ def verify(repo, state, mode):
         if mode != "retry" and receipt.is_file():
             record = json.loads(receipt.read_text(encoding="utf-8"))
             if record.get("key") == key and not record.get("workspace_changed"):
+                if record.get("exit_code") == 0:
+                    try:
+                        contract.check_receipt(repo, pre_push=False, sessions_dir=state.parent)
+                    except contract.ContractError:
+                        contract.issue_receipt_from_records(
+                            repo,
+                            [{"cmd": request[0], "exitCode": 0, "durationMs": record.get("duration_ms", 0), "outputTail": ""}],
+                            lock_data=lock_data,
+                            sessions_dir=state.parent,
+                        )
                 return receipt_result(record)
         status, timed_out, duration_ms, tail = run_command(repo, *request)
+        records = [
+            {
+                "cmd": request[0],
+                "exitCode": status,
+                "durationMs": duration_ms,
+                "outputTail": "\n".join(tail.splitlines()[-15:]) if status == 0 else "",
+            }
+        ]
+        if status == 0 and lock_data:
+            for req_cmd in lock_data.get("requiredChecks") or []:
+                if req_cmd == request[0]:
+                    continue
+                rc_status, rc_timed_out, rc_dur, rc_tail = run_command(repo, req_cmd, request[1])
+                records.append(
+                    {
+                        "cmd": req_cmd,
+                        "exitCode": rc_status,
+                        "durationMs": rc_dur,
+                        "outputTail": "\n".join(rc_tail.splitlines()[-15:]) if rc_status == 0 else "",
+                    }
+                )
+                if rc_status != 0:
+                    status, timed_out, tail = rc_status, rc_timed_out, rc_tail
+                    break
+        try:
+            contract.enforce_contract(repo, state.parent)
+        except contract.ContractError as error:
+            raise ValueError(str(error)) from None
         changed = settings(repo) != request or snapshot(repo, *request)[0] != key
         record = {
             "key": key, "commit": commit, "dirty": dirty, "duration_ms": duration_ms,
@@ -302,6 +349,8 @@ def verify(repo, state, mode):
             json.dump(record, output, ensure_ascii=False)
             output.write("\n")
         os.replace(output.name, receipt)
+        if status == 0 and not changed:
+            contract.issue_receipt_from_records(repo, records, lock_data=lock_data, sessions_dir=state.parent)
         return receipt_result(record)
 
 

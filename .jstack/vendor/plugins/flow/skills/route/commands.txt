@@ -21,3 +21,5 @@ extra	resume [--repo <任务仓库目录>] --ticket <引用>	查找本仓库未�
 extra	resume [--repo <任务仓库目录>] <运行 ID> --from-session <旧会话 ID> --ticket <当前引用>	确认原会话已退出或交接后接管未结束运行
 core	pending "<PR URL> <还剩什么>"	记录 PR 合并后仍需补做的 archive 事项；无参时列出本仓库待补
 extra	settled <PR URL>	合并后归档做完，清除对应待补记录
+extra	contract lock|unlock|status|check [...]	管理仓外契约锁与变更范围校验
+extra	pre-push install|uninstall|status [--repo <目录>]	管理 Git pre-push 树哈希回执门禁
