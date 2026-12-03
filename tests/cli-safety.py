@@ -150,6 +150,7 @@ class CliSafetyTests(unittest.TestCase):
         checkout.mkdir()
         for rel in (
             "jstack",
+            "scripts",
             "SYNC-LOG.md",
             "upstream/pstack",
             "upstream/pstack.lock.json",
@@ -162,7 +163,7 @@ class CliSafetyTests(unittest.TestCase):
             dst = checkout / rel
             dst.parent.mkdir(parents=True, exist_ok=True)
             if src.is_dir():
-                shutil.copytree(src, dst)
+                shutil.copytree(src, dst, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
             else:
                 shutil.copy2(src, dst)
 
