@@ -291,24 +291,29 @@ def verify(repo, state, mode):
             lock_data = contract.enforce_contract(repo, state.parent)
         except contract.ContractError as error:
             raise ValueError(str(error)) from None
+        expected_lock_id = lock_data.get("lockId") if lock_data else None
+        expected_checks = list(lock_data.get("requiredChecks") or []) if lock_data else []
         request = verification_request(repo, state)
         if request is None:
             return NO_COMMAND
         key, commit, dirty = snapshot(repo, *request)
+        latest_receipt = contract.receipt_directory(repo, state.parent) / "latest.json"
         if mode != "retry" and receipt.is_file():
             record = json.loads(receipt.read_text(encoding="utf-8"))
-            if record.get("key") == key and not record.get("workspace_changed"):
-                if record.get("exit_code") == 0:
+            if (
+                record.get("key") == key
+                and not record.get("workspace_changed")
+                and record.get("contract_lock_id") == expected_lock_id
+                and record.get("required_checks", []) == expected_checks
+            ):
+                if record.get("exit_code") != 0:
+                    return receipt_result(record)
+                if latest_receipt.is_file():
                     try:
                         contract.check_receipt(repo, pre_push=False, sessions_dir=state.parent)
-                    except contract.ContractError:
-                        contract.issue_receipt_from_records(
-                            repo,
-                            [{"cmd": request[0], "exitCode": 0, "durationMs": record.get("duration_ms", 0), "outputTail": ""}],
-                            lock_data=lock_data,
-                            sessions_dir=state.parent,
-                        )
-                return receipt_result(record)
+                    except contract.ContractError as error:
+                        raise ValueError(str(error)) from None
+                    return receipt_result(record)
         status, timed_out, duration_ms, tail = run_command(repo, *request)
         records = [
             {
@@ -343,6 +348,8 @@ def verify(repo, state, mode):
             "key": key, "commit": commit, "dirty": dirty, "duration_ms": duration_ms,
             "exit_code": status, "timed_out": timed_out, "output_tail": tail if status else "",
             "workspace_changed": changed,
+            "contract_lock_id": expected_lock_id,
+            "required_checks": expected_checks,
         }
         with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=receipt.parent,
                                          prefix=receipt.name + ".", delete=False) as output:

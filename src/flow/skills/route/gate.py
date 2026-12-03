@@ -262,7 +262,11 @@ def evaluate_gate(
     if "verify" in path:
         v_rc, v_out = _run_verify(state_path, state, mode, fb)
         if v_rc == 0:
-            pass
+            if lock_data is not None:
+                try:
+                    contract.check_receipt(repo_dir, pre_push=False, sessions_dir=state_path.parent)
+                except contract.ContractError as exc:
+                    missing.append(str(exc))
         elif v_rc == verify.NO_COMMAND:
             if lock_data and lock_data.get("requiredChecks"):
                 try:

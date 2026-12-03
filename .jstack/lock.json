@@ -2,11 +2,11 @@
   "version": 2,
   "jstack": {
     "version": "0.1.1",
-    "commit": "1db0040f0c107ccbda8da0b44efda46a3d695c4d"
+    "commit": "fb6b3dc3a1c139c502a34e03806e064670639a5c"
   },
   "vendor": {
-    "tree": "674c0248cff2d4108097311c40d533aea20555b9745a5b6fa06a87e9fd3d56eb",
-    "integrity": "26dbdf7cedda2985d8a13aa9e08372b7711f504702e8d91c8c83fc74f9184be9"
+    "tree": "912020790309188a526af617a36c996ea68849ac5b8e59d96297307cb0e8cc03",
+    "integrity": "79d794eae25d6103c8709d7e809d884f7e715c97cfe2f3b1ff1d2200ec32ef7e"
   },
   "upstream": {
     "pstack": "b7b93c36be9bcc36a74db438e0fd385d660bc559",
@@ -24,7 +24,7 @@
       "version": "1.3.2+jstack.ea62521"
     },
     "flow": {
-      "version": "0.1.1+jstack.6cc78a4"
+      "version": "0.1.1+jstack.10252c4"
     }
   },
   "harnesses": {

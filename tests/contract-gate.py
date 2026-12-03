@@ -278,6 +278,51 @@ class ContractGateTests(unittest.TestCase):
         self.assertNotEqual(bad_hmac.returncode, 0)
         self.assertIn("HMAC", bad_hmac.stderr)
 
+        # Warm stage.sh verify cache BEFORE locking a failing required_checks contract (HEAD/tree unchanged) -> MUST NOT bypass!
+        run_cmd([str(JSTACK), "contract", "unlock", "--repo", str(repo)], env=env)
+        (repo / ".jstack/contract_fail.md").write_text(
+            "---\nallowed_globs:\n  - \"src/**\"\nrequired_checks:\n  - \"python3 -c 'import sys; sys.exit(7)'\"\n---\n",
+            encoding="utf-8",
+        )
+        run_cmd(["git", "-C", str(repo), "add", ".jstack/contract_fail.md"])
+        run_cmd(["git", "-C", str(repo), "commit", "-qm", "add failing contract before warm cache"])
+
+        sid = "cache-bypass-sid"
+        s_env = self._with_env({"CLAUDE_CODE_SESSION_ID": sid, "JSTACK_REPO": str(repo)})
+        self.assertEqual(run_cmd([str(STAGE_SH), "start", "execute,verify"], cwd=repo, env=s_env).returncode, 0)
+        self.assertEqual(run_cmd([str(STAGE_SH), "enter", "verify"], cwd=repo, env=s_env).returncode, 0)
+        self.assertEqual(run_cmd([str(STAGE_SH), "verify"], cwd=repo, env=s_env).returncode, 0)
+
+        self.assertEqual(
+            run_cmd([str(JSTACK), "contract", "lock", str(repo / ".jstack/contract_fail.md"), "--repo", str(repo)], env=env).returncode,
+            0,
+        )
+        cached_verify = run_cmd([str(STAGE_SH), "verify"], cwd=repo, env=s_env)
+        self.assertNotEqual(cached_verify.returncode, 0)
+        self.assertIn("退出码 7", cached_verify.stdout + cached_verify.stderr)
+        cached_gate = run_cmd([str(STAGE_SH), "gate"], cwd=repo, env=s_env)
+        self.assertNotEqual(cached_gate.returncode, 0)
+
+        # Passing contract via stage.sh verify, then tamper latest.json HMAC -> stage.sh gate MUST NOT heal it!
+        (repo / ".jstack/contract_fail.md").write_text(
+            "---\nallowed_globs:\n  - \"src/**\"\nrequired_checks:\n  - \"python3 -c 'print(123)'\"\n---\n",
+            encoding="utf-8",
+        )
+        run_cmd(["git", "-C", str(repo), "add", ".jstack/contract_fail.md"])
+        run_cmd(["git", "-C", str(repo), "commit", "-qm", "add passing contract"])
+        self.assertEqual(
+            run_cmd([str(JSTACK), "contract", "lock", str(repo / ".jstack/contract_fail.md"), "--repo", str(repo)], env=env).returncode,
+            0,
+        )
+        self.assertEqual(run_cmd([str(STAGE_SH), "verify"], cwd=repo, env=s_env).returncode, 0)
+        tampered = json.loads(latest.read_text(encoding="utf-8"))
+        tampered["commands"][0]["cmd"] = "echo forged"
+        latest.write_text(json.dumps(tampered), encoding="utf-8")
+        gate_tamper = run_cmd([str(STAGE_SH), "gate"], cwd=repo, env=s_env)
+        self.assertNotEqual(gate_tamper.returncode, 0)
+        self.assertIn("HMAC", gate_tamper.stdout)
+        self.assertEqual(json.loads(latest.read_text(encoding="utf-8"))["commands"][0]["cmd"], "echo forged")
+
     def test_pre_push_end_to_end_and_worktrees(self) -> None:
         repo = self.base / "repo-push"
         remote = self.base / "origin.git"
@@ -348,6 +393,29 @@ class ContractGateTests(unittest.TestCase):
         run_cmd(["git", "-C", str(repo), "commit", "-qm", "pay returns 4"])
         push_ok2 = run_cmd(["git", "-C", str(repo), "push", "origin", "feat/ok"], env=env)
         self.assertEqual(push_ok2.returncode, 0, push_ok2.stderr)
+
+        # Untracked .jstack/scratch/task-contract.md: verify -> commit code -> push MUST succeed, and tampering still caught!
+        (repo / ".jstack/scratch").mkdir(parents=True, exist_ok=True)
+        scratch_contract = repo / ".jstack/scratch/task-contract.md"
+        scratch_contract.write_text(
+            "---\nallowed_globs:\n  - \"src/billing/**\"\nrequired_checks:\n  - \"python3 tests/billing/test_core.py\"\n---\n",
+            encoding="utf-8",
+        )
+        self.assertEqual(
+            run_cmd([str(JSTACK), "contract", "lock", str(scratch_contract), "--repo", str(repo)], env=env).returncode,
+            0,
+        )
+        (repo / "src/billing/core.py").write_text("def pay():\n    return 5\n", encoding="utf-8")
+        self.assertEqual(run_cmd([str(JSTACK), "verify", "--repo", str(repo)], env=env).returncode, 0)
+        run_cmd(["git", "-C", str(repo), "add", "src/billing/core.py"])
+        run_cmd(["git", "-C", str(repo), "commit", "-qm", "pay returns 5"])
+        push_scratch = run_cmd(["git", "-C", str(repo), "push", "origin", "feat/ok"], env=env)
+        self.assertEqual(push_scratch.returncode, 0, push_scratch.stdout + push_scratch.stderr)
+        scratch_contract.write_text("---\nallowed_globs:\n  - \"**\"\n---\n", encoding="utf-8")
+        tamper_check = run_cmd([str(JSTACK), "contract", "check", "--repo", str(repo)], env=env)
+        self.assertNotEqual(tamper_check.returncode, 0)
+        self.assertIn("CONTRACT_TAMPERED", tamper_check.stderr)
+        self.assertEqual(run_cmd([str(JSTACK), "contract", "unlock", "--repo", str(repo)], env=env).returncode, 0)
 
         # Tag push and remote branch deletion MUST BE ALLOWED even on dirty unverified tree!
         (repo / "src/billing/core.py").write_text("def pay():\n    return 999\n", encoding="utf-8")

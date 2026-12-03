@@ -387,6 +387,25 @@ def _changed_files_union(worktree_root: Path, base_commit: str) -> set[str]:
     return paths
 
 
+def _ensure_scratch_excluded(worktree_root: Path, rel_path: str) -> None:
+    """Keep untracked jstack scratch/run contract drafts out of git write-tree snapshots."""
+    for prefix in (".jstack/scratch/", ".jstack/run/"):
+        if not rel_path.startswith(prefix):
+            continue
+        tracked = _run_git(worktree_root, "ls-files", "-z", "--", prefix.rstrip("/"), check=False)
+        if tracked.returncode == 0 and tracked.stdout:
+            return
+        exclude_path = resolve_git_common_dir(worktree_root) / "info" / "exclude"
+        exclude_path.parent.mkdir(parents=True, exist_ok=True)
+        existing = exclude_path.read_text(encoding="utf-8", errors="replace") if exclude_path.exists() else ""
+        lines = existing.splitlines()
+        if prefix in lines or prefix.rstrip("/") in lines:
+            return
+        sep = "" if (not existing or existing.endswith("\n")) else "\n"
+        _atomic_write_text(exclude_path, f"{existing}{sep}{prefix}\n", mode=0o644)
+        return
+
+
 def lock_contract(
     repo: Path | str | None,
     contract_file: Path | str,
@@ -432,6 +451,7 @@ def lock_contract(
     payload["hmac"] = _sign_payload(payload, root)
     lock_file = contract_lock_path(worktree_root, sessions_dir)
     _atomic_write_text(lock_file, json.dumps(payload, ensure_ascii=False, indent=2) + "\n", mode=0o600)
+    _ensure_scratch_excluded(worktree_root, rel_path)
     return lock_file, payload
 
 
