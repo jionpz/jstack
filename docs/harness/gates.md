@@ -2,7 +2,7 @@
 
 flow 的 hook 只有两类：阶段提示和 Stop 证据检查，共用 `src/flow/hooks/` 与 `lib.sh`。命令权限不在 flow 里拦截，由 harness 的原生权限、沙箱和资源侧策略负责（ADR-0010，接线见[命令权限](permissions.md)）。
 
-本文件记录每个 harness 能承载哪些门禁、怎么接、哪些地方降级。Codex 的两个门禁也已接：项目级安装把 hooks 写进 `.codex/hooks.json`；它的 hooks 默认要信任后才执行，非交互运行要加 `--dangerously-bypass-hook-trust`。Workloop 的会话 id 已接，但平台没有 Stop hook，门禁只能降级为 agent 自检。
+本文件记录每个 harness 能承载哪些门禁、怎么接、哪些地方降级。Codex 的两个门禁也已接：项目级安装把 hooks 写进 `.codex/hooks.json`；它的 hooks 默认要信任后才执行，非交互运行要加 `--dangerously-bypass-hook-trust`。
 
 ## 能力矩阵
 
@@ -39,14 +39,12 @@ flow 的 hook 只有两类：阶段提示和 Stop 证据检查，共用 `src/flo
 4. `CLAUDE_CODE_SESSION_ID`
 5. `CURSOR_CONVERSATION_ID`
 6. `CODEX_SESSION_ID`
-7. `WORKLOOP_SESSION_ID`
 
 - Claude Code 在 shell 里导出 `CLAUDE_CODE_SESSION_ID`，hook 输入里也带 `session_id`。
 - Cursor 导出 `CURSOR_CONVERSATION_ID`，hook 输入里是 `conversation_id`。
 - Pi 给 bash 工具注入 `PI_SESSION_ID`；扩展用 `ctx.sessionManager.getSessionId()` 调 hook。
 - OMP 不向 shell 注入会话 id。`extensions/omp.ts` 在 `session_start` / `session_switch` 把根会话 id 写进进程环境 `JSTACK_SESSION_ID`，子 shell 继承。子 agent 会话不写，继承根会话的 id。
 - Codex 给 `shell` 工具的环境导出 `CODEX_SESSION_ID`，hook 输入里也带同值 `session_id`。
-- Workloop 沙箱的 shell 环境里有 `WORKLOOP_SESSION_ID`；`stage.sh` 能记阶段和证据。
 
 ## 阶段证据与完成条件
 
@@ -62,18 +60,17 @@ flow 的 hook 只有两类：阶段提示和 Stop 证据检查，共用 `src/flo
 
 配置 `verify.command` 的仓库需要 Python 3。Stop 启动验证并最多等待 4 秒，长命令继续执行至仓库配置的 `verify.timeout_s`。用 `stage.sh verify` 等待同一次验证，或用 `--retry` 重试瞬时失败。`stage.sh end` 同样检查结果。回执包含提交、Git 工作区是否有改动、退出码和耗时。提交、暂存区、受 Git 跟踪的工作区内容、非忽略的未跟踪文件或验证配置变化时，重新执行验证。
 
-Stop 超出宿主的续跑次数后可能放行对话，`stage.sh end` 仍要求当前验证通过。Workloop 可显式执行 `stage.sh verify`。
+Stop 超出宿主的续跑次数后可能放行对话，`stage.sh end` 仍要求当前验证通过。
 
 1. **Pi 的 Stop 门禁每条用户消息最多拦 3 次**：Pi 没有 harness 维护的 `stop_hook_active`，扩展自己计数；模型硬顶着不记证据时第 4 次放行，用户发新消息或门禁满足时清零。
 2. **Cursor 的 Stop 门禁拿不到最后一条回复**：只能检查是否有排队问题；`loop_limit` 3 兜底。
 3. **OMP 扩展缺失时门禁不生效**：用户级检查 `~/.omp/agent/extensions/jstack-flow-gates.ts`，项目级检查 `.omp/extensions/jstack-flow-gates.ts`。入口缺失或未加载时，`stage.sh` 打印“这个 harness 没有会话 id”。
 4. **子 agent 只共享阶段记录，不共享执行权**：Pi / OMP 的扩展跳过 `parentSession` 非空会话的提示和 Stop 门禁；`stage.sh` 收到 `JSTACK_SUBAGENT_ID` 也直接拒绝写入。子代理 shell 可能继承根会话 id，经过 wrapper 或间接脚本仍可能改动状态；主会话必须亲自读取子代理结果、重新验证并记录阶段凭据。真正的隔离要靠文件访问权限或独立容器。
 5. **Codex 的 hooks 要先信任**：交互式会话首次会要求同意；`codex exec` 不加 `--dangerously-bypass-hook-trust` 就静默跳过未信任的 hooks。
-6. **Workloop 两个门禁都不强制**：Workloop 没有 Stop hook，也没有已知的扩展点。`stage.sh start` 会打印未强制提示；agent 结束前自己运行 `stage.sh show` 核对证据，收尾摘要写明未强制。这是自检，不是门禁。
 
 ## 收尾报告
 
-route 的收尾摘要始终包含“门禁”一行：提示注入按是否收到本会话标记写“已观测/未观测”；Stop 只有 harness 实际执行过才写“已观测”，否则写“未验证”。没有会话 id、入口缺失、hooks 未信任、Workloop 都按实际状态写，不靠配置文件推断。
+route 的收尾摘要始终包含“门禁”一行：提示注入按是否收到本会话标记写“已观测/未观测”；Stop 只有 harness 实际执行过才写“已观测”，否则写“未验证”。没有会话 id、入口缺失、hooks 未信任都按实际状态写，不靠配置文件推断。
 
 ## 验证
 

@@ -20,7 +20,7 @@ All `stage.sh` subcommands live in [commands.txt](commands.txt) (single source f
 ## Harness Gates & Reporting Honesty
 
 - A session ID or hook config file alone never proves gates ran. Report prompt injection as `observed` only if `jstack 提示门禁注入：session=<id>` appeared in injected context for this session; otherwise `unobserved`.
-- Report Stop as `observed` only if the harness actually enforced it; otherwise `unverified`. A missing session ID means tracking is inactive; Workloop must always be reported as `unenforced` (check `stage.sh show` yourself before ending).
+- Report Stop as `observed` only if the harness actually enforced it; otherwise `unverified`. A missing session ID means tracking is inactive.
 - Delegated workers return results to the main session and must not run `stage.sh start`, `stage.sh end`, or `stage.sh evidence` to mutate parent state (`JSTACK_SUBAGENT_ID` is rejected). Keep main session responsible for recording results.
 
 ## Custom `stages_file`

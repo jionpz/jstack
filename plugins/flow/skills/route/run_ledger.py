@@ -39,7 +39,6 @@ SESSION_ENV_ORDER = (
     "CLAUDE_CODE_SESSION_ID",
     "CURSOR_CONVERSATION_ID",
     "CODEX_SESSION_ID",
-    "WORKLOOP_SESSION_ID",
 )
 
 SUBAGENT_RUN_COMMANDS = {
@@ -522,14 +521,14 @@ def _print_usage(commands_file: Path, code: int) -> int:
     return code
 
 
-def _resolve_session_from_env(explicit_session: str | None) -> tuple[str | None, bool]:
+def _resolve_session_from_env(explicit_session: str | None) -> str | None:
     if explicit_session:
-        return explicit_session, False
+        return explicit_session
     for name in SESSION_ENV_ORDER:
         val = os.environ.get(name, "")
         if val:
-            return val, (name == "WORKLOOP_SESSION_ID")
-    return None, False
+            return val
+    return None
 
 
 def _find_session_by_run(state_dir: Path, run_id: str) -> Path | None:
@@ -571,7 +570,6 @@ def _cmd_start(
     state_file: Path,
     state_dir: Path,
     default_stages: Path,
-    is_workloop: bool,
 ) -> int:
     size = os.environ.get("JSTACK_SIZE") or "-"
     ticket = os.environ.get("JSTACK_TICKET") or ""
@@ -710,11 +708,6 @@ def _cmd_start(
         _write_active_snapshot(state_file, state_dir)
 
         print(f"jstack: 阶段路径 {path_str.replace(',', ' → ')}，当前阶段 {first_stage}")
-        if is_workloop:
-            print(
-                "jstack: Workloop 没有 Stop hook，门禁未强制。结束前自己运行 stage.sh show 核对证据，"
-                "并在收尾摘要的门禁一行写明“本会话阶段门禁未强制（Workloop）”"
-            )
         if pending_path.is_file() and pending_path.stat().st_size > 0:
             pending_lines = _read_lines(pending_path)
             print(
@@ -1413,7 +1406,6 @@ def main(argv: list[str] | None = None) -> int:
             return _cmd_events(rest, state_dir, explicit_run, None)
 
         state_file: Path | None = None
-        is_workloop = False
         if explicit_run:
             if not _safe_id(explicit_run):
                 raise LedgerError(f"运行 ID 不能用作文件名：{explicit_run}")
@@ -1423,7 +1415,7 @@ def main(argv: list[str] | None = None) -> int:
             if actor and cmd in MUTATING_COMMANDS and cmd not in SUBAGENT_RUN_COMMANDS:
                 raise LedgerError("子代理不能执行该生命周期命令；请交给主会话")
         else:
-            sid, is_workloop = _resolve_session_from_env(explicit_session)
+            sid = _resolve_session_from_env(explicit_session)
             if not sid:
                 print("jstack: 这个 harness 没有会话 id，阶段门禁不生效")
                 return 0
@@ -1441,7 +1433,7 @@ def main(argv: list[str] | None = None) -> int:
                 os.environ["JSTACK_REPO"] = recorded_repo
 
         if cmd == "start":
-            return _cmd_start(rest, state_file, state_dir, default_stages, is_workloop)
+            return _cmd_start(rest, state_file, state_dir, default_stages)
         if cmd == "enter":
             return _cmd_enter(rest, state_file, state_dir)
         if cmd == "size":

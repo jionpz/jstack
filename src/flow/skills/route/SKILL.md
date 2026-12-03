@@ -61,7 +61,7 @@ Pass a Markdown excerpt (`## 目标`, `## 状态`, `## 改动`, `## 需要你处
 验证：<commands run and observed output>
 采用的默认决定：<every stage.sh default with reason; 无 if none>
 需要你处理：<every queued question and needs-human ticket; 无 if none>
-门禁：<prompt injection: observed/unobserved; Stop: actually observed/unverified; inactive if no session id; Workloop: unenforced>
+门禁：<prompt injection: observed/unobserved; Stop: actually observed/unverified; inactive if no session id>
 ```
 
 Never report `PR-ready` without green CI on the inspected head, or `done` while a PR or after-merge archive is open.

@@ -69,7 +69,6 @@ class RunLedgerTests(unittest.TestCase):
             "CLAUDE_CODE_SESSION_ID",
             "CURSOR_CONVERSATION_ID",
             "CODEX_SESSION_ID",
-            "WORKLOOP_SESSION_ID",
         ):
             env.pop(key, None)
         if sid:

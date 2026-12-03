@@ -6,7 +6,7 @@ set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd -P)
 T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
-unset JSTACK_SESSION_ID PI_SESSION_ID CLAUDE_CODE_SESSION_ID CURSOR_CONVERSATION_ID CODEX_SESSION_ID WORKLOOP_SESSION_ID JSTACK_NO_JQ JSTACK_STAGES_FILE JSTACK_REPO
+unset JSTACK_SESSION_ID PI_SESSION_ID CLAUDE_CODE_SESSION_ID CURSOR_CONVERSATION_ID CODEX_SESSION_ID JSTACK_NO_JQ JSTACK_STAGES_FILE JSTACK_REPO
 export CLAUDE_PLUGIN_ROOT="$ROOT/plugins/flow" JSTACK_STATE_DIR="$T/state"
 SID=test-session-0001
 ST="$CLAUDE_PLUGIN_ROOT/skills/route/stage.sh"
@@ -145,8 +145,6 @@ t "stage.sh 在 Cursor 会话里用 CURSOR_CONVERSATION_ID" sh -c 'CURSOR_CONVER
 t "stage.sh 在 Pi 会话里用 PI_SESSION_ID" sh -c 'PI_SESSION_ID=pi-session "$1" "$2" start execute >/dev/null && [ -f "$3/pi-session" ]' _ "$BASH" "$ST" "$JSTACK_STATE_DIR"
 t "stage.sh 在 OMP 会话里用 JSTACK_SESSION_ID" sh -c 'JSTACK_SESSION_ID=omp-session "$1" "$2" start execute >/dev/null && [ -f "$3/omp-session" ]' _ "$BASH" "$ST" "$JSTACK_STATE_DIR"
 t "stage.sh 在 Codex 会话里用 CODEX_SESSION_ID" sh -c 'CODEX_SESSION_ID=codex-session "$1" "$2" start execute >/dev/null && [ -f "$3/codex-session" ]' _ "$BASH" "$ST" "$JSTACK_STATE_DIR"
-t "stage.sh 在 Workloop 会话里用 WORKLOOP_SESSION_ID 并提示未强制" sh -c 'WORKLOOP_SESSION_ID=workloop-session "$1" "$2" start execute | grep -q "门禁未强制" && [ -f "$3/workloop-session" ]' _ "$BASH" "$ST" "$JSTACK_STATE_DIR"
-t "stage.sh 在其他 harness 不提示 Workloop 未强制" sh -c '! PI_SESSION_ID=pi-other WORKLOOP_SESSION_ID=w "$1" "$2" start execute | grep -q "门禁未强制"' _ "$BASH" "$ST" "$JSTACK_STATE_DIR"
 t "stage.sh 的会话 id 依次取 JSTACK_SESSION_ID、PI_SESSION_ID、Claude、Cursor" sh -c 'JSTACK_SESSION_ID=omp-session PI_SESSION_ID=pi-session CLAUDE_CODE_SESSION_ID=$4 CURSOR_CONVERSATION_ID=$4 "$1" "$2" start execute >/dev/null && [ -f "$3/omp-session" ]' _ "$BASH" "$ST" "$JSTACK_STATE_DIR" "$SID"
 rm -f "$JSTACK_STATE_DIR/cursor-session" "$JSTACK_STATE_DIR/pi-session" "$JSTACK_STATE_DIR/omp-session"
 t "stage.sh start 不认识的阶段时失败" not stage start execute,deploy
