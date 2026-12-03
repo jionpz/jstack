@@ -239,6 +239,42 @@ class RunsCliTests(unittest.TestCase):
         if not existed:
             self.assertFalse(route_pycache.exists(), "managed-export.py unexpectedly created __pycache__")
 
+    def test_smoke_run_settle_grace(self) -> None:
+        smoke_sh = REPO / "scripts" / "jstack-smoke.sh"
+        script = (
+            'say() { printf "%s\\n" "$*"; }\n'
+            f'source "{smoke_sh}"\n'
+            'out="$1"; line="$2"\n'
+            'smoke_run "settle-test" "$out" /bin/bash -c \'printf "%s\\n" "$1"; exec sleep 30\' _ "$line"\n'
+        )
+        ok_out = self.root / "settled.out"
+        env_ok = os.environ.copy()
+        env_ok.update({
+            "SMOKE_SETTLE_LINE": '{"type":"agent_settled","aborted":false}',
+            "JSTACK_SMOKE_SETTLE_GRACE": "1",
+            "JSTACK_SMOKE_TIMEOUT": "15",
+        })
+        res_ok = subprocess.run(
+            ["/bin/bash", "-c", script, "_", str(ok_out), '{"type":"agent_settled","aborted":false}'],
+            env=env_ok, capture_output=True, text=True, timeout=12, check=False,
+        )
+        self.assertEqual(res_ok.returncode, 0, res_ok.stdout + res_ok.stderr)
+        self.assertEqual(ok_out.read_text(encoding="utf-8").strip(), '{"type":"agent_settled","aborted":false}')
+
+        timeout_out = self.root / "aborted.out"
+        env_timeout = os.environ.copy()
+        env_timeout.update({
+            "SMOKE_SETTLE_LINE": '{"type":"agent_settled","aborted":false}',
+            "JSTACK_SMOKE_SETTLE_GRACE": "1",
+            "JSTACK_SMOKE_TIMEOUT": "2",
+        })
+        res_timeout = subprocess.run(
+            ["/bin/bash", "-c", script, "_", str(timeout_out), '{"type":"agent_settled","aborted":true}'],
+            env=env_timeout, capture_output=True, text=True, timeout=12, check=False,
+        )
+        self.assertNotEqual(res_timeout.returncode, 0)
+        self.assertIn("超时", res_timeout.stdout)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

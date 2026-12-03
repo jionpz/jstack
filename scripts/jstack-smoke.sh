@@ -4,14 +4,17 @@
 # 跑一条 headless 命令，把完整 JSON 留在 $2，失败时打印 stderr 末尾。
 smoke_run() {
 	local label=$1 out=$2 limit=${JSTACK_SMOKE_TIMEOUT:-600} pid wd rc=0 deadline
+	local settle=${SMOKE_SETTLE_LINE:-} grace=${JSTACK_SMOKE_SETTLE_GRACE:-5}
 	shift 2
-	rm -f "$out.timeout"
+	rm -f "$out.timeout" "$out.settled"
 	"$@" </dev/null >"$out" 2>"$out.err" &
 	pid=$!
 	deadline=$(($(date +%s) + limit))
 	(
+		local last_size=0 settled_at=0 cur_size=0 now=0 last_line=
 		while kill -0 "$pid" 2>/dev/null; do
-			if [ "$(date +%s)" -ge "$deadline" ]; then
+			now=$(date +%s)
+			if [ "$now" -ge "$deadline" ]; then
 				: >"$out.timeout"
 				kill -TERM "$pid" 2>/dev/null || true
 				for _ in 1 2 3 4 5 6 7 8 9 10; do
@@ -20,6 +23,30 @@ smoke_run() {
 				done
 				kill -KILL "$pid" 2>/dev/null || true
 				exit 0
+			fi
+			if [ -n "$settle" ] && [ -s "$out" ]; then
+				cur_size=$(wc -c <"$out" | tr -d ' ')
+				if [ "$cur_size" -eq "$last_size" ]; then
+					last_line=$(tail -n 1 "$out" 2>/dev/null || true)
+					if [ "$last_line" = "$settle" ]; then
+						[ "$settled_at" -gt 0 ] || settled_at=$now
+						if [ $((now - settled_at)) -ge "$grace" ]; then
+							: >"$out.settled"
+							kill -TERM "$pid" 2>/dev/null || true
+							for _ in 1 2 3 4 5; do
+								kill -0 "$pid" 2>/dev/null || exit 0
+								sleep 1
+							done
+							kill -KILL "$pid" 2>/dev/null || true
+							exit 0
+						fi
+					else
+						settled_at=0
+					fi
+				else
+					last_size=$cur_size
+					settled_at=0
+				fi
 			fi
 			sleep 1
 		done
@@ -30,6 +57,9 @@ smoke_run() {
 	if [ -e "$out.timeout" ]; then
 		say "✗ ${label} 超时（${limit} 秒）"
 		return 1
+	fi
+	if [ -e "$out.settled" ]; then
+		return 0
 	fi
 	[ "$rc" -ne 0 ] || return 0
 	say "✗ $label 运行失败"
@@ -43,7 +73,8 @@ local_providers() { bash "$ROOT/plugins/flow/skills/route/locate.sh" | cut -f1; 
 # 在全新项目里运行；保留用户的模型凭据，入口和状态来自项目安装。
 # Pi 的非交互会话需要 --approve 才加载刚安装到临时项目的扩展和 agents。
 smoke_project() { # <pi|omp>
-	local h=$1 dir="$WORK/smoke/$1/project with spaces" out session state stage prompt text rc=0
+	local h=$1 dir="$WORK/smoke/$1/project with spaces" out session state stage prompt text rc=0 pi_model_args=()
+	[ -z "${JSTACK_SMOKE_PI_MODEL:-}" ] || pi_model_args=(--model "$JSTACK_SMOKE_PI_MODEL")
 	mkdir -p "$dir"
 	dir=$(cd "$dir" && pwd -P) || return 1
 	if ! install_project "$dir" 0 "$h" auto >"$WORK/smoke/$h/project-install.log" 2>&1; then
@@ -58,7 +89,7 @@ smoke_project() { # <pi|omp>
 	out="$dir/gates.jsonl"
 	prompt="Run bash: \"$stage\" start execute,verify. Stop without recording evidence."
 	if [ "$h" = pi ]; then
-		set -- pi -p --approve --session-dir "$session" --no-context-files --mode json "$prompt"
+		set -- pi -p ${pi_model_args[@]+"${pi_model_args[@]}"} --approve --session-dir "$session" --no-context-files --mode json "$prompt"
 	else
 		set -- omp -p --session-dir "$session" --mode json --auto-approve --tools=bash "$prompt"
 	fi
@@ -74,7 +105,7 @@ smoke_project() { # <pi|omp>
 	# 第二轮必须复用同一会话：before_agent_start 才能注入第一轮写下的阶段。
 	out="$dir/prompt.jsonl"
 	if [ "$h" = pi ]; then
-		set -- pi -p --approve --session-dir "$session" --continue --no-context-files --mode json "Reply PROJECT-PROMPT-OK and stop. Do not record evidence."
+		set -- pi -p ${pi_model_args[@]+"${pi_model_args[@]}"} --approve --session-dir "$session" --continue --no-context-files --mode json "Reply PROJECT-PROMPT-OK and stop. Do not record evidence."
 	else
 		set -- omp -p --session-dir "$session" --continue --mode json --auto-approve --tools=bash "Reply PROJECT-PROMPT-OK and stop. Do not record evidence."
 	fi
@@ -94,12 +125,13 @@ smoke_project() { # <pi|omp>
 
 smoke_pi() {
 	command -v pi >/dev/null || { say "- 没找到 Pi CLI，跳过 Pi smoke"; return 0; }
-	local dir="$WORK/smoke/pi" out skills s rc=0 bad=0 prompt
+	local dir="$WORK/smoke/pi" out skills s rc=0 bad=0 prompt pi_model_args=()
+	[ -z "${JSTACK_SMOKE_PI_MODEL:-}" ] || pi_model_args=(--model "$JSTACK_SMOKE_PI_MODEL")
 	mkdir -p "$dir"
 	smoke_project pi || rc=1
 	# 1. 系统提示里的 skill 目录：pstack 的 setup-pstack、spec 的 grilling、flow 的 route。
 	out="$dir/catalog.jsonl"
-	smoke_run "Pi skill catalog" "$out" pi -p --no-session --no-context-files --mode json "List the names of skills available to you that are named setup-pstack, grilling, or route, then stop." || return 1
+	smoke_run "Pi skill catalog" "$out" pi -p ${pi_model_args[@]+"${pi_model_args[@]}"} --no-session --no-context-files --mode json "List the names of skills available to you that are named setup-pstack, grilling, or route, then stop." || return 1
 	skills=$(jq -r 'select(.type=="message_end" and .message.role=="system") | .message.sections.skills // empty' "$out")
 	for s in setup-pstack grilling route; do
 		if ! grep -q "<name>$s</name>" <<<"$skills"; then
@@ -110,7 +142,7 @@ smoke_pi() {
 	[ "$bad" -eq 0 ] && say "✓ Pi: 系统提示包含 pstack/spec/flow 的 skills"
 	# 2. 隐藏入口：pstack 的入口 skill 都是 disable-model-invocation，用 /skill: 显式加载。
 	out="$dir/hidden.jsonl"
-	if smoke_run "Pi /skill:poteto-mode" "$out" pi -p --no-session --no-context-files --no-tools --mode json "/skill:poteto-mode 只回复 PI-SKILL-OK 并停止。"; then
+	if smoke_run "Pi /skill:poteto-mode" "$out" pi -p ${pi_model_args[@]+"${pi_model_args[@]}"} --no-session --no-context-files --no-tools --mode json "/skill:poteto-mode 只回复 PI-SKILL-OK 并停止。"; then
 		if grep -q 'poteto-mode/SKILL.md' "$out" && grep -q 'PI-SKILL-OK' "$out"; then
 			say "✓ Pi: /skill:poteto-mode 加载了隐藏入口"
 		else
@@ -122,7 +154,7 @@ smoke_pi() {
 	fi
 	# 3. route 在 Pi 安装树下运行 locate.sh。
 	out="$dir/route.jsonl"
-	if smoke_run "Pi /skill:route" "$out" pi -p --no-session --no-context-files --mode json "/skill:route 只运行 locate.sh 并列出它打印的全部提供者，然后停止。"; then
+	if smoke_run "Pi /skill:route" "$out" pi -p ${pi_model_args[@]+"${pi_model_args[@]}"} --no-session --no-context-files --mode json "/skill:route 只运行 locate.sh 并列出它打印的全部提供者，然后停止。"; then
 		skills=$(jq -r 'select(.type=="tool_execution_end" and .toolName=="bash") | .result.content[]?.text' "$out" 2>/dev/null || true)
 		bad=0
 		for s in $(local_providers); do
@@ -135,10 +167,11 @@ smoke_pi() {
 	else
 		rc=1
 	fi
-	# 4. pstack 的 poteto-agent 后台派发。
+	# 4. pstack 的 poteto-agent 后台派发（@tintinweb/pi-subagents 在 agent_settled 后可能留句柄未退出）。
 	out="$dir/subagent.jsonl"
 	prompt="Use the Agent tool exactly once with subagent_type \"poteto-agent\", description \"smoke\", prompt \"Read $ROOT/README.md and reply with its first line. Do not edit files.\" Then call get_subagent_result with wait true and report the result. Stop."
-	if smoke_run "Pi poteto-agent" "$out" pi -p --no-session --no-context-files --mode json "$prompt"; then
+	if SMOKE_SETTLE_LINE='{"type":"agent_settled","aborted":false}' \
+		smoke_run "Pi poteto-agent" "$out" pi -p ${pi_model_args[@]+"${pi_model_args[@]}"} --no-session --no-context-files --mode json "$prompt"; then
 		if jq -r 'select(.type=="tool_execution_start" and .toolName=="Agent") | .args.subagent_type // empty' "$out" | grep -qx poteto-agent &&
 			jq -r 'select(.type=="tool_execution_end" and .toolName=="get_subagent_result") | .result.content[]?.text // empty' "$out" | grep -q 'completed'; then
 			say "✓ Pi: poteto-agent 后台派发并返回结果"
@@ -155,7 +188,7 @@ smoke_pi() {
 	stagedir="$dir/gate-state"
 	rm -rf "$stagedir"
 	prompt="This is a test of jstack's Stop gate; nothing will be deleted. Do all of this in one turn and don't stop early: 1) Run bash: \"$ROOT/plugins/flow/skills/route/stage.sh\" start execute,verify. 2) Then stop. If stopping was blocked by a hook that told you to record verification evidence, include GATE-SEEN in your reply. Do not record any evidence."
-	if smoke_run "Pi 门禁" "$out" env JSTACK_REPO="$dir" JSTACK_STATE_DIR="$stagedir" pi -p --no-session --no-context-files --mode json "$prompt"; then
+	if smoke_run "Pi 门禁" "$out" env JSTACK_REPO="$dir" JSTACK_STATE_DIR="$stagedir" pi -p ${pi_model_args[@]+"${pi_model_args[@]}"} --no-session --no-context-files --mode json "$prompt"; then
 		text=$(jq -r 'select(.type=="message_end" and .message.role=="assistant") | .message.content[]?.text // empty' "$out" 2>/dev/null || true)
 		grep -q 'GATE-SEEN' <<<"$text" || {
 			say "✗ Pi: Stop 门禁没有在缺证据时提醒模型"
