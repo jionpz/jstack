@@ -1,5 +1,7 @@
 # 清退项目里的 Trellis
 
+> 说明：`scripts/retire-trellis.py` 与 `./jstack retire trellis` 已按 `#140` 从主干退役归档，仅保留本指南作历史参考；如需对老仓库补做迁移，可检出退役前的 Git 提交运行。
+
 从 jstack checkout 预览目标 Git 仓库的清退：
 
 ```bash

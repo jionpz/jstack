@@ -80,7 +80,7 @@ class CliSafetyTests(unittest.TestCase):
             [str(JSTACK), "managed-export", "--route"],
             [str(JSTACK), "tools", "export"],
             [str(JSTACK), "report", "--help"],
-            [str(JSTACK), "retire", "trellis", "--help"],
+            [str(JSTACK), "run", "--help"],
         ):
             res = run_cmd(cmd, env=env)
             self.assertEqual(res.returncode, 0, f"{cmd} 失败: {res.stderr}")
@@ -484,6 +484,46 @@ except mod.TerminatedError:
         self.assertNotEqual(bad.returncode, 0)
         self.assertIn("dogfood .jstack/vendor 与当前 plugins/ 构建树不一致", bad.stdout)
         self.assertIn("plugins/flow", bad.stdout)
+
+    def test_140_install_pi_does_not_auto_install_third_party_package(self) -> None:
+        fake_root = self.base / "pi-root"
+        (fake_root / "scripts").mkdir(parents=True)
+        shutil.copy2(REPO / "package.json", fake_root / "package.json")
+        shutil.copy2(REPO / "scripts/pi-skill-filter.py", fake_root / "scripts/pi-skill-filter.py")
+        shutil.copytree(REPO / "plugins/pstack/agents", fake_root / "plugins/pstack/agents")
+
+        fake_home = self.base / "home"
+        fake_pi = fake_home / ".pi/agent"
+        fake_bin = self.base / "bin"
+        fake_pi.mkdir(parents=True)
+        fake_bin.mkdir()
+        (fake_bin / "pi").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        (fake_bin / "pi").chmod(0o755)
+
+        funcs = extract_jstack_funcs(["cmd_install_pi"])
+        script = (
+            "set -eu\n"
+            f"ROOT={str(fake_root)!r}\n"
+            'say() { printf "%s\\n" "$*"; }\n'
+            'die() { printf "jstack: %s\\n" "$*" >&2; exit 1; }\n'
+            'install_pi_recommended() { echo "UNEXPECTED_THIRD_PARTY_INSTALL" >&2; return 99; }\n'
+            f"{funcs}\n"
+            "cmd_install_pi\n"
+        )
+        res = run_cmd(
+            [bash_exe(), "-c", script],
+            env={"HOME": str(fake_home), "PI_AGENT_DIR": str(fake_pi), "PATH": f"{fake_bin}:{os.environ.get('PATH', '')}"},
+        )
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertNotIn("UNEXPECTED_THIRD_PARTY_INSTALL", res.stderr)
+        self.assertIn("可选的 Pi 子代理包未自动安装", res.stdout)
+        self.assertFalse((fake_pi / "settings.json").exists())
+
+    def test_140_retire_trellis_removed(self) -> None:
+        self.assertFalse((REPO / "scripts/retire-trellis.py").exists())
+        self.assertFalse((REPO / "tests/retire-trellis.py").exists())
+        res = run_cmd([str(JSTACK), "retire", "trellis"])
+        self.assertEqual(res.returncode, 2)
 
 
 if __name__ == "__main__":

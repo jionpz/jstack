@@ -224,7 +224,7 @@ jstack 只保留两层语义：`work` 用于执行、探索和验证，`gate` �
 
 ## 从 Trellis 迁移
 
-运行 `./jstack retire trellis --repo <项目>` 预览旧入口和待迁任务。按 [Trellis 项目清退指南](docs/trellis-retirement.md) 迁移在途任务与项目约定，再应用清退。原资料和共享配置原件会保存到项目归档目录。
+一次性迁移脚本 `scripts/retire-trellis.py` 与 `./jstack retire trellis` 已按 `#140` 从主干退役归档（仍保留在历史提交与 [Trellis 项目清退指南](docs/trellis-retirement.md) 说明中；如需在老仓库补做历史迁移，可检出退役前的提交执行）。
 
 ## 来源与致谢
 

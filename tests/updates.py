@@ -88,6 +88,32 @@ def exercise(workspace):
     assert result["status"] == "unknown" and "还没有" in result["reason"], result
     assert gh.call_args.args[0] == ["gh", "api", "--hostname", "github.com", "--include", "repos/jionpz/jstack/releases/latest"]
 
+    crlf_404 = subprocess.CompletedProcess(
+        [], 1, 'HTTP/2 404 Not Found\r\ncontent-type: application/json\r\n\r\n{"message":"Not Found"}', ""
+    )
+    with patch("urllib.request.OpenerDirector.open", side_effect=throttled), patch("subprocess.run", return_value=crlf_404):
+        result = status()
+    assert result["status"] == "unknown" and "还没有" in result["reason"], result
+
+    real_run = subprocess.run
+
+    def gh_crlf(cmd, **kwargs):
+        if not cmd or cmd[0] != "gh":
+            return real_run(cmd, **kwargs)
+        endpoint = cmd[-1]
+        payloads = {
+            f"repos/{UPDATES['REPOSITORY']}/releases/latest": {"tag_name": "v0.2.0", "draft": False, "prerelease": False},
+            f"repos/{UPDATES['REPOSITORY']}/git/ref/tags/v0.2.0": {"object": {"type": "tag", "sha": "1" * 40}},
+            f"repos/{UPDATES['REPOSITORY']}/git/tags/" + "1" * 40: {"object": {"type": "commit", "sha": stable}},
+        }
+        body = json.dumps(payloads[endpoint])
+        return subprocess.CompletedProcess(cmd, 0, f"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\n\r\n{body}", "")
+
+    with patch("urllib.request.OpenerDirector.open", side_effect=throttled), patch("subprocess.run", side_effect=gh_crlf):
+        project_lock(old[:7])
+        result = status()
+    assert result["status"] == "available" and result["release"]["commit"] == stable, result
+
 
 def cli():
     calls = []

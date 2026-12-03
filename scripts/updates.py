@@ -59,8 +59,10 @@ def official_json(path):
         )
     except FileNotFoundError as error:
         raise ValueError("GitHub 匿名请求受限，可登录 gh 后重试") from error
-    headers, _, body = response.stdout.partition("\n\n")
-    if headers.startswith(("HTTP/2.0 404 ", "HTTP/1.1 404 ")):
+    parts = re.split(r"\r?\n\r?\n", response.stdout, maxsplit=1)
+    headers = parts[0]
+    body = parts[1] if len(parts) > 1 else ""
+    if re.match(r"HTTP/[0-9.]+ 404\b", headers):
         raise HTTPError(request.full_url, 404, "Not Found", {}, None)
     if response.returncode:
         raise ValueError("GitHub 匿名请求受限，gh 查询也失败")
