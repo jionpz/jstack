@@ -137,7 +137,7 @@ class ManagedExportTests(unittest.TestCase):
         self, root: Path, cwd: Path | None = None, *, use_default_root: bool = False
     ) -> subprocess.CompletedProcess[str]:
         script = root / "scripts/managed-export.py"
-        command = [sys.executable, str(script)]
+        command = [sys.executable, "-B", str(script)]
         if not use_default_root:
             command.extend(["--root", str(root)])
         return subprocess.run(
@@ -212,7 +212,7 @@ class ManagedExportTests(unittest.TestCase):
             root = self.ticket_fixture(Path(directory))
             result = subprocess.run(
                 [
-                    sys.executable,
+                    sys.executable, "-B",
                     str(root / "scripts/managed-export.py"),
                     "--root",
                     str(root),
@@ -269,7 +269,7 @@ class ManagedExportTests(unittest.TestCase):
             script = root / "scripts/managed-export.py"
             for mode_args in (["--route"], ["--ticket-id", "JT-101"]):
                 default = subprocess.run(
-                    [sys.executable, str(script), "--root", str(root), *mode_args],
+                    [sys.executable, "-B", str(script), "--root", str(root), *mode_args],
                     text=True, capture_output=True, check=False,
                 )
                 self.assertEqual(default.returncode, 0, default.stderr)
@@ -279,7 +279,7 @@ class ManagedExportTests(unittest.TestCase):
 
                 opted_in = subprocess.run(
                     [
-                        sys.executable, str(script), "--root", str(root),
+                        sys.executable, "-B", str(script), "--root", str(root),
                         *mode_args, "--with-stage-tiers",
                     ],
                     text=True, capture_output=True, check=False,
@@ -302,7 +302,7 @@ class ManagedExportTests(unittest.TestCase):
             for mode_args in (["--route"], ["--ticket-id", "JT-101"], []):
                 result = subprocess.run(
                     [
-                        sys.executable, str(script), "--root", str(root),
+                        sys.executable, "-B", str(script), "--root", str(root),
                         *mode_args, "--with-stage-tiers",
                     ],
                     text=True, capture_output=True, check=False,
@@ -332,7 +332,7 @@ class ManagedExportTests(unittest.TestCase):
             verifier.parent.mkdir()
             verifier.write_text("independent verification\n", encoding="utf-8")
             command = [
-                sys.executable, str(root / "scripts/managed-export.py"),
+                sys.executable, "-B", str(root / "scripts/managed-export.py"),
                 "--root", str(root), "--with-stage-tiers",
             ]
             ticket = json.loads(subprocess.check_output([*command, "--ticket-id", "JT-101"]))
@@ -368,7 +368,7 @@ class ManagedExportTests(unittest.TestCase):
                         with self.subTest(values=values, mode=mode_args, with_flag=with_flag):
                             self.add_tier_column(root, values)
                             command = [
-                                sys.executable, str(script), "--root", str(root),
+                                sys.executable, "-B", str(script), "--root", str(root),
                                 *mode_args,
                             ]
                             if with_flag:
@@ -385,7 +385,7 @@ class ManagedExportTests(unittest.TestCase):
             description = "新增 e2e 文档。\n\n验收：文件存在且内容固定。"
             result = subprocess.run(
                 [
-                    sys.executable,
+                    sys.executable, "-B",
                     str(root / "scripts/managed-export.py"),
                     "--root",
                     str(root),
@@ -412,7 +412,7 @@ class ManagedExportTests(unittest.TestCase):
             root = self.ticket_fixture(Path(directory))
             no_ticket = subprocess.run(
                 [
-                    sys.executable,
+                    sys.executable, "-B",
                     str(root / "scripts/managed-export.py"),
                     "--root",
                     str(root),
@@ -429,7 +429,7 @@ class ManagedExportTests(unittest.TestCase):
 
             empty = subprocess.run(
                 [
-                    sys.executable,
+                    sys.executable, "-B",
                     str(root / "scripts/managed-export.py"),
                     "--root",
                     str(root),
@@ -450,7 +450,7 @@ class ManagedExportTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = self.ticket_fixture(Path(directory))
             command = [
-                sys.executable,
+                sys.executable, "-B",
                 str(root / "scripts/managed-export.py"),
                 "--root",
                 str(root),
@@ -479,7 +479,7 @@ class ManagedExportTests(unittest.TestCase):
             root = self.fixture(Path(directory))
             result = subprocess.run(
                 [
-                    sys.executable,
+                    sys.executable, "-B",
                     str(root / "scripts/managed-export.py"),
                     "--root",
                     str(root),
@@ -500,7 +500,7 @@ class ManagedExportTests(unittest.TestCase):
             (root / PROVIDERS["verify"]).unlink()
             missing = subprocess.run(
                 [
-                    sys.executable,
+                    sys.executable, "-B",
                     str(root / "scripts/managed-export.py"),
                     "--root",
                     str(root),
@@ -521,7 +521,7 @@ class ManagedExportTests(unittest.TestCase):
             (root / TOOL_POLICY).write_text(json.dumps(policy), encoding="utf-8")
             no_profile = subprocess.run(
                 [
-                    sys.executable,
+                    sys.executable, "-B",
                     str(root / "scripts/managed-export.py"),
                     "--root",
                     str(root),
@@ -537,7 +537,7 @@ class ManagedExportTests(unittest.TestCase):
 
             bad_size = subprocess.run(
                 [
-                    sys.executable,
+                    sys.executable, "-B",
                     str(root / "scripts/managed-export.py"),
                     "--root",
                     str(root),
@@ -558,7 +558,7 @@ class ManagedExportTests(unittest.TestCase):
             root = self.ticket_fixture(Path(directory))
             result = subprocess.run(
                 [
-                    sys.executable,
+                    sys.executable, "-B",
                     str(root / "scripts/managed-export.py"),
                     "--root",
                     str(root),
@@ -624,7 +624,7 @@ class ManagedExportTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = self.ticket_fixture(Path(directory))
             command = [
-                sys.executable,
+                sys.executable, "-B",
                 str(root / "scripts/managed-export.py"),
                 "--root",
                 str(root),
@@ -679,7 +679,7 @@ class ManagedExportTests(unittest.TestCase):
             (root / PLAN).unlink()
             missing_plan = subprocess.run(
                 [
-                    sys.executable,
+                    sys.executable, "-B",
                     str(root / "scripts/managed-export.py"),
                     "--root",
                     str(root),
@@ -698,7 +698,7 @@ class ManagedExportTests(unittest.TestCase):
             (root / PLAN).symlink_to(outside)
             forged_plan = subprocess.run(
                 [
-                    sys.executable,
+                    sys.executable, "-B",
                     str(root / "scripts/managed-export.py"),
                     "--root",
                     str(root),
@@ -721,7 +721,7 @@ class ManagedExportTests(unittest.TestCase):
             )
             missing_size = subprocess.run(
                 [
-                    sys.executable,
+                    sys.executable, "-B",
                     str(root / "scripts/managed-export.py"),
                     "--root",
                     str(root),
@@ -745,7 +745,7 @@ class ManagedExportTests(unittest.TestCase):
             )
             missing_gate = subprocess.run(
                 [
-                    sys.executable,
+                    sys.executable, "-B",
                     str(root / "scripts/managed-export.py"),
                     "--root",
                     str(root),
@@ -768,7 +768,7 @@ class ManagedExportTests(unittest.TestCase):
             )
             missing_archive = subprocess.run(
                 [
-                    sys.executable,
+                    sys.executable, "-B",
                     str(root / "scripts/managed-export.py"),
                     "--root",
                     str(root),
@@ -788,7 +788,7 @@ class ManagedExportTests(unittest.TestCase):
                 with self.subTest(option=option[0]):
                     result = subprocess.run(
                         [
-                            sys.executable,
+                            sys.executable, "-B",
                             str(root / "scripts/managed-export.py"),
                             "--root",
                             str(root),
@@ -807,7 +807,7 @@ class ManagedExportTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = self.ticket_fixture(Path(directory))
             command = [
-                sys.executable,
+                sys.executable, "-B",
                 str(root / "scripts/managed-export.py"),
                 "--root",
                 str(root),

@@ -47,6 +47,7 @@
 # upstream/<插件> 是上游原样副本，plugins/<插件> 是构建产物，两者都不要手改。
 # 要改 pstack 或 spec，就在 patches/<插件>/ 下加补丁；flow 没有上游，直接改 src/flow。
 set -euo pipefail
+export PYTHONDONTWRITEBYTECODE=1
 # 变量后紧跟中文标点时必须写成 ${VAR}：macOS 的 bash 3.2 在 UTF-8 locale 下会把标点的
 # 首字节算进变量名，`$PLUGIN，` 会报 "PLUGIN?: unbound variable"。
 
@@ -621,7 +622,7 @@ cmd_check() {
 		cat "$WORK/tool-policy"
 		rc=1
 	fi
-	if python3 -I "$ROOT/tests/pi-recommended.py" >"$WORK/pi-recommended" 2>&1; then
+	if python3 -IB "$ROOT/tests/pi-recommended.py" >"$WORK/pi-recommended" 2>&1; then
 		say "✓ Pi 推荐包安装的幂等、dry-run、作用域与配置保护测试通过"
 	else
 		say "✗ Pi 推荐包安装测试失败："
@@ -674,7 +675,7 @@ cmd_check() {
 		rc=1
 	fi
 
-	if python3 -I "$ROOT/tests/flow-reports.py" >"$WORK/reports" 2>&1; then
+	if python3 -IB "$ROOT/tests/flow-reports.py" >"$WORK/reports" 2>&1; then
 		say "✓ flow 收尾摘要通过 GitHub 和本地 Markdown 发布测试"
 	else
 		say "✗ flow 收尾摘要发布测试未通过："
@@ -1594,7 +1595,7 @@ cmd_install_pi() {
 	done
 	pi install "$ROOT" --approve
 	# Pi 同时读 ~/.agents/skills 和 package skills；同名时让 .agents 里的那份生效。
-	if ! python3 -I "$ROOT/scripts/pi-skill-filter.py" \
+	if ! python3 -IB "$ROOT/scripts/pi-skill-filter.py" \
 		--settings "$agent_dir/settings.json" \
 		--agents "$HOME/.agents/skills" \
 		--root "$ROOT"; then

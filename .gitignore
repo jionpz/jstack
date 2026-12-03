@@ -2,3 +2,5 @@
 node_modules/
 .scratch/
 .claude/worktrees/
+__pycache__/
+*.pyc
