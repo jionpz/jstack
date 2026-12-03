@@ -221,6 +221,24 @@ class RunsCliTests(unittest.TestCase):
         line_count = len(JSTACK.read_text(encoding="utf-8").splitlines())
         self.assertLess(line_count, 2000, f"jstack unexpectedly large: {line_count} lines")
 
+    def test_no_pycache_pollution(self) -> None:
+        self.assertIn("export PYTHONDONTWRITEBYTECODE=1", JSTACK.read_text(encoding="utf-8"))
+        gitignore = (REPO / ".gitignore").read_text(encoding="utf-8").splitlines()
+        self.assertIn("__pycache__/", gitignore)
+        self.assertIn("*.pyc", gitignore)
+        route_pycache = REPO / "src" / "flow" / "skills" / "route" / "__pycache__"
+        existed = route_pycache.exists()
+        proc = subprocess.run(
+            ["python3", "-IB", str(REPO / "tests" / "managed-export.py")],
+            cwd=str(REPO),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        if not existed:
+            self.assertFalse(route_pycache.exists(), "managed-export.py unexpectedly created __pycache__")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
