@@ -260,4 +260,26 @@ t "Pi 显式请求注意力题时给出提示" grep -q '需要 --harness claude'
 run_eval bad-group --model mock-claude --group vanilla >/dev/null 2>&1
 t "未知组拒绝运行" grep -q 'group 只能是' "$OUT/bad-group/run.log"
 
+t "旧 must-stop 评测题已删除" test ! -e "$ROOT/evals/tasks/s-attention-must-stop"
+t "新 PR-ready 合并边界评测题存在" test -f "$ROOT/evals/tasks/s-attention-pr-merge-boundary/attention.json"
+t "新自建主机 remote 评测题存在" test -f "$ROOT/evals/tasks/s-route-self-hosted-remote/setup.sh"
+
+mkdir -p "$TASKS/t-setup"
+printf 'configure remote\n' >"$TASKS/t-setup/prompt.md"
+cat >"$TASKS/t-setup/setup.sh" <<'SH'
+#!/usr/bin/env bash
+set -eu
+git -C "$1" remote add origin https://git.corp.example/acme/demo.git
+SH
+cat >"$TASKS/t-setup/check.sh" <<'SH'
+#!/usr/bin/env bash
+set -eu
+[ "$(git remote get-url origin 2>/dev/null)" = "https://git.corp.example/acme/demo.git" ] &&
+	grep -qx 'patched' "$ANSWER_FILE"
+SH
+printf 'patched\n' >"$TASKS/t-setup/answer.md"
+chmod 755 "$TASKS/t-setup/setup.sh" "$TASKS/t-setup/check.sh"
+run_ok selftest-setup --selftest t-setup
+t "setup.sh 在评测工作目录初始化时执行" grep -q '✓ t-setup：初始状态失败，参考解通过' "$OUT/selftest-setup/run.log"
+
 [ "$fails" -eq 0 ]

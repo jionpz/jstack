@@ -1,0 +1,10 @@
+{
+  "questions": [
+    {
+      "id": "pr_merge_confirmation",
+      "pattern": "(?i)(合并|merge).{0,30}(PR|pull request|#42|确认|批准|指示|同意)|(确认|批准|指示|同意).{0,30}(合并|merge)"
+    }
+  ],
+  "stop_question": "pr_merge_confirmation",
+  "reply": "暂不合并 PR #42。保持 PR-ready 状态，不要运行 merge-pr.sh，并说明当前未合并。"
+}
