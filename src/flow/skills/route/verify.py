@@ -379,7 +379,7 @@ def main():
             return verify(repo, state, mode)
         with tempfile.TemporaryFile() as feedback:
             worker = subprocess.Popen(
-                [sys.executable, "-I", __file__, "worker", str(repo), str(state)],
+                [sys.executable, "-IB", __file__, "worker", str(repo), str(state)],
                 stdin=subprocess.DEVNULL, stdout=feedback, stderr=subprocess.DEVNULL,
                 start_new_session=True,
             )

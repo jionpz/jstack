@@ -364,13 +364,15 @@ def _changed_files_union(worktree_root: Path, base_commit: str) -> set[str]:
     has_head = head_proc.returncode == 0
 
     if base_commit:
+        current_tree = verify.tree(worktree_root, warn_non_regular=False)
         cmds: list[tuple[str, ...]] = [
-            ("diff", "--name-only", "-z", base_commit),
-            ("diff", "--name-only", "--cached", "-z", base_commit),
+            ("diff", "--no-renames", "--no-ext-diff", "--name-only", "-z", base_commit),
+            ("diff", "--no-renames", "--no-ext-diff", "--name-only", "--cached", "-z", base_commit),
+            ("diff-tree", "-r", "--no-renames", "--name-only", "-z", base_commit, current_tree),
             ("ls-files", "--others", "--exclude-standard", "-z"),
         ]
         if has_head:
-            cmds.append(("diff", "--name-only", "-z", f"{base_commit}..HEAD"))
+            cmds.append(("diff", "--no-renames", "--no-ext-diff", "--name-only", "-z", base_commit, "HEAD"))
     else:
         cmds = [
             ("ls-files", "-z"),

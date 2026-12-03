@@ -158,6 +158,19 @@ class ContractGateTests(unittest.TestCase):
                 contract.enforce_contract(repo)
             run_cmd(["git", "-C", str(repo), "reset", "--hard", lock_data["baseCommit"]])
 
+            # Uncommitted git mv from out-of-scope into allowed_globs MUST be caught!
+            run_cmd(["git", "-C", str(repo), "mv", "README.md", "src/billing/moved.md"])
+            with self.assertRaisesRegex(contract.ContractError, "SCOPE_VIOLATION"):
+                contract.enforce_contract(repo)
+            run_cmd(["git", "-C", str(repo), "reset", "--hard", lock_data["baseCommit"]])
+
+            # Committed git mv from forbidden_globs into allowed_globs MUST be caught!
+            run_cmd(["git", "-C", str(repo), "mv", "src/core/auth/guard.py", "src/billing/guard.py"])
+            run_cmd(["git", "-C", str(repo), "commit", "-qm", "move forbidden into allowed"])
+            with self.assertRaisesRegex(contract.ContractError, "SCOPE_VIOLATION"):
+                contract.enforce_contract(repo)
+            run_cmd(["git", "-C", str(repo), "reset", "--hard", lock_data["baseCommit"]])
+
             # Workspace contract tampering MUST fail in verify, stage.sh gate, and Stop hook!
             contract_file.write_text("---\nallowed_globs:\n  - \"**\"\n---\n", encoding="utf-8")
             with self.assertRaisesRegex(contract.ContractError, "CONTRACT_TAMPERED"):
