@@ -15,7 +15,7 @@
 #                                                  刷新项目 lock 中已有的接线；--user 同时刷新本机 harness
 #   ./jstack release --check|--publish              验收主分支候选；--publish 验收后发布稳定版
 #   ./jstack uninstall --scope project [--repo <dir>] [--dry-run] [--harnesses <a,b>]
-#   ./jstack install-pi [--no-pi-recommended]       安装 Pi package，并把 pstack agents 接到 ~/.pi/agent/agents
+#   ./jstack install-pi [--with-pi-recommended]     安装 Pi package，并把 pstack agents 接到 ~/.pi/agent/agents（默认不装第三方包）
 #   ./jstack install-cursor                        把 pstack、spec、flow 复制到 ~/.cursor/plugins/local/
 #                                                  （Cursor 拒绝指向该目录之外的符号链接，所以只复制）
 #   ./jstack sync [插件 [ref]]                     拉取上游（不写插件就全部同步，ref 默认 main），然后 build
@@ -37,8 +37,6 @@
 #   ./jstack runs [--repo <dir>] [--decision <text>] [--limit N] [--json] [--show <run-id>]
 #                                                  列出任务运行记录；完成和未完成的都有路径、证据与默认决定
 #   ./jstack report <run-id>                        按运行记录里的仓库重试发布已保存的收尾摘要
-#   ./jstack retire trellis [--repo <dir>] [--task-map <file>] [--json] [--apply]
-#                                                  先预览 Trellis 清退，--apply 应用已通过检查的项目变更
 #   ./jstack managed-export [--root <dir>] [--route] [--ticket-id ID ...] [--with-stage-tiers]
 #                                                     导出只读调查、XS/S/M/L/XL 路线或单 ticket 包给 Keel
 #   ./jstack tools export [--root <dir>] [--pretty]   导出阶段→工具 profile、profiles、harness 映射和内容摘要
@@ -2628,13 +2626,6 @@ cmd_check() {
 			rc=1
 		fi
 	fi
-	if python3 -IB "$ROOT/tests/retire-trellis.py" >"$WORK/retire-trellis" 2>&1; then
-		say "✓ Trellis 项目清退测试通过"
-	else
-		say "✗ Trellis 项目清退测试失败"
-		cat "$WORK/retire-trellis"
-		rc=1
-	fi
 	if python3 -IB "$ROOT/tests/cli-safety.py" >"$WORK/cli-safety" 2>&1; then
 		say "✓ CLI 与安装安全测试通过"
 	else
@@ -3796,13 +3787,14 @@ install_pi_recommended() { # <scope> <dry> <repo>
 
 cmd_install_pi() {
 	local agent_dir="${PI_AGENT_DIR:-$HOME/.pi/agent}"
-	local agents="$agent_dir/agents" src spec recommended=1
+	local agents="$agent_dir/agents" src spec recommended=0
 	case "${1:-}" in
 	"") ;;
+	--with-pi-recommended) recommended=1 ;;
 	--no-pi-recommended) recommended=0 ;;
-	*) die "未知参数：$1（用法：./jstack install-pi [--no-pi-recommended]）" ;;
+	*) die "未知参数：$1（用法：./jstack install-pi [--with-pi-recommended]）" ;;
 	esac
-	[ "$#" -le 1 ] || die "install-pi 接受一个 --no-pi-recommended"
+	[ "$#" -le 1 ] || die "install-pi 最多接受一个 --with-pi-recommended"
 	command -v pi >/dev/null || die "需要 Pi CLI（pi）"
 	[ -f "$ROOT/package.json" ] || die "缺少 package.json（Pi package manifest）"
 	for spec in poteto-agent comment-sicko; do
@@ -3831,6 +3823,8 @@ cmd_install_pi() {
 	say "✓ 已安装 Pi package 和 pstack agents 到 $agents"
 	if [ "$recommended" -eq 1 ]; then
 		install_pi_recommended user 0 ""
+	else
+		say "可选的 Pi 子代理包未自动安装；需要委派时可手动执行：npm_config_ignore_scripts=true pi install npm:@tintinweb/pi-subagents@0.23.2"
 	fi
 	say "重开 Pi 会话；用 /skill:poteto-mode 验证。"
 }
@@ -3919,12 +3913,6 @@ doctor) shift; cmd_doctor "$@" ;;
 run) shift; python3 -sEB "$ROOT/plugins/flow/skills/route/run_ledger.py" --commands "$ROOT/plugins/flow/skills/route/commands.txt" "$@" ;;
 runs) shift; cmd_runs "$@" ;;
 report) shift; python3 -IB "$ROOT/plugins/flow/skills/route/report.py" "$@" ;;
-retire)
-	shift
-	[ "${1:-}" = trellis ] || die "用法：./jstack retire trellis [--repo <dir>] [--task-map <file>] [--json] [--apply]"
-	shift
-	python3 -IB "$ROOT/scripts/retire-trellis.py" "$@"
-	;;
 eval) shift; "$ROOT/evals/run.sh" "$@" ;;
 "" | -h | --help | help) sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//' ;;
 *) sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//' >&2; exit 2 ;;
