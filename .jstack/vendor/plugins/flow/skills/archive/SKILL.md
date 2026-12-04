@@ -27,17 +27,19 @@ Read `docs/agents/issue-tracker.md` for where tickets live. If the repo has `.js
 ## 2. Keep the domain docs current (before merge)
 
 - A new or changed domain term: update the glossary at `domain_docs.glossary` (`GLOSSARY.md` by default) with the definition and what to avoid calling it. Follow `spec:domain-modeling` when it is on the locate list.
-- A decision with lasting consequences: add the next-numbered ADR under `domain_docs.adr` (`docs/adr/` by default) with context, decision, and consequences.
+- A decision with lasting consequences: add the next-numbered ADR under `domain_docs.adr` (`docs/adr/` by default) with context, decision, and consequences. Keep individual `NNNN-slug.md` files conflict-free across parallel branches/worktrees—never create a centralized `docs/adr/INDEX.md`; archive superseded ADRs into `archive/` under `domain_docs.adr` when `jstack doctor` flags the active ADR watermark.
 - Write only what this task actually settled. Do not restate code or restate the ticket.
 
-## 3. Write back to gbrain (before merge)
+## 3. Write back to gbrain (before merge, opt-in)
 
-Follow the global memory rules:
+`memory.gbrain` defaults to `false` (repository `.jstack/config.json` overrides `${JSTACK_USER_CONFIG:-~/.jstack/config.json}`). Check status with `python3 -IB <archive_dir>/gbrain_sink.py status` (replacing `SKILL.md` with `gbrain_sink.py` in this file's path).
 
-- `project/<id>/state` is the project cognition card: what the project is, where it stands, what is next. Overwrite it, do not append.
-- Decisions with their reasons go to `project/<id>/decisions/<topic>`; project-specific lessons go to `project/<id>/lessons/<topic>`; cross-project knowledge goes to `knowledge/<domain>/<topic>`.
-- Keep task lists, iteration status, and bug detail out of gbrain; they live in the tracker.
-- Use the gbrain MCP tools when the session has them. If the write fails or no gbrain is available, print the exact page content in the report and say the write failed; never drop it silently.
+- **When `memory.gbrain` is `false` or unset:** skip this section cleanly without calling `gbrain` MCP or printing fallback page dumps. Record `gbrain skipped (memory.gbrain=false)` in the archive evidence and finish normally offline/without MCP.
+- **When `memory.gbrain` is explicitly `true`:** follow the global memory rules:
+  - `project/<id>/state` is the project cognition card: what the project is, where it stands, what is next. Overwrite it, do not append.
+  - Decisions with their reasons go to `project/<id>/decisions/<topic>`; project-specific lessons go to `project/<id>/lessons/<topic>`; cross-project knowledge goes to `knowledge/<domain>/<topic>`.
+  - Keep task lists, iteration status, and bug detail out of gbrain; they live in the tracker.
+  - Use the gbrain MCP tools when the session has them (or `python3 -IB <archive_dir>/gbrain_sink.py write --slug <slug> --stdin`). Only when `memory.gbrain` is `true` and the write fails or no gbrain is available, print the exact page content in the report and say the write failed; never drop it silently.
 
 ## 4. Clean up worktrees (after merge)
 

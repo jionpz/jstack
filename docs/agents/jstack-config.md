@@ -9,7 +9,7 @@
 | 用户级 | `~/.jstack/config.json` | 跨仓库不变项（目前只有通知预留；模型与预算自 #139 起删除） |
 | 仓库级 | `<repo>/.jstack/config.json` | 随仓库变化项（tracker、文档位置、阶段表、验证命令） |
 
-> 实现状态：**仓库级**字段（`tracker`、`domain_docs`、`stages_file`、`verify`）由 flow 的 `lib.sh` / `stage.sh` / `locate.sh` / `prompt.sh` 读取；`must_stop` / `must_stop_enabled` 自 #138 起不再生效，`doctor` 提示删除。**用户级**的 `models` / `budget` 自 #139 起删除，`jstack models` 不再存在。旧文件里的这些段保留原样，jstack 忽略它们，不迁移也不删除。
+> 实现状态：**用户级**可选记忆字段 `memory.gbrain`（默认 `false`）与**仓库级**字段（`tracker`、`domain_docs`、`stages_file`、`verify`、`memory`）由 flow 的 `lib.sh` / `stage.sh` / `locate.sh` / `prompt.sh` / `archive/gbrain_sink.py` 与 `jstack doctor` 读取；`must_stop` / `must_stop_enabled` 自 #138 起不再生效，`doctor` 提示删除。**用户级**的 `models` / `budget` 自 #139 起删除，`jstack models` 不再存在。旧文件里的这些段保留原样，jstack 忽略它们，不迁移也不删除。
 
 ## 解析规则
 
@@ -24,6 +24,7 @@
 
 | 字段 | 类型 | 默认 | 读取方 | 说明 |
 |---|---|---|---|---|
+| `memory.gbrain` | boolean | `false` | `flow:archive`、`gbrain_sink.py`、`lib.sh` | 是否启用归档期 gbrain 写回（可选 Sink）；可由仓库级 `memory.gbrain` 覆盖 |
 | `notifications.channel` | string \| null | `null` | 预留（#13） | 只占位，不实现；实现前写入即报"未支持" |
 | `notifications.target` | string \| null | `null` | 预留（#13） | 同上 |
 
@@ -37,8 +38,10 @@
 | `tracker.local_dir` | string | `docs/agents/tickets` 与 `.scratch/<slug>/issues/` | `flow:archive` | `local` 时的 ticket 目录；未配置时两处都认，后者是上游 `spec:to-tickets` 的本地约定 |
 | `tracker.label` | string | `ready-for-agent` | `flow:archive`、`route` | 可派给 agent 的标签 |
 | `domain_docs.glossary` | string | `GLOSSARY.md` | `flow:archive`、`spec:domain-modeling` | 领域词表位置 |
-| `domain_docs.adr` | string | `docs/adr` | 同上 | ADR 目录 |
+| `domain_docs.adr` | string | `docs/adr` | `flow:archive`、`jstack doctor` | ADR 目录（各自维护 `NNNN-slug.md`，不建集中式 `INDEX.md`） |
+| `domain_docs.adr_max` | positive integer | `50` | `jstack doctor` | 活跃 ADR 数量水位阈值；超过时 `doctor` 提示归档旧 ADR 至 `archive/` 子目录 |
 | `domain_docs.conventions` | string | `docs/agents/conventions` | `flow:archive`、poteto-mode 的委派 | 项目约定库；缺目录时归档阶段跳过并说明 |
+| `memory.gbrain` | boolean | `false` | `flow:archive`、`gbrain_sink.py`、`lib.sh` | 覆盖用户级设置；仅当显式为 `true` 时在归档期写回 gbrain，默认 `false` 离线零噪声跳过 |
 | `stages_file` | string \| null | `null` | `stage.sh`、`locate.sh`、`prompt.sh`、`route` | 整表替换的路径，相对仓库根；表格格式与插件的 `stages.md` 完全相同。必须含 `execute`，至少要有一个阶段。route 生成路线时丢掉表里没有的阶段 |
 | `verify.command` | string \| null | `null` | Stop、`stage.sh verify`、`stage.sh end`、`prompt.sh` | 受信任的项目验证命令，由仓库根目录执行并记录实际结果 |
 | `verify.timeout_s` | positive number | `600` | 验证执行器 | 验证进程的超时秒数 |

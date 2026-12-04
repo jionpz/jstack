@@ -115,7 +115,9 @@ check_repo_config() {
 {
   "tracker": { "type": "local" },
   "stages_file": ".jstack/stages.md",
-  "verify": { "command": "./scripts/verify.sh" }
+  "verify": { "command": "./scripts/verify.sh" },
+  "memory": { "gbrain": false },
+  "domain_docs": { "adr": "docs/adr", "adr_max": 50 }
 }
 JSON
 cat >"$r/.jstack/stages.md" <<'MD'
@@ -173,6 +175,28 @@ MD
 	printf '{"stages_file":"../../etc/passwd"}\n' >"$r/escape/.jstack/config.json"
 	if errs=$(repo_config_errors "$r/escape"); then
 		say "✗ 越出仓库根的 stages_file 没有被 check 发现"
+		rc=1
+	fi
+	mkdir -p "$r/badmem/.jstack" "$r/badmem/.git"
+	printf '{"memory":{"gbrain":"yes"}}\n' >"$r/badmem/.jstack/config.json"
+	if errs=$(repo_config_errors "$r/badmem"); then
+		say "✗ 非布尔 memory.gbrain 没有被 repo_config_errors 发现"
+		rc=1
+	fi
+	mkdir -p "$r/badadr/.jstack" "$r/badadr/.git"
+	printf '{"domain_docs":{"adr":"../../etc","adr_max":0}}\n' >"$r/badadr/.jstack/config.json"
+	if errs=$(repo_config_errors "$r/badadr"); then
+		say "✗ 非法 domain_docs.adr / adr_max 没有被 repo_config_errors 发现"
+		rc=1
+	fi
+	printf '{"memory":{"gbrain":"nope"}}\n' >"$r/baduser.json"
+	if errs=$(user_config_errors "$r/baduser.json"); then
+		say "✗ 非布尔用户级 memory.gbrain 没有被 user_config_errors 发现"
+		rc=1
+	fi
+	printf '{"memory":{"gbrain":false},"models":{"claude-code":{}}}\n' >"$r/legacyuser.json"
+	if ! errs=$(user_config_errors "$r/legacyuser.json"); then
+		say "✗ 合法用户级配置被 user_config_errors 误拒：$errs"
 		rc=1
 	fi
 	if [ "$rc" -eq 0 ]; then

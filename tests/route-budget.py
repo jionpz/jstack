@@ -193,7 +193,13 @@ class RouteBudgetTests(unittest.TestCase):
         prompt_sh = flow_root / "hooks/prompt.sh"
         state_dir = self.base / "budget-state/sessions"
         env = dict(os.environ)
-        env.update({"JSTACK_STATE_DIR": str(state_dir), "JSTACK_SESSION_ID": "resident-sid"})
+        env.update(
+            {
+                "JSTACK_STATE_DIR": str(state_dir),
+                "JSTACK_SESSION_ID": "resident-sid",
+                "JSTACK_USER_CONFIG": str(self.base / "no-user-config.json"),
+            }
+        )
 
         start_res = subprocess.run(
             [bash_exe(), str(stage_sh), "start", "execute,verify,review,land,archive"],

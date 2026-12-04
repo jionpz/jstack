@@ -47,6 +47,59 @@ plugin_is_stale() { # <harness> <plugin> <installed version>
 	[ -n "$expected" ] && [ "$3" != "$expected" ]
 }
 
+# 扫描活跃 ADR 数量；超过阈值时提醒归档旧 ADR（不引入集中式 INDEX.md）。
+doctor_check_adr_watermark() { # <repo>
+	local repo=$1 msg
+	[ -n "$repo" ] && [ -d "$repo" ] || return 0
+	msg=$(python3 -IB - "$repo" "${JSTACK_ADR_MAX:-}" <<'PY' 2>/dev/null || true
+import json
+import sys
+from pathlib import Path
+
+repo = Path(sys.argv[1]).resolve()
+env_max = sys.argv[2].strip()
+adr_rel = "docs/adr"
+adr_max = 50
+cfg_path = repo / ".jstack/config.json"
+if cfg_path.is_file():
+    try:
+        cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+        if isinstance(cfg, dict) and isinstance(cfg.get("domain_docs"), dict):
+            dd = cfg["domain_docs"]
+            if isinstance(dd.get("adr"), str) and dd["adr"].strip():
+                adr_rel = dd["adr"].strip()
+            if type(dd.get("adr_max")) is int and dd["adr_max"] > 0:
+                adr_max = dd["adr_max"]
+    except (OSError, ValueError):
+        pass
+if env_max.isdigit() and int(env_max) > 0:
+    adr_max = int(env_max)
+raw = Path(adr_rel)
+if raw.is_absolute():
+    raise SystemExit(0)
+target = (repo / raw).resolve(strict=False)
+try:
+    target.relative_to(repo)
+except ValueError:
+    raise SystemExit(0)
+if not target.is_dir():
+    raise SystemExit(0)
+skip = {"readme.md", "template.md", "index.md"}
+active = [
+    p for p in target.iterdir()
+    if p.is_file() and not p.is_symlink() and p.suffix.lower() == ".md" and p.name.lower() not in skip
+]
+if len(active) > adr_max:
+    clean_rel = adr_rel.rstrip("/")
+    print(
+        f"! 活跃 ADR 水位提醒：{clean_rel} 下有 {len(active)} 篇活跃 ADR（阈值 {adr_max}），"
+        f"建议将已取代或陈旧的早期 ADR 移入 {clean_rel}/archive/（保持免冲突文件名，无需维护集中式 INDEX.md）"
+    )
+PY
+	)
+	[ -z "$msg" ] || say "$msg" >&2
+}
+
 doctor_pi_tree() { # <文件> <已见文件> <包目录>
 	local file=$1 seen=$2 pkg=${3%/} plugin v
 	[ -d "$pkg" ] || return 0
@@ -261,6 +314,7 @@ PY
 			say "! 仓库配置里的 must-stop 已停用（#138）：删掉 must_stop / must_stop_enabled，命令权限交给 harness 与资源侧；接线见 docs/harness/permissions.md" >&2
 		fi
 	fi
+	[ -z "$repo" ] || doctor_check_adr_watermark "$repo"
 	if [ "$json" -eq 1 ]; then
 		python3 -I - "$WORK/doctor-final" <<'PY'
 import json, sys
