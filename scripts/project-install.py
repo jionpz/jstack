@@ -194,14 +194,6 @@ def read_lock(repo, inventory):
             for path in record_paths(lock):
                 if NON_ROUTE_SKILL_RE.fullmatch(path):
                     raise ProjectError(f"minimal 入口模式不能记录额外 skill：{path}")
-        elif entry_mode == "full":
-            for name, harness in harnesses.items():
-                recorded = set(harness.get("records", []))
-                for path in inventory[name]:
-                    if "/skills/" not in path or path in recorded:
-                        continue
-                    if name == "claude-code" or mode(checked_path(repo, path)) is None:
-                        raise ProjectError(f"full 入口模式缺少 {name} 入口：{path}")
     return lock
 
 
@@ -998,6 +990,14 @@ def doctor(repo, source, inventory):
             check_codex_commands(repo, json_object(checked_path(repo, CODEX_HOOKS), optional=True))
         except ProjectError as exc:
             problems.append(str(exc))
+    if version == 2 and lock.get("entry_mode") == "full":
+        for name, harness in lock.get("harnesses", {}).items():
+            recorded = set(harness.get("records", []))
+            for path in sorted(inventory[name]):
+                if "/skills/" not in path or path in recorded:
+                    continue
+                if name == "claude-code" or mode(checked_path(repo, path)) is None:
+                    problems.append(f"full 入口模式缺少 {name} 入口：{path}")
     recommended = lock.get("recommended", {}).get("pi", {})
     if recommended.get("source"):
         try:

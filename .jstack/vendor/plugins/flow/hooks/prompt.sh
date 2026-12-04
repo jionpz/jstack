@@ -53,6 +53,8 @@ steady_owed_hint() {
 	land)
 		if ! grep -q '^land commit ' "$file"; then
 			printf 'land commit'
+		elif ! grep -q '^land pr ' "$file" && [ -n "$(git -C "${JSTACK_REPO:-.}" remote 2>/dev/null)" ]; then
+			printf 'land pr'
 		fi
 		;;
 	archive)
