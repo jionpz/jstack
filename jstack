@@ -839,25 +839,6 @@ cmd_check() {
 	return $rc
 }
 
-# 用户级配置（${JSTACK_USER_CONFIG:-~/.jstack/config.json}）：校验 JSON 与 memory 字段，忽略历史遗留的 models/budget。
-user_config_errors() {
-	local cfg=${1:-${JSTACK_USER_CONFIG:-$HOME/.jstack/config.json}} out rc=0
-	[ -f "$cfg" ] || return 0
-	if ! jq -e 'type == "object"' "$cfg" >/dev/null 2>&1; then
-		echo "不是合法的 JSON 对象"
-		return 1
-	fi
-	out=$(jq -r '
-		(if (.memory? != null) and ((.memory | type) != "object") then "memory 必须是对象" else empty end),
-		(if (.memory | type) == "object" and (.memory.gbrain? != null) and ((.memory.gbrain | type) != "boolean") then "memory.gbrain 必须是布尔值" else empty end)
-	' "$cfg") || rc=1
-	if [ -n "$out" ]; then
-		printf '%s\n' "$out"
-		rc=1
-	fi
-	return $rc
-}
-
 # ---- 安装：harness 探测、项目级 vendor 与 lock ----
 
 harness_present() { # <harness>
