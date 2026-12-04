@@ -153,7 +153,7 @@ JStack 把「应该做什么」和「由哪个 skill 完成」分开管理。`ro
 | **L：跨模块任务** | 先澄清和拆分任务单，再按依赖推进每项工作 |
 | **XL：跨会话工程** | 先规划工作范围与依赖，再分阶段执行，必要时交接会话 |
 
-完整的阶段、产出要求和执行者定义，以 [`stages.md`](src/flow/skills/route/stages.md) 为准。
+完整的阶段、产出要求和执行者定义，以 [`stages.md`](src/flow/skills/route/stages.md) 为准。`./jstack build` 在构建 `flow` 时还会将其编译去重为 `plugins/flow/protocols/{investigate,patch,feature,refactor,epic}.md` 五份自包含单跳快路径协议（每份 `≤ 900` Tokens，`Question`/`XS` 允许单跳 + `tree receipt` 直通，`S`/`M`/`L` 仍强制独立 `flow:verify`），同时保留 `stages.md` 与 `tool-policy.json` 兼容 Keel `managed-export`。
 
 任务收尾时，`stage.sh` 会在用户级状态目录留下一条运行记录：仓库、分支/ticket、规模、阶段路径、证据、默认决定、打断次数、耗时，以及运行器提供时的 premium token。没有正常收尾的任务会保留为“未完成”。用 `./jstack runs` 查看最近的记录，`--repo <dir>` 按仓库筛，`--show <run-id>` 看证据和默认决定明细。记录不写提示词或代码 diff。
 

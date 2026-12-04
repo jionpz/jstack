@@ -715,6 +715,7 @@ cmd_check() {
 		rc=1
 	fi
 	check_route_budget || rc=1
+	check_fast_path_protocols || rc=1
 	check_dogfood_vendor || rc=1
 	check_tests_wired || rc=1
 	if python3 -IB "$ROOT/tests/updates.py" >"$WORK/updates" 2>&1; then
@@ -831,6 +832,13 @@ cmd_check() {
 	else
 		say "✗ 仓外契约锁与树回执 pre-push 门禁测试失败："
 		cat "$WORK/contract-gate"
+		rc=1
+	fi
+	if python3 -IB "$ROOT/tests/fast-path-protocols.py" >"$WORK/fast-path-protocols" 2>&1; then
+		say "✓ 编译期单跳快路径协议与 Keel 兼容测试通过"
+	else
+		say "✗ 编译期单跳快路径协议测试失败："
+		cat "$WORK/fast-path-protocols"
 		rc=1
 	fi
 	if [ -n "$smoke" ]; then

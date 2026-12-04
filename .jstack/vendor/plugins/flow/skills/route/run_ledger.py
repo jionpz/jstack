@@ -1405,7 +1405,7 @@ def main(argv: list[str] | None = None) -> int:
     actor = os.environ.get("JSTACK_SUBAGENT_ID") or None
 
     try:
-        if cmd in ("contract", "pre-push"):
+        if cmd in ("contract", "pre-push", "receipt", "check-receipt"):
             if not explicit_run and not os.environ.get("JSTACK_REPO"):
                 sid = _resolve_session_from_env(explicit_session)
                 if sid and _safe_id(sid):
@@ -1414,7 +1414,8 @@ def main(argv: list[str] | None = None) -> int:
                         recorded_repo = _first_val(_read_lines(cand), "repo")
                         if recorded_repo:
                             os.environ["JSTACK_REPO"] = recorded_repo
-            return contract.main([cmd, *rest])
+            contract_cmd = "verify" if cmd == "receipt" else cmd
+            return contract.main([contract_cmd, *rest])
 
         if cmd == "events" and (explicit_run or "--run" in rest):
             return _cmd_events(rest, state_dir, explicit_run, None)

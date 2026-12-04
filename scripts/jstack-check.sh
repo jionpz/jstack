@@ -1211,3 +1211,46 @@ check_codex_manifest() {
 	[ "$rc" -eq 0 ] && say "✓ Codex manifest：marketplace 可添加，pstack/spec/flow 可安装且带 Claude 清单与 skills"
 	return $rc
 }
+
+# Fast-path compiled protocols: all 5 protocols exist, stay <= 900 conservative tokens,
+# and forbid secondary SKILL.md / locate.sh / stages.md / cross-skill hops.
+check_fast_path_protocols() {
+	local out
+	if ! out=$(python3 -IB - "$ROOT" "$ROOT/plugins/flow/protocols" 2>&1 <<'PY'
+import importlib.util
+from pathlib import Path
+import sys
+
+root = Path(sys.argv[1])
+proto_dir = Path(sys.argv[2])
+spec = importlib.util.spec_from_file_location("compile_protocols", root / "scripts/compile-protocols.py")
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+
+if not proto_dir.is_dir():
+    print(f"✗ 缺少快路径协议目录：{proto_dir}")
+    sys.exit(1)
+
+found = sorted(p.name for p in proto_dir.glob("*.md"))
+expected = sorted(f"{name}.md" for name in mod.PROTOCOL_NAMES)
+if found != expected:
+    print(f"✗ 快路径协议文件清单不匹配：发现 {found}，预期 {expected}")
+    sys.exit(1)
+
+counts = {}
+for name in mod.PROTOCOL_NAMES:
+    text = (proto_dir / f"{name}.md").read_text(encoding="utf-8")
+    counts[name] = mod.check_protocol_text(name, text)
+
+worst_name = max(counts, key=counts.get)
+summary = ", ".join(f"{k}={counts[k]}" for k in mod.PROTOCOL_NAMES)
+print(f"✓ 快路径协议：5 份自包含协议体积均 <= {mod.MAX_PROTOCOL_TOKENS} Tokens（最大 {worst_name}={counts[worst_name]}：{summary}）且无二次 SKILL.md 跳转")
+PY
+	); then
+		say "✗ 快路径协议校验失败："
+		printf '%s\n' "$out" | sed 's/^/  /'
+		return 1
+	fi
+	say "$out"
+	return 0
+}

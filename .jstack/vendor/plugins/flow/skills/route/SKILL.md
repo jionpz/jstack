@@ -1,16 +1,25 @@
 ---
 name: route
-description: Entry point for repository engineering tasks (features, fixes, refactors, migrations, code investigations). Sizes work and drives jstack stages via stage providers. Skip for ordinary chat or when another pstack/spec entry skill was explicitly invoked.
+description: Entry point for repository engineering tasks (features, bug fixes, 1-line copy/config edits, refactors, investigations). Sizes work and dispatches jstack fast-path protocols. Skip for ordinary chat or when another pstack/spec skill was explicitly invoked.
 argument-hint: "<task description>"
 ---
 
 # Route
 
-Drive every engineering task through [stages.md](stages.md) (single source of truth for outputs, gates, and providers). Read it now. The execute stage's provider is the only executor (`flow:execute` for one task/ticket; `pstack:poteto-mode` for multi-ticket or multi-day work). Spec output is input to it, never a second plan.
+Drive engineering tasks through jstack's compiled fast-path protocols (built from [stages.md](stages.md), which remains SSOT for `managed-export`, custom `stages_file`, and conditional providers).
 
-## 1. Locate the providers
+## 1. Fast-path dispatch (single hop)
 
-Run `locate.sh` next to this file (`"${CLAUDE_SKILL_DIR}/locate.sh"` in Claude Code; replace `SKILL.md` with `locate.sh` elsewhere). It prints `provider<TAB>path`. Read each needed file (many have `disable-model-invocation: true`) and follow it with the task; resolve relative links from that file's directory. If a needed provider is missing, stop and tell the user; if off-path, continue and note the gap in the finish summary. See [reference.md](reference.md) for direct skill invocation syntax and `tool-policy.json` details (never claim a tool profile is enforced unless launched with it).
+Unless `仓库配置` sets a custom `stages_file` or the user asks for `locate.sh`/provider paths, size the task (Section 2) and read **only one** self-contained protocol (zero secondary skill reads):
+- `Question` -> `protocols/investigate.md`
+- `XS` -> `protocols/patch.md`
+- `S` or `M` feature / fix -> `protocols/feature.md`
+- `S` or `M` refactor -> `protocols/refactor.md`
+- `L` or `XL` -> `protocols/epic.md`
+
+Locate `protocols/<mode>.md` at `.jstack/vendor/plugins/flow/protocols/<mode>.md` (project installs) or `../../protocols/<mode>.md` relative to `route/SKILL.md` (`"${CLAUDE_SKILL_DIR}/../../protocols/<mode>.md"`). Run `stage.sh` beside this file (`"${CLAUDE_SKILL_DIR}/stage.sh"`, `.claude/skills/route/stage.sh`, or `.agents/skills/route/stage.sh`).
+
+**Fallback / provider lookup:** Read [stages.md](stages.md) / [reference.md](reference.md) and run `locate.sh` beside this file only when `仓库配置` sets `stages_file`, the user asks for `locate.sh`/providers, resuming via `stage.sh resume`, or invoking conditional `pstack:interrogate`, `pstack:swarm`, `pstack:poteto-mode` (multi-day), or `spec:setup-matt-pocock-skills`. If a needed provider is missing, stop and tell the user.
 
 ## 2. Size the task and pick the stage path
 
@@ -71,5 +80,5 @@ Never report `PR-ready` without green CI on the inspected head, or `done` while 
 - Never use Matt Pocock's `implement`, `implement-spec`, or `ask-matt`, even if installed.
 - Never run `clarify` or `plan` for XS, S, or clear M work just to produce a spec.
 - Never ask the user which command or workflow to run.
-- Never guess a provider's path; every provider comes from `stages.md` via `locate.sh`.
+- Never guess a provider's path; use the compiled fast-path protocol by default, or `locate.sh` when fallback applies.
 - Never merge a PR or enable auto-merge unless the user's current message explicitly names that PR.

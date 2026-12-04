@@ -255,8 +255,8 @@ def export_investigation(root: Path) -> dict[str, object]:
     stages = read_required(root, STAGES_PATH)
     execute = read_required(root, EXECUTE_PATH)
 
-    if not re.search(r"(?im)^\s*\|\s*Question\s*\|.*execute only", route):
-        raise ExportError("route 阶段表未声明 Question 只走 execute only 的只读路线")
+    if not re.search(r"(?im)^\s*\|\s*Question\s*\|.*(?:execute|investigate) only", route):
+        raise ExportError("route 阶段表未声明 Question 只走 execute/investigate only 的只读路线")
     if not any(
         "| execute |" in line.lower()
         for line in stages.splitlines()

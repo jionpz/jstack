@@ -49,6 +49,12 @@ def tokens_of($re): [(.modelUsage // {}) | to_entries[] | select(.key | test($re
 def delta(f): reduce (.[] | select(. != null) | f) as $v ({prev: 0, sum: 0};
   {prev: $v, sum: (.sum + (if $v >= .prev then $v - .prev else $v end))}) | .sum;
 def is_skill($name): .name == "Skill" and ((.input.skill // "") | tostring | endswith($name));
+def read_path: (.input.file_path // .input.path // "" | tostring);
+def is_route_read: .name == "Read" and (read_path | test("(^|/)route/SKILL\\.md$"));
+def is_protocol_read: .name == "Read" and (read_path | (
+  test("(^|/)protocols/[a-z0-9-]+\\.md$")
+  or (test("(^|/)skills/.+/(SKILL|stages|reference)\\.md$") and (test("(^|/)route/SKILL\\.md$") | not))
+));
 # Stop hook 拦下一次结束时，Claude Code 把理由作为一条 user 消息塞回会话，前缀固定。
 # 数它就是门禁真正拦住过几次；对照组和没有进入 execute 的样本应为 0。
 def stop_blocks: [.[][]
@@ -75,7 +81,8 @@ def stop_blocks: [.[][]
     tokens: ($res | delta(tokens_of(""))),
     premium_tokens: ($res | delta(tokens_of($premium))),
     cost_usd: ($res | delta(.total_cost_usd // 0) | . * 1000000 | round / 1000000),
-    route: any($tools[]; is_skill("route")),
+    route: any($tools[]; is_skill("route") or is_route_read),
+    protocol_reads: ([$tools[] | select(is_protocol_read)] | length),
     poteto: any($tools[]; is_skill("poteto-mode")
       or (.name == "Read" and ((.input.file_path // "") | tostring | endswith("poteto-mode/SKILL.md")))),
     subagents: ([$tools[] | select(.name == "Agent" or .name == "Task")] | length),
@@ -100,7 +107,7 @@ def sumf(f): (map(f) | map(select(. != null)) | if length == 0 then "未知" els
 def grp: (.group // (if (.task | endswith("-vanilla")) then "control" else "workflow" end));
 def gname: if (.[0] | grp) == "workflow" then "工作流" else "对照" end;
 def gates: ([.[].gates // "off"] | unique | join(","));
-def row($name): "| \($name) | \(gname) | \(frac(.pass)) | \(avg(.nudges)) | \(avg(.turns)) | \(avg(.wall_s)) | \(sumf(.tokens)) | \(sumf(.premium_tokens)) | \(frac(.route)) | \(frac(.poteto)) | \(avg(.subagents)) | \(sumf(.stop_blocks // 0)) | \(gates) |";
+def row($name): "| \($name) | \(gname) | \(frac(.pass)) | \(avg(.nudges)) | \(avg(.turns)) | \(avg(.wall_s)) | \(sumf(.tokens)) | \(sumf(.premium_tokens)) | \(frac(.route)) | \(avg(.protocol_reads // 0)) | \(frac(.poteto)) | \(avg(.subagents)) | \(sumf(.stop_blocks // 0)) | \(gates) |";
 def attention_row:
   "| \(.[0].task) | \(gname) | \(length) | \(sumf(.attention.interruptions)) | \(sumf(.attention.missed_stops)) | \(sumf(.attention.false_stops)) | \(sumf(.attention.overturned_defaults)) |";
 
@@ -123,8 +130,8 @@ def attention_row:
   + (if $harnesses == "pi" then ["- 说明: Pi 单轮运行，nudges 固定 0"] else [] end)
   + (if $errors == [] then [] else ["- 出错样本: " + ($errors | join("；"))] end)
   + ["",
-     "| 任务 | 组 | 通过 | 平均催促 | 平均 turns | 平均耗时 (s) | tokens | premium tokens | route | poteto | 平均子 agent | Stop 拦截 | 门禁 |",
-     "|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
+     "| 任务 | 组 | 通过 | 平均催促 | 平均 turns | 平均耗时 (s) | tokens | premium tokens | route | 平均协议读 | poteto | 平均子 agent | Stop 拦截 | 门禁 |",
+     "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
   + ($all | sort_by(.task, (if grp == "workflow" then 0 else 1 end)) | group_by([.task, grp]) | map(row(.[0].task)))
   + ($all | sort_by(grp) | group_by(grp) | map(row("**合计**")))
   + ($all | map(select(.attention != null)) |
@@ -332,7 +339,7 @@ record_fallback() {
 		  task: $task, sample: $sample, group: $group, gates: $gates,
 		  pass: ($pass == 1), timed_out: ($timed_out == 1), rounds: $rounds,
 		  nudges: $nudges, turns: 0, wall_s: $wall, tokens: null, premium_tokens: null, cost_usd: null,
-		  route: false, poteto: false, subagents: 0, stop_blocks: 0, error: $error}' >"$file"
+		  route: false, protocol_reads: 0, poteto: false, subagents: 0, stop_blocks: 0, error: $error}' >"$file"
 }
 
 # 门禁来源，写进记录的 gates 字段：
