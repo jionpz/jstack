@@ -31,7 +31,7 @@ Claude Code 有 `--scope project`，其余 harness 只有用户级安装；四�
 ```
 
 - `vendor/plugins/` 保持完整的插件布局，不摊平 skill。路径解析、相对链接、adapter 引用都按插件目录原样工作。
-- 只把 9 个入口 skill 链到各 harness 的项目 skill 目录：flow 的 `route`、`archive`，pstack 的 `poteto-mode`，spec 的 `grill-with-docs`、`to-spec`、`to-tickets`、`wayfinder`、`handoff`、`setup-matt-pocock-skills`。其余 skill 由 `locate.sh` 按物理路径读取，不进入发现目录。
+- 只把入口 skill 链到各 harness 的项目 skill 目录：默认采用 `--entry-mode minimal` 仅链接 `route` 以压低每轮常驻 frontmatter 上下文税（见 [ADR-0011](0011-compiled-fast-paths-and-entry-slimming.md)）；显式传入 `--entry-mode full` 时可链接全部 9 个入口 skill（flow 的 `route`、`archive`，pstack 的 `poteto-mode`，spec 的 `grill-with-docs`、`to-spec`、`to-tickets`、`wayfinder`、`handoff`、`setup-matt-pocock-skills`）。其余 skill 由 `locate.sh` 按物理路径读取，不进入发现目录。`refresh` 在未指定 `--entry-mode` 时保留现有 lock 的入口模式，兼容已有仓库。
 - 发现目录按实测：Claude Code 用 `.claude/skills`；Pi、OMP、Codex 和 Cursor 共用 `.agents/skills`（Pi 和 OMP 按项目向上查找，Codex 项目根实测可读，Cursor 应用内置读取）。链接用相对路径，仓库搬走也有效。旧安装留在 `.cursor/skills` 的 jstack 软链会在 install 时清理；`.agents` 里已有的同名入口视为用户配置，install 保留并跳过，不覆盖。
 - Claude Code 从 `.claude/skills` 加载入口，从 `.claude/agents` 加载两个 agent。flow 的两类 hook（提示、Stop）写进项目 `.claude/settings.json`。命令用 `${CLAUDE_PROJECT_DIR}` 指向 vendor。
 - Cursor 的两类 hook（`beforeSubmitPrompt`、`stop`）写进 `.cursor/hooks.json`。命令用 `${CURSOR_PROJECT_DIR}` 指向 vendor。原生接线和 Claude 兼容导入共存时，项目 vendor 优先，用户级插件和导入副本在脚本入口退出。

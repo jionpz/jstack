@@ -433,17 +433,16 @@ exec codex exec --ephemeral --skip-git-repo-check --dangerously-bypass-hook-trus
 	-c "shell_environment_policy.set.JSTACK_STATE_DIR=\"$1/.gate-state\"" "$3" </dev/null
 SH
 	chmod +x "$dir/run-codex.sh"
-	# 1. skill 发现：Codex 给 skill 加上 <目录>: 前缀；.agents/skills 的入口要能看到。
+	# 1. skill 发现：Codex 给项目 .agents/skills/route 加上 flow:route（默认 minimal 只暴露 route）。
 	out="$dir/skills.txt"
 	if smoke_run "Codex skill catalog" "$out" "$dir/run-codex.sh" "$dir" "$model" \
-		'List the names of the skills available to you that are named route or poteto-mode, one per line, then reply SKILLS-DONE. Do not use tools.'; then
-		for s in 'flow:route' 'pstack:poteto-mode'; do
-			grep -qF -- "$s" "$out" || {
-				say "✗ Codex skill catalog 缺少 $s"
-				rc=1 bad=1
-			}
-		done
-		[ "$bad" -eq 0 ] && say "✓ Codex: 项目 .agents/skills 里的入口可见（flow:route、pstack:poteto-mode）"
+		'List the names of the skills available to you that are named route, one per line, then reply SKILLS-DONE. Do not use tools.'; then
+		if grep -qF -- 'flow:route' "$out"; then
+			say "✓ Codex: 项目 .agents/skills 里的入口可见（flow:route）"
+		else
+			say "✗ Codex skill catalog 缺少 flow:route"
+			rc=1 bad=1
+		fi
 	else
 		rc=1
 	fi
@@ -464,7 +463,7 @@ SH
 	fi
 	# 3. 自定义 agent：.codex/agents/poteto-agent.toml 由项目级安装生成，spawn_agent 按名字派出去。
 	out="$dir/subagent.txt"
-	prompt="Use spawn_agent exactly once with agent_type \"poteto-agent\" and the task \"Read $dir/.agents/skills/poteto-mode/SKILL.md only if you need it. Then compute 137+248 and reply with only the number. Do not start the workflow or edit files.\" Then wait for its reply and report that reply verbatim, then stop."
+	prompt="Use spawn_agent exactly once with agent_type \"poteto-agent\" and the task \"Read $dir/.jstack/vendor/plugins/pstack/skills/poteto-mode/SKILL.md only if you need it. Then compute 137+248 and reply with only the number. Do not start the workflow or edit files.\" Then wait for its reply and report that reply verbatim, then stop."
 	if smoke_run "Codex poteto-agent" "$out" "$dir/run-codex.sh" "$dir" "$model" "$prompt"; then
 		grep -qF '385' "$out" || {
 			say "✗ Codex: 没有看到 poteto-agent 的计算结果"

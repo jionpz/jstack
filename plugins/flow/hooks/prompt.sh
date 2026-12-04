@@ -29,8 +29,43 @@ emit() {
 	fi
 }
 
+# <状态文件> <阶段> <证据数>：计算稳态续轮的紧凑待补提示。
+steady_owed_hint() {
+	local file=$1 stage=$2 n=$3 unresolved=
+	case $stage in
+	verify)
+		if [ "$n" -eq 0 ] && ! grep -q '"exit_code":[[:space:]]*0' "${file}.verify.json" 2>/dev/null; then
+			printf 'verify 证据'
+		fi
+		;;
+	review)
+		unresolved=$(awk '
+			/^review finding [^ ]+ / { f[$3] = 1; o[$3] = 1 }
+			/^review resolution [^ ]+ / { delete f[$3] }
+			END { c = 0; for (k in f) c++; print c }
+		' "$file")
+		if [ "${unresolved:-0}" -gt 0 ]; then
+			printf '未处置 finding %s 条' "$unresolved"
+		elif ! grep -q '^review complete ' "$file"; then
+			printf 'review complete'
+		fi
+		;;
+	land)
+		if ! grep -q '^land commit ' "$file"; then
+			printf 'land commit'
+		fi
+		;;
+	archive)
+		if [ "$n" -eq 0 ]; then
+			printf 'archive 证据'
+		fi
+		;;
+	esac
+}
+
 main() {
-	local input evt proto=claude file path stage row next arrow n d st cfg warn stages text sid repo receipt=
+	local input evt proto=claude file run path stage row next arrow n d st cfg cfg_one warn stages text sid repo receipt=
+	local cmds_sig sig pstate owe d_note next_hint line3
 	input=$(cat)
 	evt=$(jstack_json_str hook_event_name "$input")
 	jstack_cursor_defer "$0" beforeSubmitPrompt && return 0
@@ -49,6 +84,7 @@ main() {
 	fi
 	warn=$(jstack_config_warning)
 	[ -n "$receipt" ] && [ -f "$file" ] || {
+		[ -z "$file" ] || rm -f "${file}.prompt" 2>/dev/null || true
 		text=$(printf '%s\n' "$receipt" "$warn" | sed '/^$/d')
 		if [ -n "$receipt" ]; then
 			text=$(printf '%s\n%s' "$text" "jstack: 修改、审查、排错和仓库代码问题先加载本仓库的 route，按其阶段表执行。若技能列表里没有它，读取 $route/SKILL.md。普通对话直接回复；用户已明确调用其他入口时直接沿用。")
@@ -59,37 +95,66 @@ main() {
 	if grep -q '^ask [^ ]' "$file"; then
 		python3 -sEB "$route/run_ledger.py" --session "$sid" _clear-ask >/dev/null 2>&1 || true
 	fi
+	run=$(jstack_get run "$file")
 	path=$(jstack_get path "$file")
 	stage=$(jstack_get stage "$file")
 	[ -n "$path" ] && [ -n "$stage" ] || return 0
-	stages=$(jstack_stages_path "$route/stages.md")
-	row=$(jstack_stage_rows "$stages" | awk -F'\t' -v s="$stage" '$1 == s { print; exit }')
 	next=$(printf '%s\n' "$path" | tr ',' '\n' | awk -v s="$stage" 'f { print; exit } $0 == s { f = 1 }')
-	arrow=$(printf '%s\n' "$path" | tr ',' '\n' |
-		awk -v s="$stage" '{ printf "%s%s", (NR > 1 ? " → " : ""), ($0 == s ? "[" $0 "]" : $0) }')
 	n=$(grep -c "^evidence ${stage} " "$file")
 	d=$(grep -c '^default ' "$file")
 	st="\"$route/stage.sh\""
-	text=$(
-		printf '%s\n' "$receipt"
-		printf '%s\n' "jstack 阶段门禁：当前阶段 ${stage}" \
-			"路径：${arrow}" \
-			"本阶段产出：$(printf '%s' "$row" | cut -f2)" \
-			"本阶段门禁：$(printf '%s' "$row" | cut -f3)" \
-			"本阶段已记录证据：${n} 条" \
-			"下一阶段：${next:-无，这是路径上的最后一个阶段}"
-		[ "$d" -eq 0 ] || echo "已采用的默认决定：${d} 条（收尾摘要里逐条列出，让用户能改）"
-		printf '阶段脚本：%s。下列子命令均通过这个脚本运行（完整列表见 --help）。\n' "$st"
-		[ -z "$next" ] || echo "门禁满足后运行 enter ${next}"
-		if [ -f "$route/commands.txt" ]; then
-			while IFS='	' read -r scope syntax summary; do
-				[ "$scope" = core ] && printf '%s：%s\n' "$syntax" "$summary"
-			done <"$route/commands.txt"
+	cmds_sig=
+	[ ! -f "$route/commands.txt" ] || cmds_sig=$(cksum <"$route/commands.txt" 2>/dev/null | tr '\n' ' ')
+	cfg=$(jstack_cfg_summary 2>/dev/null) || cfg=
+	cfg_one=$(printf '%s' "$cfg" | tr '\n' ' ' | sed 's/ $//')
+	sig="${run}|${stage}|${path}|${cmds_sig}|${cfg_one}|${warn}"
+	pstate="${file}.prompt"
+	if [ ! -f "$pstate" ] || [ "$(cat "$pstate" 2>/dev/null)" != "$sig" ]; then
+		printf '%s\n' "$sig" >"$pstate" 2>/dev/null || true
+		stages=$(jstack_stages_path "$route/stages.md")
+		row=$(jstack_stage_rows "$stages" | awk -F'\t' -v s="$stage" '$1 == s { print; exit }')
+		arrow=$(printf '%s\n' "$path" | tr ',' '\n' |
+			awk -v s="$stage" '{ printf "%s%s", (NR > 1 ? " → " : ""), ($0 == s ? "[" $0 "]" : $0) }')
+		text=$(
+			printf '%s\n' "$receipt"
+			printf '%s\n' "jstack 阶段门禁：当前阶段 ${stage}" \
+				"路径：${arrow}" \
+				"本阶段产出：$(printf '%s' "$row" | cut -f2)" \
+				"本阶段门禁：$(printf '%s' "$row" | cut -f3)" \
+				"本阶段已记录证据：${n} 条" \
+				"下一阶段：${next:-无，这是路径上的最后一个阶段}"
+			[ "$d" -eq 0 ] || echo "已采用的默认决定：${d} 条（收尾摘要里逐条列出，让用户能改）"
+			printf '阶段脚本：%s。下列子命令均通过这个脚本运行（完整列表见 --help）。\n' "$st"
+			[ -z "$next" ] || echo "门禁满足后运行 enter ${next}"
+			if [ -f "$route/commands.txt" ]; then
+				while IFS='	' read -r scope syntax summary; do
+					[ "$scope" = core ] && printf '%s：%s\n' "$syntax" "$summary"
+				done <"$route/commands.txt"
+			fi
+			[ -z "$cfg_one" ] || printf '%s\n' "仓库配置：${cfg_one}"
+			[ -z "$warn" ] || printf '%s\n' "$warn"
+		)
+	else
+		owe=$(steady_owed_hint "$file" "$stage" "$n")
+		d_note=
+		[ "$d" -eq 0 ] || d_note=" | 已采用的默认决定：${d} 条"
+		next_hint="end"
+		[ -z "$next" ] || next_hint="enter ${next}"
+		line3=
+		if [ -n "$cfg_one" ] && [ -n "$warn" ]; then
+			line3="仓库配置：${cfg_one} | ${warn}"
+		elif [ -n "$cfg_one" ]; then
+			line3="仓库配置：${cfg_one}"
+		elif [ -n "$warn" ]; then
+			line3="$warn"
 		fi
-		cfg=$(jstack_cfg_summary 2>/dev/null) || cfg=
-		[ -z "$cfg" ] || printf '%s\n' "仓库配置：$(printf '%s' "$cfg" | tr '\n' ' ' | sed 's/ $//')"
-		[ -z "$warn" ] || printf '%s\n' "$warn"
-	)
+		text=$(
+			printf '%s\n' "$receipt"
+			printf 'jstack 阶段门禁：当前阶段 %s | 证据 %s 条%s%s | 下一步：%s | %s\n' \
+				"$stage" "$n" "${owe:+ | 待补：${owe}}" "$d_note" "$next_hint" "$st"
+			[ -z "$line3" ] || printf '%s\n' "$line3"
+		)
+	fi
 	emit "$text" "$proto"
 }
 

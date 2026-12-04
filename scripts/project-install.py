@@ -16,6 +16,11 @@ from pathlib import Path
 
 
 HARNESSES = ("claude-code", "pi", "omp", "cursor", "codex")
+ENTRY_MODES = ("minimal", "full")
+NON_ROUTE_SKILL_RE = re.compile(r"\.(?:claude|agents)/skills/(?!route$)[^/]+")
+VENDOR_SKILL_TARGET_RE = re.compile(
+    r"\.\./\.\./\.jstack/vendor/plugins/(pstack|spec|flow)/skills/(?:engineering/|productivity/)?(?P<name>[^/]+)"
+)
 LOCK = ".jstack/lock.json"
 VENDOR = ".jstack/vendor"
 PI_SETTINGS = ".pi/settings.json"
@@ -167,6 +172,9 @@ def read_lock(repo, inventory):
             if lock["version"] == 2 and path not in inventory[name]:
                 raise ProjectError(f"{name} 不能管理路径：{path}")
     if lock["version"] == 2:
+        entry_mode = lock.get("entry_mode")
+        if entry_mode is not None and entry_mode not in ENTRY_MODES:
+            raise ProjectError(f"{LOCK} 的 entry_mode 无效：{entry_mode!r}")
         managed = lock.get("managed")
         if not isinstance(managed, dict) or set(managed) != record_paths(lock):
             raise ProjectError(f"{LOCK} 的入口记录与所有权证明不一致")
@@ -182,6 +190,18 @@ def read_lock(repo, inventory):
             if not isinstance(proof, dict) or proof.get("kind") != expected:
                 raise ProjectError(f"{path} 的所有权证明无效")
             validate_proof(path, proof)
+        if entry_mode == "minimal":
+            for path in record_paths(lock):
+                if NON_ROUTE_SKILL_RE.fullmatch(path):
+                    raise ProjectError(f"minimal 入口模式不能记录额外 skill：{path}")
+        elif entry_mode == "full":
+            for name, harness in harnesses.items():
+                recorded = set(harness.get("records", []))
+                for path in inventory[name]:
+                    if "/skills/" not in path or path in recorded:
+                        continue
+                    if name == "claude-code" or mode(checked_path(repo, path)) is None:
+                        raise ProjectError(f"full 入口模式缺少 {name} 入口：{path}")
     return lock
 
 
@@ -823,8 +843,14 @@ def install(repo, stage, dry, recommendation, locked, inventory):
         cursor_dir = checked_path(repo, ".cursor/skills/sentinel").parent
         if cursor_dir.is_dir():
             for target in cursor_dir.iterdir():
+                if not target.is_symlink():
+                    continue
+                link_target = os.readlink(target)
                 shared = managed.get(f".agents/skills/{target.name}", {})
-                if shared.get("kind") == "symlink" and target.is_symlink() and os.readlink(target) == shared["target"]:
+                match = VENDOR_SKILL_TARGET_RE.fullmatch(link_target)
+                if (shared.get("kind") == "symlink" and link_target == shared["target"]) or (
+                    match and match.group("name") == target.name
+                ):
                     changes[f".cursor/skills/{target.name}"] = None
             if any(f".cursor/skills/{target.name}" not in changes for target in cursor_dir.iterdir()):
                 print("! .cursor/skills 里还有非 jstack 的入口", file=sys.stderr)
@@ -845,6 +871,22 @@ def install(repo, stage, dry, recommendation, locked, inventory):
     removed = set(old_proofs) - set(managed)
     if recommendation == "no-pi-recommended":
         removed.discard(PI_SETTINGS)
+    if desired.get("entry_mode") == "minimal":
+        for path in sorted(removed):
+            if NON_ROUTE_SKILL_RE.fullmatch(path) and old_proofs.get(path, {}).get("kind") == "symlink":
+                verify_record(repo, path, old_proofs[path])
+                changes[path] = None
+                removed.discard(path)
+        if old.get("version") == 1:
+            for path in sorted(old_records - set(managed)):
+                if not NON_ROUTE_SKILL_RE.fullmatch(path):
+                    continue
+                target = checked_path(repo, path)
+                current = file_state(target)
+                if current and current["kind"] == "symlink":
+                    match = VENDOR_SKILL_TARGET_RE.fullmatch(current["target"])
+                    if match and match.group("name") == target.name:
+                        changes[path] = None
     if removed:
         raise ProjectError("更新会丢失已记录的入口，先退役对应 harness")
     for harness in desired["harnesses"].values():
@@ -995,6 +1037,17 @@ def main():
     git_root = subprocess.run(["git", "-C", str(repo), "rev-parse", "--show-toplevel"], capture_output=True, text=True)
     if git_root.returncode == 0 and Path(git_root.stdout.rstrip("\n")).resolve() != repo:
         raise ProjectError(f"--repo 必须指向 Git 工作树根目录：{git_root.stdout.rstrip()}")
+    if action == "entry-mode":
+        lock = read_lock(repo, inventory)
+        if not lock:
+            print("minimal")
+        elif "entry_mode" in lock:
+            print(lock["entry_mode"])
+        elif any(NON_ROUTE_SKILL_RE.fullmatch(path) for path in record_paths(lock)):
+            print("full")
+        else:
+            print("minimal")
+        return
     if action == "select":
         names = set(read_lock(repo, inventory).get("harnesses", {}))
         if args[1] == "1":
