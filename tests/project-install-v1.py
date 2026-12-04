@@ -30,7 +30,7 @@ with tempfile.TemporaryDirectory(prefix="jstack-v1-upgrade-") as temporary:
             env=env, text=True, capture_output=True, check=False,
         )
 
-    install = ("install", "--scope", "project", "--harnesses", "claude-code")
+    install = ("install", "--scope", "project", "--vendor-mode", "committed", "--harnesses", "claude-code")
     installed = run(*install)
     assert installed.returncode == 0, installed.stderr
 

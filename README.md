@@ -73,7 +73,7 @@ cd jstack
 
 项目级 `--all` 会生成 Claude Code、Pi、OMP、Cursor 和 Codex 的原生入口，无需在维护者的机器上装齐五种工具。用 `--harnesses pi,cursor` 可只接入指定工具，也可在现有项目上追加接入。
 
-把 `.jstack/vendor/`、`.jstack/lock.json` 和生成的项目入口一起提交。协作者 `git clone` 后，用已有的 AI 编程工具打开项目，按提示审查并信任项目入口即可。默认接线无需另外安装 JStack、npm 包或 JavaScript 运行时。各阶段所用的外部工具仍有各自的依赖。
+默认采用 `--vendor-mode cas`（ADR-0012）：仅将 `.jstack/lock.json` 和最小项目入口提交入库；`.jstack/vendor/` 通过 `<git-common-dir>/info/exclude` 排除跟踪（兼容 Git worktree 且不污染 `.gitignore`），由全局 `~/.cache/jstack/cas/` 以只读权限（`0444`/`0555`）硬链或拷贝水合，消除每次升级 `jstack` 的全量 vendor diff 噪音。协作者 `git clone` 后运行 `./jstack hydrate`（离线/气隙仓库可传入 `--vendor-mode committed` 保留完整入库；已入库旧仓库可用 `./jstack migrate-cas` 一键迁移）。
 
 在 Claude Code 的项目级安装中，可以从目标仓库使用 `/route` 入口。其他工具的调用方式见下方[兼容性说明](#支持的运行环境)。为降低每轮常驻上下文开销，项目级默认采用 `--entry-mode minimal` 仅链接 `route`（其余阶段提供者由 `locate.sh` 按物理路径读取）；如确需一次性直接斜杠调用 `archive`、`poteto-mode` 和 `spec` 全部 9 个入口 skill，可传入 `--entry-mode full`。
 

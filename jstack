@@ -8,13 +8,16 @@
 # 两个 manifest，Claude Code 和 Cursor 共用同一份产物。
 #
 #   ./jstack install [--all] [--scope user|project] [--repo <dir>] [--dry-run]
-#                  [--harnesses <a,b>] [--entry-mode minimal|full]
+#                  [--harnesses <a,b>] [--entry-mode minimal|full] [--vendor-mode cas|committed]
 #                  [--with-pi-recommended|--no-pi-recommended]
 #                                                  项目级 --all 生成五个 harness 的投影；--harnesses 增补指定投影
 #                                                  项目级默认 --entry-mode minimal（仅链接 route）；--entry-mode full 链接全部 9 个入口
+#                                                  项目级默认 --vendor-mode cas（仅提交瘦锁并从 CAS 只读水合）；--vendor-mode committed 入库全量 vendor
 #                                                  用户级 --all 探测并安装本机已有 harness
-#   ./jstack refresh [--repo <dir> ...] [--user] [--dry-run] [--entry-mode minimal|full]
-#                                                  刷新项目 lock 中已有的接线（保留 lock 原入口模式，或用 --entry-mode 切换）；--user 同时刷新本机 harness
+#   ./jstack refresh [--repo <dir> ...] [--user] [--dry-run] [--entry-mode minimal|full] [--vendor-mode cas|committed]
+#                                                  刷新项目 lock 中已有的接线（保留 lock 原模式，或显式切换）；--user 同时刷新本机 harness
+#   ./jstack hydrate [--repo <dir>] [--dry-run]    从全局 CAS 缓存只读水合 .jstack/vendor/ 并写入 <git-common-dir>/info/exclude
+#   ./jstack migrate-cas [--repo <dir>] [--dry-run] 将已提交 .jstack/vendor/ 的旧仓库无损迁移至 cas 瘦锁模式
 #   ./jstack release --check|--publish              验收主分支候选；--publish 验收后发布稳定版
 #   ./jstack uninstall --scope project [--repo <dir>] [--dry-run] [--harnesses <a,b>]
 #   ./jstack install-pi [--with-pi-recommended]     安装 Pi package，并把 pstack agents 接到 ~/.pi/agent/agents（默认不装第三方包）
@@ -841,6 +844,13 @@ cmd_check() {
 		cat "$WORK/fast-path-protocols"
 		rc=1
 	fi
+	if python3 -IB "$ROOT/tests/cas-hydration.py" >"$WORK/cas-hydration" 2>&1; then
+		say "✓ CAS 内容寻址缓存与业务仓瘦锁水合测试通过"
+	else
+		say "✗ CAS 内容寻址缓存与水合测试失败："
+		cat "$WORK/cas-hydration"
+		rc=1
+	fi
 	if [ -n "$smoke" ]; then
 		cmd_smoke all || rc=1
 	fi
@@ -1204,9 +1214,9 @@ project_install_tool() {
 	python3 -I -B "$ROOT/scripts/project-install.py" "$inventory" "$@"
 }
 
-stage_project_lock() { # <暂存目录> <entry_mode> <harness>...
-	local repo=$1 entry_mode=$2 vendor tree ver commit= tag= upstream upstream_repositories plugins harnesses h recs source origin
-	shift 2
+stage_project_lock() { # <暂存目录> <entry_mode> <vendor_mode> <harness>...
+	local repo=$1 entry_mode=$2 vendor_mode=$3 vendor tree ver commit= tag= upstream upstream_repositories plugins harnesses h recs source origin
+	shift 3
 	vendor="$repo/.jstack/vendor"
 	tree=$(tree_hash "$vendor")
 	ver=$(json_get version "$ROOT/package.json")
@@ -1240,11 +1250,12 @@ stage_project_lock() { # <暂存目录> <entry_mode> <harness>...
 		harnesses=$(printf '%s\n' "$harnesses" |
 			jq --arg h "$h" --argjson r "$recs" '. + {($h): {scope: "project", records: $r}}')
 	done
-	printf '%s\n' "$harnesses" | jq --arg ver "$ver" --arg commit "$commit" --arg tag "$tag" --arg tree "$tree" --arg entry_mode "$entry_mode" \
+	printf '%s\n' "$harnesses" | jq --arg ver "$ver" --arg commit "$commit" --arg tag "$tag" --arg tree "$tree" --arg entry_mode "$entry_mode" --arg vendor_mode "$vendor_mode" \
 		--argjson upstream "$upstream" --argjson upstream_repositories "$upstream_repositories" --argjson plugins "$plugins" '
 		{
 			version: 2,
 			entry_mode: $entry_mode,
+			vendor_mode: $vendor_mode,
 			jstack: ({version: $ver} + (if $commit == "" then {} else {commit: $commit} end) + (if $tag == "" then {} else {tag: $tag} end)),
 			vendor: {tree: $tree},
 			upstream: $upstream,
@@ -1254,9 +1265,9 @@ stage_project_lock() { # <暂存目录> <entry_mode> <harness>...
 		}' >"$repo/.jstack/lock.json" || die "生成 lock 失败"
 }
 
-stage_project() { # <暂存目录> <entry_mode> <harness>...
-	local repo=$1 entry_mode=$2 vendor h dry=0
-	shift 2
+stage_project() { # <暂存目录> <entry_mode> <vendor_mode> <harness>...
+	local repo=$1 entry_mode=$2 vendor_mode=$3 vendor h dry=0
+	shift 3
 	vendor="$repo/.jstack/vendor"
 	install_vendor "$repo" || return
 	# Pi、OMP、Codex、Cursor 都能读 .agents/skills，共用一份入口；Claude Code 只读 .claude/skills。
@@ -1289,20 +1300,27 @@ stage_project() { # <暂存目录> <entry_mode> <harness>...
 		install_codex_agents "$repo" "$vendor" "$dry"
 		install_codex_hooks "$repo" "$dry"
 	fi
-	stage_project_lock "$repo" "$entry_mode" "$@"
+	stage_project_lock "$repo" "$entry_mode" "$vendor_mode" "$@"
 }
 
-install_project() { # <仓库> <dry> <harness csv> <Pi package mode> [只沿用 lock] [entry_mode]
-	local repo=$1 dry=$2 selection=$3 recommended=$4 locked=${5:-0} entry_mode=${6:-auto} harnesses stage
+install_project() { # <仓库> <dry> <harness csv> <Pi package mode> [只沿用 lock] [entry_mode] [vendor_mode]
+	local repo=$1 dry=$2 selection=$3 recommended=$4 locked=${5:-0} entry_mode=${6:-auto} vendor_mode=${7:-auto} harnesses stage
 	if [ "$entry_mode" = auto ]; then
 		entry_mode=$(project_install_tool entry-mode "$repo") || return
 	fi
+	if [ "$vendor_mode" = auto ]; then
+		vendor_mode=$(project_install_tool vendor-mode "$repo") || return
+	fi
 	harnesses=$(project_install_tool select "$repo" "$selection" "$locked") || return
 	stage=$(mktemp -d "$WORK/project-stage.XXXXXX") || return
-	stage_project "$stage" "$entry_mode" $harnesses || return
+	stage_project "$stage" "$entry_mode" "$vendor_mode" $harnesses || return
 	project_install_tool install "$repo" "$stage" "$dry" "$recommended" "$locked" || return
 	if [ "$dry" -eq 0 ]; then
-		say "✓ 项目级安装完成（${harnesses}，入口模式 ${entry_mode}），提交 vendor、lock 和项目入口。"
+		if [ "$vendor_mode" = cas ]; then
+			say "✓ 项目级安装完成（${harnesses}，入口模式 ${entry_mode}，vendor 模式 cas），提交 .jstack/lock.json 和项目入口（.jstack/vendor 已只读水合并排除跟踪）。"
+		else
+			say "✓ 项目级安装完成（${harnesses}，入口模式 ${entry_mode}，vendor 模式 committed），提交 vendor、lock 和项目入口。"
+		fi
 	fi
 }
 
@@ -1464,7 +1482,7 @@ gbrain_hint() {
 }
 
 cmd_install() {
-	local scope=user all=0 repo= dry=0 harnesses= harnesses_set=0 recommended=auto entry_mode=auto any=0
+	local scope=user all=0 repo= dry=0 harnesses= harnesses_set=0 recommended=auto entry_mode=auto vendor_mode=auto any=0
 	while [ $# -gt 0 ]; do
 		case $1 in
 		--all) all=1; shift ;;
@@ -1473,6 +1491,8 @@ cmd_install() {
 		--harnesses=*) harnesses=${1#*=}; harnesses_set=1; shift ;;
 		--entry-mode) entry_mode=${2:?--entry-mode 后面要跟 minimal 或 full}; shift 2 ;;
 		--entry-mode=*) entry_mode=${1#*=}; shift ;;
+		--vendor-mode) vendor_mode=${2:?--vendor-mode 后面要跟 cas 或 committed}; shift 2 ;;
+		--vendor-mode=*) vendor_mode=${1#*=}; shift ;;
 		--with-pi-recommended | --no-pi-recommended)
 			[ "$recommended" = auto ] || die "Pi 推荐包选项只能指定一次"
 			recommended=${1#--}
@@ -1487,11 +1507,12 @@ cmd_install() {
 			shift 2
 			;;
 		--scope=*) scope=${1#*=}; shift ;;
-		*) die "未知参数：$1（用法：./jstack install [--all] [--scope user|project] [--entry-mode minimal|full] [--repo <dir>] [--dry-run]）" ;;
+		*) die "未知参数：$1（用法：./jstack install [--all] [--scope user|project] [--entry-mode minimal|full] [--vendor-mode cas|committed] [--repo <dir>] [--dry-run]）" ;;
 		esac
 	done
 	case $scope in user | project | local) ;; *) die "未知作用域：${scope}（user、project 或 local）" ;; esac
 	case $entry_mode in auto | minimal | full) ;; *) die "未知入口模式：${entry_mode}（minimal 或 full）" ;; esac
+	case $vendor_mode in auto | cas | committed) ;; *) die "未知 vendor 模式：${vendor_mode}（cas 或 committed）" ;; esac
 
 	if [ "$scope" = project ]; then
 		[ -n "$repo" ] || repo=$(git rev-parse --show-toplevel 2>/dev/null) || repo=$PWD
@@ -1501,13 +1522,14 @@ cmd_install() {
 		elif [ "$harnesses_set" -eq 0 ]; then
 			harnesses=claude-code
 		fi
-		install_project "$repo" "$dry" "$harnesses" "$recommended" 0 "$entry_mode"
+		install_project "$repo" "$dry" "$harnesses" "$recommended" 0 "$entry_mode" "$vendor_mode"
 		return
 	fi
 
 	[ "$dry" -eq 0 ] || die "--dry-run 只用于 --scope project"
 	[ "$harnesses_set" -eq 0 ] || die "--harnesses 只用于 --scope project"
 	[ "$entry_mode" = auto ] || die "--entry-mode 只用于 --scope project"
+	[ "$vendor_mode" = auto ] || die "--vendor-mode 只用于 --scope project"
 	[ "$recommended" = auto ] || die "Pi 推荐包选项用于 --scope project 或 install-pi"
 	if [ "$all" -eq 1 ]; then
 		if harness_present claude-code; then
@@ -1547,18 +1569,21 @@ cmd_install() {
 }
 
 cmd_refresh() {
-	local dry=0 user=0 repo harness any=0 entry_mode=auto repos=()
+	local dry=0 user=0 repo harness any=0 entry_mode=auto vendor_mode=auto repos=()
 	while [ $# -gt 0 ]; do
 		case $1 in
 		--repo) repos+=("${2:?--repo 后面要跟仓库路径}"); shift 2 ;;
 		--entry-mode) entry_mode=${2:?--entry-mode 后面要跟 minimal 或 full}; shift 2 ;;
 		--entry-mode=*) entry_mode=${1#*=}; shift ;;
+		--vendor-mode) vendor_mode=${2:?--vendor-mode 后面要跟 cas 或 committed}; shift 2 ;;
+		--vendor-mode=*) vendor_mode=${1#*=}; shift ;;
 		--user) user=1; shift ;;
 		--dry-run) dry=1; shift ;;
-		*) die "未知参数：$1（用法：./jstack refresh [--repo <dir> ...] [--entry-mode minimal|full] [--user] [--dry-run]）" ;;
+		*) die "未知参数：$1（用法：./jstack refresh [--repo <dir> ...] [--entry-mode minimal|full] [--vendor-mode cas|committed] [--user] [--dry-run]）" ;;
 		esac
 	done
 	case $entry_mode in auto | minimal | full) ;; *) die "未知入口模式：${entry_mode}（minimal 或 full）" ;; esac
+	case $vendor_mode in auto | cas | committed) ;; *) die "未知 vendor 模式：${vendor_mode}（cas 或 committed）" ;; esac
 	if [ "${#repos[@]}" -eq 0 ] && [ "$user" -eq 0 ]; then
 		repo=$(git rev-parse --show-toplevel 2>/dev/null) || repo=$PWD
 		repos+=("$repo")
@@ -1567,9 +1592,9 @@ cmd_refresh() {
 	for repo in ${repos[@]+"${repos[@]}"}; do
 		if [ "$dry" -eq 1 ]; then
 			say "预览 $repo"
-			install_project "$repo" 1 "" auto 1 "$entry_mode" || return
+			install_project "$repo" 1 "" auto 1 "$entry_mode" "$vendor_mode" || return
 		else
-			install_project "$repo" 1 "" auto 1 "$entry_mode" >/dev/null || die "预检失败：$repo"
+			install_project "$repo" 1 "" auto 1 "$entry_mode" "$vendor_mode" >/dev/null || die "预检失败：$repo"
 		fi
 	done
 	if [ "$user" -eq 1 ]; then
@@ -1584,11 +1609,37 @@ cmd_refresh() {
 	[ "$dry" -eq 0 ] || return 0
 	for repo in ${repos[@]+"${repos[@]}"}; do
 		say "刷新 $repo"
-		install_project "$repo" 0 "" auto 1 "$entry_mode" || return
+		install_project "$repo" 0 "" auto 1 "$entry_mode" "$vendor_mode" || return
 	done
 	if [ "$user" -eq 1 ]; then
 		cmd_install --all --scope user
 	fi
+}
+
+cmd_hydrate() {
+	local repo= dry=0
+	while [ $# -gt 0 ]; do
+		case $1 in
+		--repo) repo=${2:?--repo 后面要跟仓库路径}; shift 2 ;;
+		--dry-run) dry=1; shift ;;
+		*) die "未知参数：$1（用法：./jstack hydrate [--repo <dir>] [--dry-run]）" ;;
+		esac
+	done
+	[ -n "$repo" ] || repo=$(git rev-parse --show-toplevel 2>/dev/null) || repo=$PWD
+	project_install_tool hydrate "$repo" "$ROOT" "$dry"
+}
+
+cmd_migrate_cas() {
+	local repo= dry=0
+	while [ $# -gt 0 ]; do
+		case $1 in
+		--repo) repo=${2:?--repo 后面要跟仓库路径}; shift 2 ;;
+		--dry-run) dry=1; shift ;;
+		*) die "未知参数：$1（用法：./jstack migrate-cas [--repo <dir>] [--dry-run]）" ;;
+		esac
+	done
+	[ -n "$repo" ] || repo=$(git rev-parse --show-toplevel 2>/dev/null) || repo=$PWD
+	project_install_tool migrate-cas "$repo" "$dry"
 }
 
 cmd_uninstall() {
@@ -1719,6 +1770,8 @@ managed-export) shift; python3 -sEB "$ROOT/scripts/managed-export.py" "$@" ;;
 tools) shift; python3 -sEB "$ROOT/scripts/tool-policy.py" "$@" ;;
 install) shift; cmd_install "$@"; gbrain_hint ;;
 refresh) shift; cmd_refresh "$@" ;;
+hydrate) shift; cmd_hydrate "$@" ;;
+migrate-cas) shift; cmd_migrate_cas "$@" ;;
 release) shift; bash "$ROOT/scripts/release.sh" "$ROOT" "$@" ;;
 uninstall) shift; cmd_uninstall "$@" ;;
 install-pi) shift; cmd_install_pi "$@"; gbrain_hint ;;
