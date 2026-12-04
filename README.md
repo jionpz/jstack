@@ -101,7 +101,7 @@ Pi 的项目接线默认没有委派依赖，不声明 `npm:@tintinweb/pi-subage
 
 ### 接入 gbrain 项目记忆
 
-`flow:archive` 把项目状态、决策和教训写回 gbrain。任务清单仍在 tracker。记忆连接由每位协作者在自己使用的 AI 工具里配置。暂时跳过也可以工作，归档时如果写入失败，`flow:archive` 会在报告中给出待保存的完整页面。[归档约定](src/flow/skills/archive/SKILL.md)
+`memory.gbrain` 默认为 `false`：未配置或显式关闭时，`flow:archive` 跳过 gbrain 写回并在离线/无 MCP 环境下零噪声结束（延续 Git 原生的 `GLOSSARY.md` 与免冲突 `docs/adr/NNNN-slug.md`，由 `./jstack doctor` 检查活跃 ADR 水位）。仅当在 `~/.jstack/config.json` 或仓库 `.jstack/config.json` 中显式设置 `"memory": { "gbrain": true }` 时，`flow:archive` 才把项目状态、决策和教训写回 gbrain，写入失败时在报告中打印待保存的完整页面。[归档约定](src/flow/skills/archive/SKILL.md)
 
 **已有 gbrain** 的用户先在目标 AI 工具里通过 MCP 读取一张已知页面，确认连到了预期的记忆库。已有远程库的用户沿用管理员提供的端点和授权，只为需要归档的项目申请页面写权限。凭据放在用户的密钥管理或环境变量中。[远程接入指南](https://github.com/garrytan/gbrain/blob/stable/docs/guides/hosted-harness-access.md)
 

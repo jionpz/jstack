@@ -183,6 +183,22 @@ jstack_repo_config() {
 	printf '%s\n' "$root/.jstack/config.json"
 }
 
+# 用户级配置的路径；没有配置文件时返回 1。
+jstack_user_config() {
+	local f=${JSTACK_USER_CONFIG:-$HOME/.jstack/config.json}
+	[ -f "$f" ] || return 1
+	printf '%s\n' "$f"
+}
+
+# 是否显式开启了可选 gbrain 写回（默认 false；仓库级覆盖用户级）。
+jstack_memory_gbrain_enabled() {
+	local sink=${BASH_SOURCE[0]%/*}/../archive/gbrain_sink.py out
+	[ -f "$sink" ] || return 1
+	command -v python3 >/dev/null 2>&1 || return 1
+	out=$(python3 -IB "$sink" status 2>/dev/null) || return 1
+	[ "$out" = enabled ]
+}
+
 # 用 jq 表达式读仓库级配置；没有 jq 或没有配置时返回 1。
 jstack_cfg() {
 	local cfg
@@ -193,12 +209,23 @@ jstack_cfg() {
 
 # 配置读不了时给提示注入用的一行警告；正常时不输出。
 jstack_config_warning() {
-	local cfg
-	cfg=$(jstack_repo_config) || return 0
-	if ! jstack_has_jq; then
-		printf '仓库配置 %s 需要 jq，当前没有 jq，追加项未生效\n' "$cfg"
-	elif ! jq -e 'type == "object"' "$cfg" >/dev/null 2>&1; then
-		printf '仓库配置 %s 不是合法的 JSON 对象，追加项未生效\n' "$cfg"
+	local cfg ucfg sink err
+	cfg=$(jstack_repo_config) || cfg=
+	if [ -n "$cfg" ]; then
+		if ! jstack_has_jq; then
+			printf '仓库配置 %s 需要 jq，当前没有 jq，追加项未生效\n' "$cfg"
+			return 0
+		elif ! jq -e 'type == "object"' "$cfg" >/dev/null 2>&1; then
+			printf '仓库配置 %s 不是合法的 JSON 对象，追加项未生效\n' "$cfg"
+			return 0
+		fi
+	fi
+	ucfg=$(jstack_user_config) || ucfg=
+	sink=${BASH_SOURCE[0]%/*}/../archive/gbrain_sink.py
+	if { [ -n "$cfg" ] || [ -n "$ucfg" ]; } && [ -f "$sink" ] && command -v python3 >/dev/null 2>&1; then
+		if ! err=$(python3 -IB "$sink" status 2>&1 >/dev/null); then
+			printf '%s\n' "$err" | head -1
+		fi
 	fi
 }
 
@@ -220,7 +247,10 @@ jstack_cfg_summary() {
 		(if (.stages_file // "") != "" then "阶段表=" + .stages_file else empty end),
 		(if (.tracker.type // "") != "" then "tracker=" + .tracker.type else empty end),
 		(if (.verify.command // "") != "" then "验证命令=" + .verify.command else empty end)
-	'
+	' || true
+	if jstack_memory_gbrain_enabled 2>/dev/null; then
+		printf 'gbrain=true\n'
+	fi
 }
 
 # Return unmet, structured stage outputs (one diagnostic per line).
