@@ -202,6 +202,8 @@ def take_over(state_dir, run_id, old_session, ticket, new_session, repo):
 
         replace(source, "\n".join(lines) + "\n")
         os.replace(source, destination)
+        source.with_name(source.name + ".prompt").unlink(missing_ok=True)
+        destination.with_name(destination.name + ".prompt").unlink(missing_ok=True)
         active.unlink(missing_ok=True)
         print(f"jstack: 已在 {ticket} 的 {stage} 阶段续跑 {run_id}")
 

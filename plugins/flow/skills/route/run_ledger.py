@@ -402,7 +402,7 @@ def _write_active_snapshot(state_file: Path, state_dir: Path) -> None:
 
 
 def _unlink_session_sidecars(state_dir: Path, sid: str) -> None:
-    for suffix in ("", ".verify.json", ".verify.lock", ".lock"):
+    for suffix in ("", ".verify.json", ".verify.lock", ".lock", ".prompt"):
         (state_dir / f"{sid}{suffix}").unlink(missing_ok=True)
     lock_d = state_dir / f"{sid}.lock.d"
     if lock_d.is_dir():
@@ -441,7 +441,7 @@ def _cleanup_stale(state_dir: Path) -> None:
                 continue
             if not entry.is_file():
                 continue
-            if name.endswith((".verify.json", ".verify.lock", ".lock")):
+            if name.endswith((".verify.json", ".verify.lock", ".lock", ".prompt")):
                 try:
                     if entry.stat().st_mtime < cutoff:
                         entry.unlink(missing_ok=True)
@@ -698,6 +698,7 @@ def _cmd_start(
                 lines.append("verify_required yes")
 
         _atomic_write(state_file, "\n".join(lines) + "\n")
+        state_file.with_name(state_file.name + ".prompt").unlink(missing_ok=True)
         _append_event(
             state_dir,
             run_id,
@@ -799,6 +800,7 @@ def _cmd_enter(args: list[str], state_file: Path, state_dir: Path) -> int:
         next_lines.append(f"visited {stage_name}")
 
         _atomic_write(state_file, "\n".join(next_lines) + "\n")
+        state_file.with_name(state_file.name + ".prompt").unlink(missing_ok=True)
         _append_event(
             state_dir,
             run_id,
@@ -1166,7 +1168,7 @@ def _cmd_end(args: list[str], state_file: Path, state_dir: Path) -> int:
             (_events_dir(state_dir) / f"{run_id}.lock").unlink(missing_ok=True)
 
         (_active_dir(state_dir) / f"{state_file.name}.json").unlink(missing_ok=True)
-        for suffix in ("", ".verify.json", ".verify.lock"):
+        for suffix in ("", ".verify.json", ".verify.lock", ".prompt"):
             state_file.with_name(state_file.name + suffix).unlink(missing_ok=True)
     lock_path.unlink(missing_ok=True)
 

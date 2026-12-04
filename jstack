@@ -8,11 +8,13 @@
 # 两个 manifest，Claude Code 和 Cursor 共用同一份产物。
 #
 #   ./jstack install [--all] [--scope user|project] [--repo <dir>] [--dry-run]
-#                  [--harnesses <a,b>] [--with-pi-recommended|--no-pi-recommended]
+#                  [--harnesses <a,b>] [--entry-mode minimal|full]
+#                  [--with-pi-recommended|--no-pi-recommended]
 #                                                  项目级 --all 生成五个 harness 的投影；--harnesses 增补指定投影
+#                                                  项目级默认 --entry-mode minimal（仅链接 route）；--entry-mode full 链接全部 9 个入口
 #                                                  用户级 --all 探测并安装本机已有 harness
-#   ./jstack refresh [--repo <dir> ...] [--user] [--dry-run]
-#                                                  刷新项目 lock 中已有的接线；--user 同时刷新本机 harness
+#   ./jstack refresh [--repo <dir> ...] [--user] [--dry-run] [--entry-mode minimal|full]
+#                                                  刷新项目 lock 中已有的接线（保留 lock 原入口模式，或用 --entry-mode 切换）；--user 同时刷新本机 harness
 #   ./jstack release --check|--publish              验收主分支候选；--publish 验收后发布稳定版
 #   ./jstack uninstall --scope project [--repo <dir>] [--dry-run] [--harnesses <a,b>]
 #   ./jstack install-pi [--with-pi-recommended]     安装 Pi package，并把 pstack agents 接到 ~/.pi/agent/agents（默认不装第三方包）
@@ -217,11 +219,16 @@ PY
 # 核对 route/SKILL.md 体积预算（<= 8192 字节）与子命令单一事实源（#143 E4）。
 check_route_budget() {
 	local route="$ROOT/src/flow/skills/route" hook="$ROOT/src/flow/hooks/prompt.sh"
-	local skill="$route/SKILL.md" cmds="$route/commands.txt" stage="$route/stage.sh" bytes
+	local skill="$route/SKILL.md" cmds="$route/commands.txt" stage="$route/stage.sh" bytes fm_bytes
 	[ -f "$skill" ] || { say "✗ 缺少 $skill"; return 1; }
 	bytes=$(wc -c <"$skill" | tr -d ' ')
 	if [ "$bytes" -gt 8192 ]; then
 		say "✗ route/SKILL.md 超出上下文预算：${bytes} > 8192 字节，把细节移到 reference.md"
+		return 1
+	fi
+	fm_bytes=$(awk 'BEGIN{in_fm=0} /^---$/{in_fm++; if(in_fm==2){print; exit}} in_fm>=1{print}' "$skill" | wc -c | tr -d ' ')
+	if [ "$fm_bytes" -gt 400 ]; then
+		say "✗ route/SKILL.md YAML frontmatter 超出常驻预算：${fm_bytes} > 400 字节"
 		return 1
 	fi
 	[ -f "$cmds" ] || { say "✗ 缺少子命令单一事实源：$cmds"; return 1; }
@@ -229,7 +236,7 @@ check_route_budget() {
 		say "✗ stage.sh 或 prompt.sh 未引用 commands.txt 单一事实源"
 		return 1
 	fi
-	say "✓ route/SKILL.md 体积符合预算（${bytes} / 8192 字节）且子命令单一来源完整"
+	say "✓ route/SKILL.md 体积符合预算（正文 ${bytes} / 8192 字节，frontmatter ${fm_bytes} / 400 字节）且子命令单一来源完整"
 }
 
 # 核对本仓 dogfood 安装的 .jstack/vendor 与当前 plugins/ 构建树是否一致（#147）。
@@ -793,7 +800,14 @@ harness_present() { # <harness>
 	esac
 }
 
-entry_skills() { # <插件>：要链进各 harness 项目 skill 目录的入口
+entry_skills() { # <插件> [minimal|full]：要链进各 harness 项目 skill 目录的入口
+	local mode=${2:-full}
+	if [ "$mode" = minimal ]; then
+		case $1 in
+		flow) printf '%s\n' route ;;
+		esac
+		return 0
+	fi
 	case $1 in
 	flow) printf '%s\n' route archive ;;
 	pstack) printf '%s\n' poteto-mode ;;
@@ -848,17 +862,17 @@ link_entry() { # <仓库> <相对目录> <名字> <相对目标> <dry>
 	fi
 }
 
-link_entry_skills() { # <仓库> <相对目录> <vendor> <dry>
-	local repo=$1 dir=$2 vendor=$3 dry=$4 p e rel n=0
+link_entry_skills() { # <仓库> <相对目录> <vendor> <dry> [minimal|full]
+	local repo=$1 dir=$2 vendor=$3 dry=$4 mode=${5:-minimal} p e rel n=0
 	if [ "$dry" -eq 1 ]; then
 		for p in $PLUGINS; do
-			n=$((n + $(entry_skills "$p" | wc -l | tr -d ' ')))
+			n=$((n + $(entry_skills "$p" "$mode" | wc -l | tr -d ' ')))
 		done
 		say "  链接 $n 个入口 skill 到 $dir"
 		return 0
 	fi
 	for p in $PLUGINS; do
-		for e in $(entry_skills "$p"); do
+		for e in $(entry_skills "$p" "$mode"); do
 			rel=$(plugin_skill_rel "$vendor" "$p" "$e") || die "vendor 里缺少 $p 的入口 skill $e"
 			link_entry "$repo" "$dir" "$e" "../../$rel" 0
 		done
@@ -1086,15 +1100,15 @@ install_codex_hooks() { # <仓库> <dry>：项目级 hooks 从 cwd 向上找 ven
 	printf '%s\n' "$new" >"$hooks"
 }
 
-harness_records() { # <harness>：lock 里记录、doctor 会核对的安装入口
-	local h=$1 d p e
+harness_records() { # <harness> [minimal|full]：lock 里记录、doctor 会核对的安装入口
+	local h=$1 mode=${2:-full} d p e
 	case $h in
 	claude-code) d=.claude/skills ;;
 	pi | omp | codex | cursor) d=.agents/skills ;;
 	*) return 1 ;;
 	esac
 	for p in $PLUGINS; do
-		for e in $(entry_skills "$p"); do
+		for e in $(entry_skills "$p" "$mode"); do
 			printf '%s\n' "$d/$e"
 		done
 	done
@@ -1123,16 +1137,16 @@ project_install_tool() {
 		for h in claude-code pi omp cursor codex; do
 			while IFS= read -r record; do
 				printf '%s\t%s\n' "$h" "$record"
-			done < <(harness_records "$h")
+			done < <(harness_records "$h" full)
 		done
 		printf 'pi\t.pi/settings.json\n'
 	) || return
 	python3 -I -B "$ROOT/scripts/project-install.py" "$inventory" "$@"
 }
 
-stage_project_lock() { # <暂存目录> <harness>...
-	local repo=$1 vendor tree ver commit= tag= upstream upstream_repositories plugins harnesses h recs source origin
-	shift
+stage_project_lock() { # <暂存目录> <entry_mode> <harness>...
+	local repo=$1 entry_mode=$2 vendor tree ver commit= tag= upstream upstream_repositories plugins harnesses h recs source origin
+	shift 2
 	vendor="$repo/.jstack/vendor"
 	tree=$(tree_hash "$vendor")
 	ver=$(json_get version "$ROOT/package.json")
@@ -1162,14 +1176,15 @@ stage_project_lock() { # <暂存目录> <harness>...
 	done | jq -Rn '[inputs | split("\t") | {key: .[0], value: {version: .[1]}}] | from_entries')
 	harnesses='{}'
 	for h in "$@"; do
-		recs=$(harness_records "$h" | jq -Rn '[inputs]')
+		recs=$(harness_records "$h" "$entry_mode" | jq -Rn '[inputs]')
 		harnesses=$(printf '%s\n' "$harnesses" |
 			jq --arg h "$h" --argjson r "$recs" '. + {($h): {scope: "project", records: $r}}')
 	done
-	printf '%s\n' "$harnesses" | jq --arg ver "$ver" --arg commit "$commit" --arg tag "$tag" --arg tree "$tree" \
+	printf '%s\n' "$harnesses" | jq --arg ver "$ver" --arg commit "$commit" --arg tag "$tag" --arg tree "$tree" --arg entry_mode "$entry_mode" \
 		--argjson upstream "$upstream" --argjson upstream_repositories "$upstream_repositories" --argjson plugins "$plugins" '
 		{
 			version: 2,
+			entry_mode: $entry_mode,
 			jstack: ({version: $ver} + (if $commit == "" then {} else {commit: $commit} end) + (if $tag == "" then {} else {tag: $tag} end)),
 			vendor: {tree: $tree},
 			upstream: $upstream,
@@ -1179,17 +1194,17 @@ stage_project_lock() { # <暂存目录> <harness>...
 		}' >"$repo/.jstack/lock.json" || die "生成 lock 失败"
 }
 
-stage_project() { # <暂存目录> <harness>...
-	local repo=$1 vendor h dry=0
-	shift
+stage_project() { # <暂存目录> <entry_mode> <harness>...
+	local repo=$1 entry_mode=$2 vendor h dry=0
+	shift 2
 	vendor="$repo/.jstack/vendor"
 	install_vendor "$repo" || return
 	# Pi、OMP、Codex、Cursor 都能读 .agents/skills，共用一份入口；Claude Code 只读 .claude/skills。
 	if printf '%s\n' "$@" | grep -qxE 'pi|omp|cursor|codex'; then
-		link_entry_skills "$repo" .agents/skills "$vendor" "$dry"
+		link_entry_skills "$repo" .agents/skills "$vendor" "$dry" "$entry_mode"
 	fi
 	if printf '%s\n' "$@" | grep -qx claude-code; then
-		link_entry_skills "$repo" .claude/skills "$vendor" "$dry"
+		link_entry_skills "$repo" .claude/skills "$vendor" "$dry" "$entry_mode"
 	fi
 	# Claude Code 走仓库内的 skill 软链、agents 副本和项目 hooks，不注册 marketplace。
 	if printf '%s\n' "$@" | grep -qx claude-code; then
@@ -1214,17 +1229,20 @@ stage_project() { # <暂存目录> <harness>...
 		install_codex_agents "$repo" "$vendor" "$dry"
 		install_codex_hooks "$repo" "$dry"
 	fi
-	stage_project_lock "$repo" "$@"
+	stage_project_lock "$repo" "$entry_mode" "$@"
 }
 
-install_project() { # <仓库> <dry> <harness csv> <Pi package mode> [只沿用 lock]
-	local repo=$1 dry=$2 selection=$3 recommended=$4 locked=${5:-0} harnesses stage
+install_project() { # <仓库> <dry> <harness csv> <Pi package mode> [只沿用 lock] [entry_mode]
+	local repo=$1 dry=$2 selection=$3 recommended=$4 locked=${5:-0} entry_mode=${6:-auto} harnesses stage
+	if [ "$entry_mode" = auto ]; then
+		entry_mode=$(project_install_tool entry-mode "$repo") || return
+	fi
 	harnesses=$(project_install_tool select "$repo" "$selection" "$locked") || return
 	stage=$(mktemp -d "$WORK/project-stage.XXXXXX") || return
-	stage_project "$stage" $harnesses || return
+	stage_project "$stage" "$entry_mode" $harnesses || return
 	project_install_tool install "$repo" "$stage" "$dry" "$recommended" "$locked" || return
 	if [ "$dry" -eq 0 ]; then
-		say "✓ 项目级安装完成（${harnesses}），提交 vendor、lock 和项目入口。"
+		say "✓ 项目级安装完成（${harnesses}，入口模式 ${entry_mode}），提交 vendor、lock 和项目入口。"
 	fi
 }
 
@@ -1386,13 +1404,15 @@ gbrain_hint() {
 }
 
 cmd_install() {
-	local scope=user all=0 repo= dry=0 harnesses= harnesses_set=0 recommended=auto any=0
+	local scope=user all=0 repo= dry=0 harnesses= harnesses_set=0 recommended=auto entry_mode=auto any=0
 	while [ $# -gt 0 ]; do
 		case $1 in
 		--all) all=1; shift ;;
 		--dry-run) dry=1; shift ;;
 		--harnesses) harnesses=${2:?--harnesses 后面要跟逗号分隔的 harness}; harnesses_set=1; shift 2 ;;
 		--harnesses=*) harnesses=${1#*=}; harnesses_set=1; shift ;;
+		--entry-mode) entry_mode=${2:?--entry-mode 后面要跟 minimal 或 full}; shift 2 ;;
+		--entry-mode=*) entry_mode=${1#*=}; shift ;;
 		--with-pi-recommended | --no-pi-recommended)
 			[ "$recommended" = auto ] || die "Pi 推荐包选项只能指定一次"
 			recommended=${1#--}
@@ -1407,10 +1427,11 @@ cmd_install() {
 			shift 2
 			;;
 		--scope=*) scope=${1#*=}; shift ;;
-		*) die "未知参数：$1（用法：./jstack install [--all] [--scope user|project] [--repo <dir>] [--dry-run]）" ;;
+		*) die "未知参数：$1（用法：./jstack install [--all] [--scope user|project] [--entry-mode minimal|full] [--repo <dir>] [--dry-run]）" ;;
 		esac
 	done
 	case $scope in user | project | local) ;; *) die "未知作用域：${scope}（user、project 或 local）" ;; esac
+	case $entry_mode in auto | minimal | full) ;; *) die "未知入口模式：${entry_mode}（minimal 或 full）" ;; esac
 
 	if [ "$scope" = project ]; then
 		[ -n "$repo" ] || repo=$(git rev-parse --show-toplevel 2>/dev/null) || repo=$PWD
@@ -1420,12 +1441,13 @@ cmd_install() {
 		elif [ "$harnesses_set" -eq 0 ]; then
 			harnesses=claude-code
 		fi
-		install_project "$repo" "$dry" "$harnesses" "$recommended"
+		install_project "$repo" "$dry" "$harnesses" "$recommended" 0 "$entry_mode"
 		return
 	fi
 
 	[ "$dry" -eq 0 ] || die "--dry-run 只用于 --scope project"
 	[ "$harnesses_set" -eq 0 ] || die "--harnesses 只用于 --scope project"
+	[ "$entry_mode" = auto ] || die "--entry-mode 只用于 --scope project"
 	[ "$recommended" = auto ] || die "Pi 推荐包选项用于 --scope project 或 install-pi"
 	if [ "$all" -eq 1 ]; then
 		if harness_present claude-code; then
@@ -1465,15 +1487,18 @@ cmd_install() {
 }
 
 cmd_refresh() {
-	local dry=0 user=0 repo harness any=0 repos=()
+	local dry=0 user=0 repo harness any=0 entry_mode=auto repos=()
 	while [ $# -gt 0 ]; do
 		case $1 in
 		--repo) repos+=("${2:?--repo 后面要跟仓库路径}"); shift 2 ;;
+		--entry-mode) entry_mode=${2:?--entry-mode 后面要跟 minimal 或 full}; shift 2 ;;
+		--entry-mode=*) entry_mode=${1#*=}; shift ;;
 		--user) user=1; shift ;;
 		--dry-run) dry=1; shift ;;
-		*) die "未知参数：$1（用法：./jstack refresh [--repo <dir> ...] [--user] [--dry-run]）" ;;
+		*) die "未知参数：$1（用法：./jstack refresh [--repo <dir> ...] [--entry-mode minimal|full] [--user] [--dry-run]）" ;;
 		esac
 	done
+	case $entry_mode in auto | minimal | full) ;; *) die "未知入口模式：${entry_mode}（minimal 或 full）" ;; esac
 	if [ "${#repos[@]}" -eq 0 ] && [ "$user" -eq 0 ]; then
 		repo=$(git rev-parse --show-toplevel 2>/dev/null) || repo=$PWD
 		repos+=("$repo")
@@ -1482,9 +1507,9 @@ cmd_refresh() {
 	for repo in ${repos[@]+"${repos[@]}"}; do
 		if [ "$dry" -eq 1 ]; then
 			say "预览 $repo"
-			install_project "$repo" 1 "" auto 1 || return
+			install_project "$repo" 1 "" auto 1 "$entry_mode" || return
 		else
-			install_project "$repo" 1 "" auto 1 >/dev/null || die "预检失败：$repo"
+			install_project "$repo" 1 "" auto 1 "$entry_mode" >/dev/null || die "预检失败：$repo"
 		fi
 	done
 	if [ "$user" -eq 1 ]; then
@@ -1499,7 +1524,7 @@ cmd_refresh() {
 	[ "$dry" -eq 0 ] || return 0
 	for repo in ${repos[@]+"${repos[@]}"}; do
 		say "刷新 $repo"
-		install_project "$repo" 0 "" auto 1 || return
+		install_project "$repo" 0 "" auto 1 "$entry_mode" || return
 	done
 	if [ "$user" -eq 1 ]; then
 		cmd_install --all --scope user

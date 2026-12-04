@@ -75,7 +75,7 @@ cd jstack
 
 把 `.jstack/vendor/`、`.jstack/lock.json` 和生成的项目入口一起提交。协作者 `git clone` 后，用已有的 AI 编程工具打开项目，按提示审查并信任项目入口即可。默认接线无需另外安装 JStack、npm 包或 JavaScript 运行时。各阶段所用的外部工具仍有各自的依赖。
 
-在 Claude Code 的项目级安装中，可以从目标仓库使用 `/route` 入口。其他工具的调用方式见下方[兼容性说明](#支持的运行环境)。
+在 Claude Code 的项目级安装中，可以从目标仓库使用 `/route` 入口。其他工具的调用方式见下方[兼容性说明](#支持的运行环境)。为降低每轮常驻上下文开销，项目级默认采用 `--entry-mode minimal` 仅链接 `route`（其余阶段提供者由 `locate.sh` 按物理路径读取）；如确需一次性直接斜杠调用 `archive`、`poteto-mode` 和 `spec` 全部 9 个入口 skill，可传入 `--entry-mode full`。
 
 按所选工具，安装器为 Claude Code 写入 `.claude/rules/jstack-route.md`，为其他四种工具写入根 `AGENTS.md` 的 `jstack:route` 区块。两处启动说明都指向 `.jstack/vendor/plugins/flow/skills/route/SKILL.md`。这段说明只要求工程任务先走 `route`；普通对话或已经明确进入其他工作流时跳过。提交这些文件后，协作者 clone 仓库即可读取。
 

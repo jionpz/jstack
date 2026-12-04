@@ -174,7 +174,17 @@ with tempfile.TemporaryDirectory(prefix="jstack project clone ") as temporary:
         if cloned.returncode == 0:
             clone = clone.resolve()
             shutil.move(source, aside)
-            expected_skills = {
+            skills_dir = clone / ".agents/skills"
+            actual_skills = {path.name for path in skills_dir.iterdir()} if skills_dir.is_dir() else set()
+            check("default minimal clone retains only route entry skill", actual_skills == {"route"},
+                  f"found {sorted(actual_skills)}")
+            check(
+                "entry skill links resolve inside clone",
+                (skills_dir / "route" / "SKILL.md").is_file()
+                and (skills_dir / "route").resolve().is_relative_to(clone),
+            )
+
+            expected_full = {
                 "route",
                 "archive",
                 "poteto-mode",
@@ -185,15 +195,22 @@ with tempfile.TemporaryDirectory(prefix="jstack project clone ") as temporary:
                 "handoff",
                 "setup-matt-pocock-skills",
             }
-            skills_dir = clone / ".agents/skills"
-            actual_skills = {path.name for path in skills_dir.iterdir()} if skills_dir.is_dir() else set()
-            check("clone retains exactly nine entry skills", actual_skills == expected_skills,
-                  f"found {sorted(actual_skills)}")
+            full_res = run(
+                [str(repo_root / "jstack"), "install", "--scope", "project", "--entry-mode", "full", "--harnesses", "codex", "--repo", str(other)],
+                env=env,
+            )
+            other_skills = other / ".agents/skills"
+            actual_full = {path.name for path in other_skills.iterdir()} if other_skills.is_dir() else set()
             check(
-                "entry skill links resolve inside clone",
-                all((skills_dir / skill / "SKILL.md").is_file()
-                    and (skills_dir / skill).resolve().is_relative_to(clone)
-                    for skill in expected_skills),
+                "explicit --entry-mode full installs all nine entry skills inside repo",
+                full_res.returncode == 0
+                and actual_full == expected_full
+                and all(
+                    (other_skills / skill / "SKILL.md").is_file()
+                    and (other_skills / skill).resolve().is_relative_to(other.resolve())
+                    for skill in expected_full
+                ),
+                f"rc={full_res.returncode}, skills={sorted(actual_full)}, err={full_res.stderr}",
             )
 
             locate = run(["bash", str(skills_dir / "route/locate.sh")], cwd=clone, env=env)

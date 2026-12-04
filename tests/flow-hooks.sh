@@ -121,6 +121,24 @@ prompt_gate() {
 	hook prompt "$(prompt_in)" | grep -qF 'Stop and `stage.sh end` check the configured command receipt or stage-scoped evidence'
 }
 prompt_defaults() { hook prompt "$(prompt_in)" | grep -qF '已采用的默认决定：1 条'; }
+steady_lines_le_3() {
+	local out lines
+	out=$(hook prompt "$(prompt_in)")
+	lines=$(printf '%s\n' "$out" | wc -l | tr -d ' ')
+	[ "$lines" -le 3 ] &&
+		printf '%s\n' "$out" | grep -qF "jstack 提示门禁注入：session=$SID" &&
+		printf '%s\n' "$out" | grep -qF "当前阶段 ${1} " &&
+		printf '%s\n' "$out" | grep -qF "$ST" &&
+		{ [ -z "${2:-}" ] || printf '%s\n' "$out" | grep -qF "$2"; } &&
+		! printf '%s\n' "$out" | grep -qF '本阶段产出：'
+}
+transition_has_full() {
+	local out
+	out=$(hook prompt "$(prompt_in)")
+	printf '%s\n' "$out" | grep -qF "当前阶段 $1" &&
+		printf '%s\n' "$out" | grep -qF '本阶段产出：' &&
+		printf '%s\n' "$out" | grep -qF 'evidence "<命令> -> <结果>"'
+}
 
 for f in "$ST" "$H/prompt.sh" "$H/stop.sh"; do
 	t "${f#"$CLAUDE_PLUGIN_ROOT"/} 可执行" test -x "$f"
@@ -245,6 +263,43 @@ t "stage.sh start 顺带删掉 7 天前的状态文件" old_file_cleaned
 stage enter verify >/dev/null
 stage evidence "npm test -> ok" >/dev/null
 stage end >/dev/null
+
+SLIM_REPO="$T/slim-repo"
+mkdir -p "$SLIM_REPO" && git -C "$SLIM_REPO" init -q &&
+	git -C "$SLIM_REPO" config user.name Fixture &&
+	git -C "$SLIM_REPO" config user.email fixture@example.invalid &&
+	git -C "$SLIM_REPO" commit -q --allow-empty -m baseline
+stage start --repo "$SLIM_REPO" execute,verify,review,land,archive >/dev/null
+t "首轮 prompt 注入完整阶段指引与 commands.txt" transition_has_full execute
+t "同阶段第 2 轮稳态续轮压缩至 <= 3 行" steady_lines_le_3 execute '下一步：enter verify'
+stage enter verify >/dev/null
+t "切换阶段 verify 后重新注入完整阶段指引" transition_has_full verify
+t "verify 阶段稳态续轮 <= 3 行并提示待补 verify 证据" steady_lines_le_3 verify '待补：verify 证据'
+stage evidence 'npm test -> ok' >/dev/null
+stage enter review >/dev/null
+t "切换阶段 review 后重新注入完整阶段指引" transition_has_full review
+stage review finding R1 '缺边界测试' >/dev/null
+t "review 阶段稳态续轮 <= 3 行并提示未处置 finding" steady_lines_le_3 review '待补：未处置 finding 1 条'
+stage review resolution R1 fixed '已补测试' >/dev/null
+t "finding 全处置但缺 review complete 时提示待补 review complete" steady_lines_le_3 review '待补：review complete'
+stage review complete 'clean' >/dev/null
+stage enter land >/dev/null
+t "切换阶段 land 后重新注入完整阶段指引" transition_has_full land
+t "land 阶段稳态续轮 <= 3 行并提示待补 land commit" steady_lines_le_3 land '待补：land commit'
+stage enter execute >/dev/null
+t "回退重进曾经到过的 execute 仍重新注入完整阶段指引" transition_has_full execute
+stage enter verify >/dev/null
+stage evidence 'npm test -> ok 2' >/dev/null
+stage enter review >/dev/null
+stage review complete 'clean 2' >/dev/null
+stage enter land >/dev/null
+stage land commit "$(git -C "$SLIM_REPO" rev-parse HEAD)" >/dev/null
+stage enter archive >/dev/null
+t "切换阶段 archive 后重新注入完整阶段指引" transition_has_full archive
+t "archive 阶段稳态续轮 <= 3 行并提示待补 archive 证据" steady_lines_le_3 archive '待补：archive 证据'
+stage evidence 'archive done -> local' >/dev/null
+stage end >/dev/null
+t "stage.sh end 一并清理 .prompt 缓存文件" test ! -e "$STATE.prompt"
 
 # 默认决定：记录替用户做的选择，收尾摘要里逐条列出；进入下一张 ticket 时保留。
 stage start execute,verify >/dev/null

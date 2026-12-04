@@ -1,12 +1,13 @@
 {
   "version": 2,
+  "entry_mode": "minimal",
   "jstack": {
     "version": "0.1.1",
-    "commit": "7b0da78ff498be9922c1e19d684960fbabf176bc"
+    "commit": "66671be085a89abb3f662d5d1f125d7d656c35fc"
   },
   "vendor": {
-    "tree": "8eeb062a71564be9b939499bb1a3f20bd47b29b7ab9b95476af4dab5bbe28d4f",
-    "integrity": "04acbd1d255f15a35dc4d007ff4f5b3046302941442c94fe8b5f34d13e642bba"
+    "tree": "af9684ce24cae9882390f9839b203551ca2ab0cd948014afd1df4d5971207b74",
+    "integrity": "3e5136423b9b8f294aad65d9942cca33b7075e261e0e31bb4dab4ec144743b1b"
   },
   "upstream": {
     "pstack": "b7b93c36be9bcc36a74db438e0fd385d660bc559",
@@ -24,22 +25,14 @@
       "version": "1.3.2+jstack.ea62521"
     },
     "flow": {
-      "version": "0.1.1+jstack.c2a09a7"
+      "version": "0.1.1+jstack.c2be727"
     }
   },
   "harnesses": {
     "claude-code": {
       "scope": "project",
       "records": [
-        ".claude/skills/poteto-mode",
-        ".claude/skills/grill-with-docs",
-        ".claude/skills/to-spec",
-        ".claude/skills/to-tickets",
-        ".claude/skills/wayfinder",
-        ".claude/skills/handoff",
-        ".claude/skills/setup-matt-pocock-skills",
         ".claude/skills/route",
-        ".claude/skills/archive",
         ".claude/agents/poteto-agent.md",
         ".claude/agents/comment-sicko.md",
         ".claude/settings.json",
@@ -49,15 +42,7 @@
     "pi": {
       "scope": "project",
       "records": [
-        ".agents/skills/poteto-mode",
-        ".agents/skills/grill-with-docs",
-        ".agents/skills/to-spec",
-        ".agents/skills/to-tickets",
-        ".agents/skills/wayfinder",
-        ".agents/skills/handoff",
-        ".agents/skills/setup-matt-pocock-skills",
         ".agents/skills/route",
-        ".agents/skills/archive",
         "AGENTS.md",
         ".pi/extensions/jstack-flow-gates.ts",
         ".agents/agents/poteto-agent.md",
@@ -67,15 +52,7 @@
     "omp": {
       "scope": "project",
       "records": [
-        ".agents/skills/poteto-mode",
-        ".agents/skills/grill-with-docs",
-        ".agents/skills/to-spec",
-        ".agents/skills/to-tickets",
-        ".agents/skills/wayfinder",
-        ".agents/skills/handoff",
-        ".agents/skills/setup-matt-pocock-skills",
         ".agents/skills/route",
-        ".agents/skills/archive",
         "AGENTS.md",
         ".omp/extensions/jstack-flow-gates.ts",
         ".omp/agents/poteto-agent.md",
@@ -85,15 +62,7 @@
     "cursor": {
       "scope": "project",
       "records": [
-        ".agents/skills/poteto-mode",
-        ".agents/skills/grill-with-docs",
-        ".agents/skills/to-spec",
-        ".agents/skills/to-tickets",
-        ".agents/skills/wayfinder",
-        ".agents/skills/handoff",
-        ".agents/skills/setup-matt-pocock-skills",
         ".agents/skills/route",
-        ".agents/skills/archive",
         "AGENTS.md",
         ".cursor/hooks.json",
         ".cursor/agents/poteto-agent.md",
@@ -103,15 +72,7 @@
     "codex": {
       "scope": "project",
       "records": [
-        ".agents/skills/poteto-mode",
-        ".agents/skills/grill-with-docs",
-        ".agents/skills/to-spec",
-        ".agents/skills/to-tickets",
-        ".agents/skills/wayfinder",
-        ".agents/skills/handoff",
-        ".agents/skills/setup-matt-pocock-skills",
         ".agents/skills/route",
-        ".agents/skills/archive",
         "AGENTS.md",
         ".codex/agents/poteto-agent.toml",
         ".codex/agents/comment-sicko.toml",
@@ -138,41 +99,9 @@
       "sha256": "99f7ccba5e381025b48f3c1974c05c98156df4fdff67db0fe35a7977d6748772",
       "executable": false
     },
-    ".agents/skills/archive": {
-      "kind": "symlink",
-      "target": "../../.jstack/vendor/plugins/flow/skills/archive"
-    },
-    ".agents/skills/grill-with-docs": {
-      "kind": "symlink",
-      "target": "../../.jstack/vendor/plugins/spec/skills/engineering/grill-with-docs"
-    },
-    ".agents/skills/handoff": {
-      "kind": "symlink",
-      "target": "../../.jstack/vendor/plugins/spec/skills/productivity/handoff"
-    },
-    ".agents/skills/poteto-mode": {
-      "kind": "symlink",
-      "target": "../../.jstack/vendor/plugins/pstack/skills/poteto-mode"
-    },
     ".agents/skills/route": {
       "kind": "symlink",
       "target": "../../.jstack/vendor/plugins/flow/skills/route"
-    },
-    ".agents/skills/setup-matt-pocock-skills": {
-      "kind": "symlink",
-      "target": "../../.jstack/vendor/plugins/spec/skills/engineering/setup-matt-pocock-skills"
-    },
-    ".agents/skills/to-spec": {
-      "kind": "symlink",
-      "target": "../../.jstack/vendor/plugins/spec/skills/engineering/to-spec"
-    },
-    ".agents/skills/to-tickets": {
-      "kind": "symlink",
-      "target": "../../.jstack/vendor/plugins/spec/skills/engineering/to-tickets"
-    },
-    ".agents/skills/wayfinder": {
-      "kind": "symlink",
-      "target": "../../.jstack/vendor/plugins/spec/skills/engineering/wayfinder"
     },
     ".claude/agents/comment-sicko.md": {
       "kind": "file",
@@ -216,41 +145,9 @@
       "created_hooks": false,
       "created_events": []
     },
-    ".claude/skills/archive": {
-      "kind": "symlink",
-      "target": "../../.jstack/vendor/plugins/flow/skills/archive"
-    },
-    ".claude/skills/grill-with-docs": {
-      "kind": "symlink",
-      "target": "../../.jstack/vendor/plugins/spec/skills/engineering/grill-with-docs"
-    },
-    ".claude/skills/handoff": {
-      "kind": "symlink",
-      "target": "../../.jstack/vendor/plugins/spec/skills/productivity/handoff"
-    },
-    ".claude/skills/poteto-mode": {
-      "kind": "symlink",
-      "target": "../../.jstack/vendor/plugins/pstack/skills/poteto-mode"
-    },
     ".claude/skills/route": {
       "kind": "symlink",
       "target": "../../.jstack/vendor/plugins/flow/skills/route"
-    },
-    ".claude/skills/setup-matt-pocock-skills": {
-      "kind": "symlink",
-      "target": "../../.jstack/vendor/plugins/spec/skills/engineering/setup-matt-pocock-skills"
-    },
-    ".claude/skills/to-spec": {
-      "kind": "symlink",
-      "target": "../../.jstack/vendor/plugins/spec/skills/engineering/to-spec"
-    },
-    ".claude/skills/to-tickets": {
-      "kind": "symlink",
-      "target": "../../.jstack/vendor/plugins/spec/skills/engineering/to-tickets"
-    },
-    ".claude/skills/wayfinder": {
-      "kind": "symlink",
-      "target": "../../.jstack/vendor/plugins/spec/skills/engineering/wayfinder"
     },
     ".codex/agents/comment-sicko.toml": {
       "kind": "file",

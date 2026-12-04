@@ -569,11 +569,15 @@ SH
 	}
 	for d in .claude/skills .agents/skills; do
 		count=$(LC_ALL=C /bin/ls -A "$r/$d" 2>/dev/null | wc -l | tr -d ' ')
-		if [ "$count" != 9 ]; then
-			say "✗ $d 有 $count 个入口，预期 9（不能平铺全部 skill）"
+		if [ "$count" != 1 ] || [ ! -L "$r/$d/route" ]; then
+			say "✗ 默认安装下 $d 有 $count 个入口，预期仅 1 个（route）"
 			rc=1
 		fi
 	done
+	if [ "$(jq -r '.entry_mode // empty' "$r/.jstack/lock.json" 2>/dev/null)" != minimal ]; then
+		say "✗ 默认项目安装的 lock.entry_mode 不是 minimal"
+		rc=1
+	fi
 	# Cursor 也读 .agents/skills，不再单独写 .cursor/skills。
 	if [ -e "$r/.cursor/skills" ]; then
 		say "✗ Cursor 不应再创建 .cursor/skills（应共用 .agents/skills）"
@@ -841,11 +845,73 @@ assert all(r["lock"] == "ok" for r in vendor), vendor
 	printf '/.pi/\n' >"$r/.gitignore"
 	PATH="$bin:$PATH" HOME="$h" "$ROOT/jstack" doctor --repo "$r" >/dev/null 2>&1 || rc=1
 	check_project_lifecycle "$h" "$bin" || rc=1
+	check_project_entry_modes "$h" "$bin" || rc=1
 	if [ "$rc" -eq 0 ]; then
-		say "✓ 项目级安装：五 harness、lock、locate、幂等、dry-run、冲突保护与 Git 忽略规则检查通过"
+		say "✓ 项目级安装：五 harness、lock、entry-mode、locate、幂等、dry-run、冲突保护与 Git 忽略规则检查通过"
 	fi
 	return $rc
 }
+
+check_project_entry_modes() (
+	local h=$1 bin=$2 r="$WORK/project-entry-modes" cli="$ROOT/jstack" d count
+	export PATH="$bin:$PATH" HOME="$h"
+	mkdir -p "$r"
+	git -C "$r" init -q
+	"$cli" install --all --scope project --entry-mode full --repo "$r" >/dev/null || return
+	[ "$(jq -r '.entry_mode // empty' "$r/.jstack/lock.json")" = full ] || return 1
+	for d in .claude/skills .agents/skills; do
+		count=$(LC_ALL=C /bin/ls -A "$r/$d" 2>/dev/null | wc -l | tr -d ' ')
+		if [ "$count" != 9 ]; then
+			say "✗ --entry-mode full 下 $d 有 $count 个入口，预期 9"
+			return 1
+		fi
+	done
+	"$cli" doctor --repo "$r" >/dev/null || return 1
+	# refresh 默认不降级已有 full 模式，应保留全部 9 个入口。
+	"$cli" refresh --repo "$r" >/dev/null || return
+	[ "$(jq -r '.entry_mode // empty' "$r/.jstack/lock.json")" = full ] || return 1
+	[ "$(LC_ALL=C /bin/ls -A "$r/.claude/skills" | wc -l | tr -d ' ')" -eq 9 ] || return 1
+	# 篡改 lock.entry_mode 时 doctor 必须失败。
+	cp "$r/.jstack/lock.json" "$WORK/entry-modes.lock"
+	jq '.entry_mode = "minimal"' "$WORK/entry-modes.lock" >"$r/.jstack/lock.json"
+	if "$cli" doctor --repo "$r" >/dev/null 2>&1; then
+		say "✗ doctor 接受了被篡改为 minimal 的 full lock"
+		return 1
+	fi
+	cp "$WORK/entry-modes.lock" "$r/.jstack/lock.json"
+	# full -> minimal 时若非 route 入口已被用户文件替换，必须报错并保留用户文件。
+	rm -f "$r/.claude/skills/archive"
+	mkdir -p "$r/.claude/skills/archive"
+	printf 'user archive\n' >"$r/.claude/skills/archive/SKILL.md"
+	if "$cli" refresh --entry-mode minimal --repo "$r" >/dev/null 2>&1 ||
+		[ "$(cat "$r/.claude/skills/archive/SKILL.md")" != 'user archive' ]; then
+		say "✗ full -> minimal 没有保护被用户替换的入口"
+		return 1
+	fi
+	rm -rf "$r/.claude/skills/archive"
+	ln -s ../../.jstack/vendor/plugins/flow/skills/archive "$r/.claude/skills/archive"
+	"$cli" install --all --scope project --entry-mode minimal --repo "$r" >/dev/null || return
+	[ "$(jq -r '.entry_mode // empty' "$r/.jstack/lock.json")" = minimal ] || return 1
+	for d in .claude/skills .agents/skills; do
+		count=$(LC_ALL=C /bin/ls -A "$r/$d" 2>/dev/null | wc -l | tr -d ' ')
+		if [ "$count" != 1 ] || [ ! -L "$r/$d/route" ]; then
+			say "✗ full -> minimal 迁移后 $d 有 $count 个入口，预期仅 1 个 route"
+			return 1
+		fi
+	done
+	"$cli" doctor --repo "$r" >/dev/null || return 1
+	# 篡改 minimal lock 为 full 时 doctor 同样必须失败。
+	cp "$r/.jstack/lock.json" "$WORK/entry-modes.lock"
+	jq '.entry_mode = "full"' "$WORK/entry-modes.lock" >"$r/.jstack/lock.json"
+	if "$cli" doctor --repo "$r" >/dev/null 2>&1; then
+		say "✗ doctor 接受了被篡改为 full 的 minimal lock"
+		return 1
+	fi
+	cp "$WORK/entry-modes.lock" "$r/.jstack/lock.json"
+	"$cli" uninstall --scope project --repo "$r" >/dev/null || return 1
+	[ ! -e "$r/.jstack/lock.json" ] && [ ! -e "$r/.claude/skills/route" ] && [ ! -e "$r/.agents/skills/route" ] || return 1
+	say "✓ 项目入口模式：minimal 默认 1 入口、full 9 入口、refresh 保留与受保护降级通过"
+)
 
 check_project_lifecycle() (
 	local h=$1 bin=$2 r="$WORK/project-lifecycle" external="$WORK/project-external" cli="$ROOT/jstack"
