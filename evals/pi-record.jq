@@ -15,7 +15,12 @@ def auto_error: first(.[] | select(.type == "auto_retry_end" and .success == fal
   | (.finalError // "未知错误" | tostring | .[0:200])) // null;
 def arg_path($t): ($t.args.path // $t.args.file_path // $t.args.filePath // "" | tostring);
 def skill_read($name): (.toolName | tostring | test("^read$"; "i"))
-  and ((arg_path(.) | test("(^|/)" + $name + "/SKILL.md$")));
+  and ((arg_path(.) | test("(^|/)" + $name + "/SKILL\\.md$")));
+def protocol_read: (.toolName | tostring | test("^read$"; "i"))
+  and ((arg_path(.) | (
+    test("(^|/)protocols/[a-z0-9-]+\\.md$")
+    or (test("(^|/)skills/.+/(SKILL|stages|reference)\\.md$") and (test("(^|/)route/SKILL\\.md$") | not))
+  )));
 def skill_call($name): (.toolName | tostring | test("^(Skill|skill)$"))
   and ((.args.skill // .args.name // "" | tostring) == $name);
 def skill_bash($name): (.toolName | tostring | test("^bash$"; "i"))
@@ -60,6 +65,7 @@ def round_error($i; $r):
     premium_tokens: (if ($usage | length) == 0 then null else ($premium_usage | add // 0) end),
     cost_usd: (if ($costs | length) == 0 then null else ($costs | add) end),
     route: any($tools[]; (. | skill_read("route")) or (. | skill_call("route")) or (. | skill_bash("route"))),
+    protocol_reads: ([$tools[] | select(protocol_read)] | length),
     poteto: any($tools[]; (. | skill_read("poteto-mode")) or (. | skill_call("poteto-mode")) or (. | skill_bash("poteto-mode"))),
     subagents: ([ $tools[] | select((.toolName | tostring) | test("^(Agent|Task|subagent)$"; "i")) ] | length),
     stop_blocks: stop_blocks,

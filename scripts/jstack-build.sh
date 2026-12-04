@@ -48,6 +48,10 @@ build_into() {
 		(cd "$dest" && git apply --check "$patch" 2>/dev/null && git apply "$patch") ||
 			die "补丁 $(basename "$patch") 打不上，说明上游改了这段。对照 upstream/$PLUGIN 重做这个补丁；如果上游已经修好，就删掉它。"
 	done
+	if [ "$PLUGIN" = flow ]; then
+		python3 -IB "$ROOT/scripts/compile-protocols.py" --root "$ROOT" --flow-dir "$dest" --out-dir "$dest/protocols" ||
+			die "编译 flow 快路径协议失败"
+	fi
 	manifest="$dest/$MANIFEST"
 	[ -f "$manifest" ] || die "upstream/$PLUGIN 里没有 ${MANIFEST}，patches/$PLUGIN 也没有新建它"
 	# 两个 manifest 都排除在哈希外，否则版本号会自我递归。spec/flow 同时带 Claude 和 Cursor 清单。

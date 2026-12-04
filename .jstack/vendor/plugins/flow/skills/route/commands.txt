@@ -23,3 +23,5 @@ core	pending "<PR URL> <还剩什么>"	记录 PR 合并后仍需补做的 archiv
 extra	settled <PR URL>	合并后归档做完，清除对应待补记录
 extra	contract lock|unlock|status|check [...]	管理仓外契约锁与变更范围校验
 extra	pre-push install|uninstall|status [--repo <目录>]	管理 Git pre-push 树哈希回执门禁
+extra	receipt [--repo <目录>] [-- <命令> ...]	执行配置/锁定必检命令与追加检查，签发纯树哈希回执（tree receipt）
+extra	check-receipt [--repo <目录>] [--pre-push]	核对树哈希回执与工作树或推送提交树

@@ -100,7 +100,7 @@ else
 	printf 'none\n' >"$out/claude-install.txt"
 fi
 printf '%s\n' '{"type":"system","subtype":"init","model":"mock-claude"}'
-printf '%s\n' '{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"text","text":"done"},{"type":"tool_use","name":"Skill","input":{"skill":"route"}}]}}'
+printf '%s\n' '{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"text","text":"done"},{"type":"tool_use","name":"Skill","input":{"skill":"route"}},{"type":"tool_use","name":"Read","input":{"file_path":"/repo/.jstack/vendor/plugins/flow/protocols/patch.md"}}]}}'
 # 只有装了项目级 hooks 的样本才会收到 Stop 门禁的拦回消息。
 if [ -f .claude/settings.json ]; then
 	printf '%s\n' '{"type":"user","message":{"content":[{"type":"text","text":"Stop hook feedback:\njstack verify 门禁：当前阶段 execute，还没有记录验证证据"}]}}'
@@ -179,7 +179,7 @@ t "Pi argv：provider/model/thinking" check_model_args "$A"
 t "Pi argv：显式传入 AGENTS" check_context "$A" "$OUT/pi-argv/pi-context.txt"
 t "Pi argv：prompt 在最后" check_prompt_last "$A"
 t "Pi 记录：harness/provider/thinking" jq -e '.harness == "pi" and .provider == "mock-provider" and .thinking == "high" and .pass == true' "$R"
-t "Pi 记录：usage 和 route" jq -e '.tokens == 12 and .premium_tokens == 0 and .cost_usd == 0.5 and .route == true and .turns == 1' "$R"
+t "Pi 记录：usage 和 route" jq -e '.tokens == 12 and .premium_tokens == 0 and .cost_usd == 0.5 and .route == true and .protocol_reads == 0 and .turns == 1' "$R"
 t "Pi 记录：工作流组和门禁来源" jq -e '.group == "workflow" and .gates == "extension" and .stop_blocks == 0' "$R"
 
 write_pi no_usage "$OUT/pi-usage"
@@ -224,7 +224,7 @@ t "Claude 默认 harness 保持可用" jq -e '.harness == "claude" and .pass == 
 t "Claude 工作流组：样本仓库装的是项目级产物" grep -qx project "$OUT/claude-default/claude-install.txt"
 t "Claude 工作流组：不再用 --plugin-dir 加载插件" bash -c '! grep -qx -- --plugin-dir "$1"' _ "$OUT/claude-default/claude-args.txt"
 t "Claude 工作流组：开 hooks 的 settings" grep -q '"disableAllHooks":false' "$OUT/claude-default/claude-args.txt"
-t "Claude 记录：工作流组和门禁来源、Stop 拦截次数" jq -e '.group == "workflow" and .gates == "project" and .stop_blocks == 1' "$OUT/claude-default/results.jsonl"
+t "Claude 记录：工作流组和门禁来源、Stop 拦截次数" jq -e '.group == "workflow" and .gates == "project" and .stop_blocks == 1 and .protocol_reads == 1' "$OUT/claude-default/results.jsonl"
 t "旧记录仍可读且 harness 默认为 claude" legacy_readable "$ROOT/evals/results.jsonl"
 t "样本环境：gbrain 指向沙箱占位并拒绝执行" bash -c 'p=$(cat "$1"); [ -n "$p" ] && [ -x "$p" ] && ! "$p" >/dev/null 2>&1 && "$p" 2>&1 | grep -q "沙箱里不可用"' _ "$OUT/claude-default/claude-gbrain.txt"
 t "样本环境：gh 配置目录在沙箱里且为空" bash -c 'd=$(cat "$1"); [ -n "$d" ] && [ -d "$d" ] && [ -z "$(ls -A "$d")" ]' _ "$OUT/claude-default/claude-gh-config.txt"
