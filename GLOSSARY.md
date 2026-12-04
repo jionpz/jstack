@@ -102,3 +102,23 @@ _Avoid_: Cursor tree, generated tree
 **Cursor pstack tree**:
 The pstack tree generated from the native Claude Code tree by `./jstack build`, used for the Cursor harness.
 _Avoid_: native tree, source tree
+
+**fast-path protocol**:
+A self-contained workflow document compiled from **stage** **providers** so an interactive session loads one file for a common request mode instead of reading multiple **skills**.
+_Avoid_: flat plugin, standalone skill
+
+**contract lock**:
+An out-of-workspace record that freezes a task's baseline revision, permitted file scope, and required verification checks before execution begins.
+_Avoid_: workspace contract, prompt boundary
+
+**tree receipt**:
+A verification record bound to the working-tree content digest rather than commit identity, staying valid across commits until tracked or untracked file contents change.
+_Avoid_: exit-code log, commit receipt
+
+**CAS store**:
+The user-level content-addressed store holding immutable **plugin** trees indexed by content digest.
+_Avoid_: global vendor, symlink cache
+
+**hydration**:
+Populating an untracked project **vendor tree** from the **CAS store** to match the repository's **lock file**.
+_Avoid_: vendor commit, sync
