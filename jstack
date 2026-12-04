@@ -34,6 +34,10 @@
 #   ./jstack doctor [--json] [--no-fail] [--updates] [--repo <dir>]
 #                                                  只读列出安装状态；--updates 显式检查官方稳定版（会联网）
 #   ./jstack run <子命令> [...]                     读写运行凭据账本与 JSONL 事件日志（stage.sh 的主入口）
+#   ./jstack contract lock|unlock|status|check [...] 管理仓外契约锁与三路变更范围校验
+#   ./jstack verify [--repo <dir>] [-- <cmd> ...]   执行配置/锁定必检命令并签发纯树哈希回执
+#   ./jstack check-receipt [--repo <dir>] [--pre-push] 核对树哈希回执与推送提交树
+#   ./jstack pre-push install|uninstall|status [--repo <dir>] 管理 Git pre-push 物理门禁
 #   ./jstack runs [--repo <dir>] [--decision <text>] [--limit N] [--json] [--show <run-id>]
 #                                                  列出任务运行记录；完成和未完成的都有路径、证据与默认决定
 #   ./jstack report <run-id>                        按运行记录里的仓库重试发布已保存的收尾摘要
@@ -761,6 +765,13 @@ cmd_check() {
 	else
 		say "✗ Python 事件溯源账本测试失败："
 		cat "$WORK/run-ledger"
+		rc=1
+	fi
+	if python3 -IB "$ROOT/tests/contract-gate.py" >"$WORK/contract-gate" 2>&1; then
+		say "✓ 仓外契约锁与树回执 pre-push 门禁测试通过"
+	else
+		say "✗ 仓外契约锁与树回执 pre-push 门禁测试失败："
+		cat "$WORK/contract-gate"
 		rc=1
 	fi
 	if [ -n "$smoke" ]; then
@@ -1633,6 +1644,10 @@ check) shift; cmd_check "$@" ;;
 smoke) shift; cmd_smoke "$@" ;;
 doctor) shift; cmd_doctor "$@" ;;
 run) shift; python3 -sEB "$ROOT/plugins/flow/skills/route/run_ledger.py" --commands "$ROOT/plugins/flow/skills/route/commands.txt" "$@" ;;
+contract) shift; python3 -sEB "$ROOT/plugins/flow/skills/route/contract.py" contract "$@" ;;
+verify) shift; python3 -sEB "$ROOT/plugins/flow/skills/route/contract.py" verify "$@" ;;
+check-receipt) shift; python3 -sEB "$ROOT/plugins/flow/skills/route/contract.py" check-receipt "$@" ;;
+pre-push) shift; python3 -sEB "$ROOT/plugins/flow/skills/route/contract.py" pre-push "$@" ;;
 runs) shift; python3 -IB "$ROOT/scripts/runs.py" "$@" ;;
 report) shift; python3 -IB "$ROOT/plugins/flow/skills/route/report.py" "$@" ;;
 eval) shift; "$ROOT/evals/run.sh" "$@" ;;

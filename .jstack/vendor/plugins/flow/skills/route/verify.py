@@ -271,6 +271,11 @@ def receipt_result(record):
 
 
 def verify(repo, state, mode):
+    route_dir = str(Path(__file__).resolve().parent)
+    if route_dir not in sys.path:
+        sys.path.insert(0, route_dir)
+    import contract
+
     receipt = state.with_name(state.name + ".verify.json")
     lock = state.with_name(state.name + ".verify.lock")
     with lock.open("ab") as lock_file:
@@ -282,26 +287,77 @@ def verify(repo, state, mode):
 
         if not state.is_file():
             raise ValueError("阶段记录已清除")
+        try:
+            lock_data = contract.enforce_contract(repo, state.parent)
+        except contract.ContractError as error:
+            raise ValueError(str(error)) from None
+        expected_lock_id = lock_data.get("lockId") if lock_data else None
+        expected_checks = list(lock_data.get("requiredChecks") or []) if lock_data else []
         request = verification_request(repo, state)
         if request is None:
             return NO_COMMAND
         key, commit, dirty = snapshot(repo, *request)
+        latest_receipt = contract.receipt_directory(repo, state.parent) / "latest.json"
         if mode != "retry" and receipt.is_file():
             record = json.loads(receipt.read_text(encoding="utf-8"))
-            if record.get("key") == key and not record.get("workspace_changed"):
-                return receipt_result(record)
+            if (
+                record.get("key") == key
+                and not record.get("workspace_changed")
+                and record.get("contract_lock_id") == expected_lock_id
+                and record.get("required_checks", []) == expected_checks
+            ):
+                if record.get("exit_code") != 0:
+                    return receipt_result(record)
+                if latest_receipt.is_file():
+                    try:
+                        contract.check_receipt(repo, pre_push=False, sessions_dir=state.parent)
+                    except contract.ContractError as error:
+                        raise ValueError(str(error)) from None
+                    return receipt_result(record)
         status, timed_out, duration_ms, tail = run_command(repo, *request)
+        records = [
+            {
+                "cmd": request[0],
+                "exitCode": status,
+                "durationMs": duration_ms,
+                "outputTail": "\n".join(tail.splitlines()[-15:]) if status == 0 else "",
+            }
+        ]
+        if status == 0 and lock_data:
+            for req_cmd in lock_data.get("requiredChecks") or []:
+                if req_cmd == request[0]:
+                    continue
+                rc_status, rc_timed_out, rc_dur, rc_tail = run_command(repo, req_cmd, request[1])
+                records.append(
+                    {
+                        "cmd": req_cmd,
+                        "exitCode": rc_status,
+                        "durationMs": rc_dur,
+                        "outputTail": "\n".join(rc_tail.splitlines()[-15:]) if rc_status == 0 else "",
+                    }
+                )
+                if rc_status != 0:
+                    status, timed_out, tail = rc_status, rc_timed_out, rc_tail
+                    break
+        try:
+            contract.enforce_contract(repo, state.parent)
+        except contract.ContractError as error:
+            raise ValueError(str(error)) from None
         changed = settings(repo) != request or snapshot(repo, *request)[0] != key
         record = {
             "key": key, "commit": commit, "dirty": dirty, "duration_ms": duration_ms,
             "exit_code": status, "timed_out": timed_out, "output_tail": tail if status else "",
             "workspace_changed": changed,
+            "contract_lock_id": expected_lock_id,
+            "required_checks": expected_checks,
         }
         with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=receipt.parent,
                                          prefix=receipt.name + ".", delete=False) as output:
             json.dump(record, output, ensure_ascii=False)
             output.write("\n")
         os.replace(output.name, receipt)
+        if status == 0 and not changed:
+            contract.issue_receipt_from_records(repo, records, lock_data=lock_data, sessions_dir=state.parent)
         return receipt_result(record)
 
 
@@ -323,7 +379,7 @@ def main():
             return verify(repo, state, mode)
         with tempfile.TemporaryFile() as feedback:
             worker = subprocess.Popen(
-                [sys.executable, "-I", __file__, "worker", str(repo), str(state)],
+                [sys.executable, "-IB", __file__, "worker", str(repo), str(state)],
                 stdin=subprocess.DEVNULL, stdout=feedback, stderr=subprocess.DEVNULL,
                 start_new_session=True,
             )
