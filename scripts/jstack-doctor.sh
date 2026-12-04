@@ -253,6 +253,10 @@ cmd_doctor() {
 			version=$(doctor_manifest_version "$path") || continue
 			doctor_add "$file" vendor project "$plugin" "$version" "$path" vendor 1 0
 		done
+	elif [ -n "$repo" ] && [ ! -L "$repo/.jstack" ] && [ ! -L "$repo/.jstack/lock.json" ] && [ -f "$repo/.jstack/lock.json" ]; then
+		for plugin in $(jq -r '.plugins // {} | keys[]' "$repo/.jstack/lock.json" 2>/dev/null || true); do
+			doctor_add "$file" vendor project "$plugin" "missing" "$repo/.jstack/vendor/plugins/$plugin" vendor 1 0
+		done
 	fi
 
 	# 核对 lock 与漂移，生成七列。

@@ -1,9 +1,10 @@
 {
   "version": 2,
   "entry_mode": "minimal",
+  "vendor_mode": "committed",
   "jstack": {
     "version": "0.1.1",
-    "commit": "5f1c098f6e113092f764839a10cde5fdde88932d"
+    "commit": "98dfea554afd698b81a55aba20a2bdb86c5e3a84"
   },
   "vendor": {
     "tree": "d42f86a162e7ac108008a6613fd5b311015511c56717b1d9073377b99db5b578",
@@ -115,7 +116,7 @@
     },
     ".claude/rules/jstack-route.md": {
       "kind": "file",
-      "sha256": "fdcfbda3c6b89fc72d09e84a8448a1e8da4affc24b9ff0a7d5dcbd29cff5ccd4",
+      "sha256": "0838413b6f81baa9364b1c7c870df3498c03eece3b18d77f9be4f04221333366",
       "executable": false
     },
     ".claude/settings.json": {
@@ -246,7 +247,7 @@
     },
     "AGENTS.md": {
       "kind": "instructions",
-      "sha256": "582e3036437cdb97d34bdbb137aabade4a1e4314c1ab1494ef0b819b9f03a296",
+      "sha256": "cd80c8d1827f32e30defd7930599b2fe76e266f4017a9bc2c4c4e60dbc1bc5c0",
       "created_file": false
     }
   }

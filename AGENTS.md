@@ -2,9 +2,9 @@
 
 ## JStack workflow
 
-For code changes, reviews, debugging, or questions about this repository's code, load this repository's `route` skill before investigating or editing. Follow its stage table. If the skill is missing from your catalog, read `.jstack/vendor/plugins/flow/skills/route/SKILL.md` from the repository root.
+For code changes, reviews, debugging, or questions about this repository, load its `route` skill first (or read `.jstack/vendor/plugins/flow/skills/route/SKILL.md`). If `.jstack/vendor/` is missing, run `jstack hydrate`; without `jstack`, reproduce/inspect tests, make the minimal change, verify checks, and stop at PR-ready.
 
-Skip routing for ordinary conversation. If the user explicitly invoked another workflow entry, follow that entry directly.
+Skip routing for ordinary conversation or an explicit other workflow entry.
 
 <!-- END jstack:route -->
 
@@ -20,7 +20,7 @@ jstack 是用户长期维护的整条 AI 开发工作流。flow 定义工作流�
 
 - `upstream/<插件>/` 是上游原样副本，只能由 `./jstack sync <插件>` 写入。`pstack`（Claude Code 版）是整棵树；spec 只取 `jstack` 脚本里 `PICK` 列出的文件和目录。Cursor 版 pstack 没有独立上游。
 - `plugins/<插件>/` 是构建产物，只能由 `./jstack build` 写入。`plugins/pstack-cursor/` 是 `plugins/pstack` 的 Cursor 转换产物，不进 Claude marketplace；转换规则和替换文件在 `patches/pstack-cursor/`，`check` 会核对每条规则都命中差异、转换只改动规则覆盖的文件。`./jstack install-cursor` 把 pstack、spec、flow 三个产物整棵复制到 Cursor 的本地插件目录。Cursor 的本地插件加载器拒绝指向 `~/.cursor/plugins/local` 之外的符号链接，所以这里只复制。
-- `./jstack install --all --scope project` 生成 vendor、lock 和各 harness 的原生入口。项目级默认使用 `--entry-mode minimal`，仅将 `route` 软链到 `.claude/skills` / `.agents/skills` 以压低每轮常驻上下文税（ADR-0011）；传入 `--entry-mode full` 时可挂载全部 9 个入口 skill。`doctor` 核对版本、vendor 树哈希、`entry_mode` 及入口所有权，`uninstall --scope project` 按 lock 清退全量或指定 harness 的接线。不要手改 vendor 或 lock。Pi / OMP 的项目门禁入口分别放在 `.pi/extensions/`、`.omp/extensions/`，相对转出 vendor 中的扩展。项目 agents 放在 `.agents/agents/`（Pi）、`.omp/agents/`、`.cursor/agents/`（取 Cursor 转换产物）。这些路径都记入 lock。`install` 和 `doctor` 用 Git 忽略规则核对产物能否随仓库提交。完整 9 个入口 skill 清单写在 `jstack` 的 `entry_skills()`（flow 的 route/archive、pstack 的 poteto-mode、spec 的五个入口 + setup），改清单要同步 README 和 ADR-0006。
+- `./jstack install --all --scope project` 生成 vendor、lock 和各 harness 的原生入口。项目级默认使用 `--entry-mode minimal`（仅链接 `route`，ADR-0011；`--entry-mode full` 挂载全部 9 个入口）与 `--vendor-mode cas`（默认仅提交 `.jstack/lock.json` 与入口配置，从 `~/.cache/jstack/cas/` 以 `0444`/`0555` 硬链或拷贝只读水合至 `.jstack/vendor/`，通过 `<git-common-dir>/info/exclude` 兼容 worktree 且不污染 `.gitignore`；冷克隆运行 `jstack hydrate`，离线仓可传 `--vendor-mode committed`，旧仓可用 `jstack migrate-cas` 迁移，ADR-0012）。`doctor` 核对版本、CAS 完整性、只读权限、`info/exclude`、vendor 树哈希、`entry_mode` 及入口所有权，`uninstall --scope project` 按 lock 清退全量或指定 harness 的接线。不要手改 vendor 或 lock。Pi / OMP 的项目门禁入口分别放在 `.pi/extensions/`、`.omp/extensions/`，相对转出 vendor 中的扩展。项目 agents 放在 `.agents/agents/`（Pi）、`.omp/agents/`、`.cursor/agents/`（取 Cursor 转换产物）。这些路径都记入 lock。`install` 和 `doctor` 用 Git 忽略规则核对产物能否随仓库提交。完整 9 个入口 skill 清单写在 `jstack` 的 `entry_skills()`（flow 的 route/archive、pstack 的 poteto-mode、spec 的五个入口 + setup），改清单要同步 README 和 ADR-0006。
 - flow 的门禁有两份配置：`src/flow/hooks/hooks.json`（Claude Code 格式）和 `src/flow/hooks/hooks.cursor.json`（Cursor 原生事件，`.cursor-plugin/plugin.json` 的 `hooks` 指向它）。两边只注册阶段提示和 Stop 检查：Cursor 的 `stop` 用 `followup_message`，`beforeSubmitPrompt` 用 `additional_context`。命令权限由 harness 自己的权限设置负责（ADR-0010）。改 hook 时 `tests/flow-hooks.sh` 会喂两种协议的输入。
 - Pi 和 OMP 的门禁扩展在 `src/flow/extensions/`：`common.ts` 只做协议翻译和调用 hook，判定逻辑仍然只在 `hooks/*.sh`；`pi.ts` 接 Pi 的 `before_agent_start` / `agent_before_settle`，`omp.ts` 接 `session_start` / `before_agent_start` / `session_stop`。`./jstack build` 把它们复制到 `plugins/flow/extensions/`。根 `package.json` 的 `pi.extensions` 指向 Pi 扩展；`./jstack install`（用户级）在 `~/.omp/agent/extensions/jstack-flow-gates.ts` 写 OMP 入口，转出插件里的 `omp.ts`。改扩展后跑 `./jstack smoke pi` / `./jstack smoke omp`；能力矩阵和降级写在 `docs/harness/gates.md`。
 - spec 和 flow 同时带 `.claude-plugin/plugin.json`（Claude Code）和 `.cursor-plugin/plugin.json`（Cursor）。两个 manifest 的 `name` 必须等于插件名，`version` 由 `build` 同步重写；`jstack check` 会核对。spec 的 Cursor manifest 由 `patches/spec/0003-cursor-manifest.patch` 新建，flow 的直接放在 `src/flow/.cursor-plugin/`。

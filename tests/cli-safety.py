@@ -246,7 +246,7 @@ class CliSafetyTests(unittest.TestCase):
         self.assertEqual(run_cmd(["git", "-C", str(main_repo), "add", "README.md"]).returncode, 0)
         self.assertEqual(run_cmd(["git", "-C", str(main_repo), "commit", "-qm", "init"]).returncode, 0)
 
-        inst = run_cmd([str(JSTACK), "install", "--all", "--scope", "project", "--repo", str(main_repo)])
+        inst = run_cmd([str(JSTACK), "install", "--all", "--scope", "project", "--vendor-mode", "committed", "--repo", str(main_repo)])
         self.assertEqual(inst.returncode, 0, inst.stdout + inst.stderr)
         self.assertEqual(run_cmd(["git", "-C", str(main_repo), "add", "."]).returncode, 0)
         self.assertEqual(run_cmd(["git", "-C", str(main_repo), "commit", "-qm", "install jstack"]).returncode, 0)

@@ -602,6 +602,10 @@ SH
 		say "✗ 默认项目安装的 lock.entry_mode 不是 minimal"
 		rc=1
 	fi
+	if [ "$(jq -r '.vendor_mode // empty' "$r/.jstack/lock.json" 2>/dev/null)" != cas ]; then
+		say "✗ 默认项目安装的 lock.vendor_mode 不是 cas"
+		rc=1
+	fi
 	# Cursor 也读 .agents/skills，不再单独写 .cursor/skills。
 	if [ -e "$r/.cursor/skills" ]; then
 		say "✗ Cursor 不应再创建 .cursor/skills（应共用 .agents/skills）"
@@ -858,7 +862,7 @@ assert all(r["lock"] == "ok" for r in vendor), vendor
 			out=$(PATH="$bin:$PATH" HOME="$h" "$ROOT/jstack" doctor --repo "$r" --json 2>"$err") && rc=1
 			printf '%s\n' "$out" | python3 -I -c 'import json,sys; json.load(sys.stdin)' || rc=1
 		fi
-		grep -q '被 Git 忽略' "$err" && grep -q '!/.jstack/\*\*' "$err" && grep -q '.pi/extensions/jstack-flow-gates.ts' "$err" || rc=1
+		grep -q '被 Git 忽略' "$err" && grep -q '!/.jstack/lock\.json' "$err" && ! grep -q '!/.jstack/\*\*' "$err" && grep -q '.pi/extensions/jstack-flow-gates.ts' "$err" || rc=1
 	done
 	# 把诊断中的建议原样追加，必须能修复安装。
 	sed -n 's/^  \(!\/.*\)/\1/p' "$err" >>"$r/.gitignore"

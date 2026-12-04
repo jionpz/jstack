@@ -163,8 +163,14 @@ with tempfile.TemporaryDirectory(prefix="jstack project clone ") as temporary:
               and ("AGENTS.override.md" in result.stderr) == expected_notice, result.stderr)
 
     if install.returncode == 0:
+        tracked_vendor = run(["git", "ls-files", ".jstack/vendor"], cwd=source, env=env)
         staged = run(["git", "add", "-A"], cwd=source, env=env)
+        tracked_vendor_after_add = run(["git", "ls-files", ".jstack/vendor"], cwd=source, env=env)
         committed = run(["git", "commit", "-qm", "install jstack project projection"], cwd=source, env=env)
+        check("default cas mode excludes vendor from git index",
+              tracked_vendor.returncode == 0 and not tracked_vendor.stdout.strip()
+              and tracked_vendor_after_add.returncode == 0 and not tracked_vendor_after_add.stdout.strip(),
+              tracked_vendor_after_add.stdout)
         check("stage and commit throwaway fixture", staged.returncode == 0 and committed.returncode == 0,
               staged.stderr + committed.stderr)
 
@@ -174,6 +180,19 @@ with tempfile.TemporaryDirectory(prefix="jstack project clone ") as temporary:
         if cloned.returncode == 0:
             clone = clone.resolve()
             shutil.move(source, aside)
+            check("cold clone does not contain unhydrated vendor", not (clone / ".jstack/vendor").exists())
+            cold_doc = run([str(repo_root / "jstack"), "doctor", "--repo", str(clone)], env=env)
+            check("doctor on cold clone reports jstack hydrate hint",
+                  cold_doc.returncode != 0 and "jstack hydrate" in cold_doc.stderr,
+                  cold_doc.stderr)
+            hydrated = run([str(repo_root / "jstack"), "hydrate", "--repo", str(clone)], env=env)
+            hydrated_doc = run([str(repo_root / "jstack"), "doctor", "--repo", str(clone)], env=env)
+            clone_status = run(["git", "-C", str(clone), "status", "--porcelain"], env=env)
+            check("jstack hydrate restores read-only vendor in cold clone cleanly",
+                  hydrated.returncode == 0 and hydrated_doc.returncode == 0
+                  and (clone / ".jstack/vendor/plugins/flow/skills/route/SKILL.md").is_file()
+                  and not clone_status.stdout.strip(),
+                  hydrated.stderr + hydrated_doc.stderr + clone_status.stdout)
             skills_dir = clone / ".agents/skills"
             actual_skills = {path.name for path in skills_dir.iterdir()} if skills_dir.is_dir() else set()
             check("default minimal clone retains only route entry skill", actual_skills == {"route"},
