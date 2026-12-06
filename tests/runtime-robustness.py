@@ -16,7 +16,7 @@ JSTACK = REPO / "jstack"
 FLOW = REPO / "plugins/flow"
 STAGE_SH = FLOW / "skills/route/stage.sh"
 RECHECK_PY = FLOW / "skills/route/recheck.py"
-VERIFY_PY = FLOW / "skills/route/verify.py"
+CONTRACT_PY = FLOW / "skills/route/contract.py"
 
 
 def run_cmd(
@@ -246,22 +246,24 @@ class RuntimeRobustnessTests(unittest.TestCase):
         init_git_repo(nested_repo)
         (nested_repo / "x.txt").write_text("x\n", encoding="utf-8")
 
-        tree_res = run_cmd([sys.executable, "-IB", str(VERIFY_PY), "tree", str(fifo_repo)], timeout=5.0)
+        tree_res = run_cmd([sys.executable, "-IB", str(CONTRACT_PY), "tree", str(fifo_repo)], timeout=5.0)
         self.assertEqual(tree_res.returncode, 0, tree_res.stderr)
         self.assertRegex(tree_res.stdout.strip(), r"^[0-9a-f]{40}$")
         self.assertIn("跳过非常规路径 b.txt", tree_res.stderr)
         self.assertIn("跳过非常规未跟踪路径 subrepo/", tree_res.stderr)
 
-        verify_state = self.base / "fifo-state"
-        verify_state.write_text("path execute,verify\nstage verify\n", encoding="utf-8")
+        fifo_state_dir = self.base / "fifo-state/sessions"
         ver_res = run_cmd(
-            [sys.executable, "-IB", str(VERIFY_PY), "wait", str(fifo_repo), str(verify_state)],
+            [sys.executable, "-IB", str(CONTRACT_PY), "verify", "--repo", str(fifo_repo)],
+            env={"JSTACK_STATE_DIR": str(fifo_state_dir)},
             timeout=5.0,
         )
         self.assertEqual(ver_res.returncode, 0, ver_res.stdout + ver_res.stderr)
         self.assertIn("跳过非常规未跟踪路径 subrepo/", ver_res.stderr)
-        receipt = json.loads((self.base / "fifo-state.verify.json").read_text(encoding="utf-8"))
-        self.assertEqual(receipt["exit_code"], 0)
+        sys.path.insert(0, str(CONTRACT_PY.parent))
+        import contract as contract_mod  # noqa: PLC0415
+        receipt = json.loads((contract_mod.receipt_directory(fifo_repo, fifo_state_dir) / "latest.json").read_text(encoding="utf-8"))
+        self.assertEqual(receipt["commands"][0]["exitCode"], 0)
 
     def test_c1_c2_extensions_async_warning_cwd_and_retry_limit(self) -> None:
         node = shutil.which("node")

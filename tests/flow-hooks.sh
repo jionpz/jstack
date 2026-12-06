@@ -465,7 +465,9 @@ if command -v jq >/dev/null; then
 		_ "$REPO" "$(repo_prompt_in)" "$BASH" "$H/prompt.sh"
 	repo_stage enter verify >/dev/null
 	repo_stage evidence './scripts/verify.sh -> claimed pass' >/dev/null
-	verify_receipt="$repo_state.verify.json"
+	wt_id=$(python3 -c 'import hashlib,os,sys; print(hashlib.sha256(os.fsencode(os.path.realpath(sys.argv[1]))).hexdigest()[:24])' "$REPO")
+	verify_receipt="$(dirname "$JSTACK_STATE_DIR")/receipts/$wt_id/latest.json"
+	fail_receipt="$(dirname "$JSTACK_STATE_DIR")/receipts/$wt_id/last-fail.json"
 	verify_count() { test "$(wc -l <"$VERIFY_COUNTER" | tr -d ' ')" = "$1"; }
 	verify_reply() {
 		local result
@@ -474,8 +476,8 @@ if command -v jq >/dev/null; then
 			'.[$property] | strings | contains($detail)' >/dev/null
 	}
 	t "Stop 直接执行配置的命令并通过" silent repo_hook stop "$(stop_in false "$SID2")"
-	t "执行器回执包含退出码、提交、耗时和干净状态" jq -e --arg commit "$(git -C "$REPO" rev-parse HEAD)" \
-		'.exit_code == 0 and .commit == $commit and .dirty == false and (.duration_ms | type) == "number"' "$verify_receipt"
+	t "执行器回执包含树摘要、通过状态和耗时" jq -e --arg tree "$(python3 -sEB "$ROOT/plugins/flow/skills/route/contract.py" tree "$REPO")" \
+		'.treeSha == $tree and .commands[0].exitCode == 0 and (.commands[0].durationMs | type) == "number"' "$verify_receipt"
 	t "相同快照在 Cursor 协议中复用成功回执" silent repo_hook stop "$(cursor_stop_in completed "$SID2")"
 	t "同一快照只执行过一次" verify_count 1
 
@@ -505,18 +507,18 @@ if command -v jq >/dev/null; then
 	t "修改未跟踪文件会重新执行" verify_count 5
 	git -C "$REPO" -c user.name=Fixture -c user.email=fixture@example.invalid \
 		commit --allow-empty -qm next
-	t "提交变化后运行新验证" silent repo_hook stop "$(stop_in false "$SID2")"
-	t "新提交产生第六次执行" verify_count 6
+	t "仅空提交不改内容树时复用已有回执" silent repo_hook stop "$(stop_in false "$SID2")"
+	t "空提交复用回执不重复执行" verify_count 5
 
 	printf 'slow\n' >"$REPO/verify-input"
 	t "长验证令 Stop 暂缓结束，命令在后台继续" verify_reply "$(stop_in false "$SID2")" reason '仍在运行'
 	t "CLI 等待同一次验证完成" repo_stage verify
-	t "Stop 和 CLI 只执行一次长验证" verify_count 7
+	t "Stop 和 CLI 只执行一次长验证" verify_count 6
 
 	jq '.verify.timeout_s = 0.25' "$REPO/.jstack/config.json" >"$T/config"
 	mv "$T/config" "$REPO/.jstack/config.json"
 	t "配置超时后 Cursor 阻止结束" verify_reply "$(cursor_stop_in completed "$SID2")" followup_message '超时'
-	t "超时有结构化失败回执" jq -e '.timed_out and .exit_code == 124' "$verify_receipt"
+	t "超时有结构化失败回执" jq -e '.timedOut and .exitCode == 124' "$fail_receipt"
 
 	mv "$REPO/.jstack/config.json" "$T/verify-config"
 	t "运行中移除配置文件时文本证据无法通过 Stop" \

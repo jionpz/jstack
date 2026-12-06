@@ -11,7 +11,7 @@ Run stage commands with `$STAGE` (the `stage.sh` beside `route`: `.claude/skills
 3. **Per-Ticket Frontier (`execute` -> `verify` -> `review` -> `land`):**
    - Pick only unblocked tickets; `"$STAGE" enter execute --ticket <ref>`. Optionally lock per-ticket `.jstack/scratch/task-contract.md` via `"$STAGE" contract lock`.
    - Implement slice + tests in main session; commit on ticket branch.
-   - `"$STAGE" enter verify`: spawn **2 independent fresh-context verifiers** (`Agent`/`Task`/`spawn_agent`, distinct contexts, blinded to author checks & each other; report `blocked` if unavailable). Both must `pass` on unchanged tree -> `"$STAGE" receipt -- <check_cmd>` (+ `verify` if set) -> record both context IDs via `"$STAGE" evidence`.
+   - `"$STAGE" enter verify`: spawn **2 independent fresh-context verifiers** (`Agent`/`Task`/`spawn_agent`, distinct contexts, blinded to author checks & each other; report `blocked` if unavailable). Both must `pass` on unchanged tree -> `"$STAGE" verify -- <check_cmd>` -> record both context IDs via `"$STAGE" evidence`.
    - `"$STAGE" enter review` -> resolve findings (`review finding`/`resolution`) -> `review complete`.
    - `"$STAGE" enter land` -> `"$STAGE" check-receipt` -> `land commit <SHA>` (+ remote push, ready PR, `land pr <URL>`, wait once for CI -> **PR-ready**; never merge unless prompt names that PR).
 4. **Archive:** `"$STAGE" enter archive`. Update `GLOSSARY.md`/conflict-free `docs/adr/NNNN-slug.md` (no `INDEX.md`), `gbrain` only if `memory.gbrain=true`, `pending` for open PRs or close merged/local tickets with evidence, clean merged worktrees.

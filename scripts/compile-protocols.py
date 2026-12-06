@@ -165,7 +165,7 @@ Stage path: `investigate`. Gate: {inv_gate}.
 1. Start: `"$STAGE" start --size Question investigate`.
 2. Strict read-only: NEVER modify tracked files (`src/`, `bin/`, tests, configs), create commits, or open/merge PRs.
 3. Trace the real code paths, tests, `git log`/`blame`, or `gh pr view` state (`path:line` citations). For motivation ("why") questions, check commit history and ADRs (`docs/adr/`).
-4. If diagnostic command execution is helpful and read-only, run it on temp paths (or `"$STAGE" receipt -- <readonly_cmd>` only when `.jstack/config.json` configures checks on a clean worktree) without leaving repo mutations.
+4. If diagnostic command execution is helpful and read-only, run it on temp paths (or `"$STAGE" verify -- <readonly_cmd>` only when `.jstack/config.json` configures checks on a clean worktree) without leaving repo mutations.
 5. Structure the answer cleanly:
    - Explanation: **Overview / Key Concepts / How It Works / Where Things Live (`path:line`) / Gotchas** (omit unused sections).
    - Decision/tradeoff question: concrete recommendation + compact tradeoffs table. If asked "are we sure?", give an honest verdict with evidence and push back if the premise is wrong.
@@ -185,7 +185,7 @@ Gates: execute ({exec_gate}); verify ({verify_gate}); land ({land_gate}); archiv
 1. **Start:** `"$STAGE" start --size XS execute,verify,land,archive --recheck-size`. Read target files, tests, and repo `AGENTS.md`/`CLAUDE.md`. If `--recheck-size` later expands the path with `review`, complete step 4 before `land`.
 2. **Execute:** Switch off the default branch onto a task branch if in Git (no remote push yet). Make the minimal root-cause fix and add/update a focused test when practical. Self-check diff (no debug leftovers or unrelated edits) and commit cleanly.
 3. **Verify (XS direct + physical receipt):** `"$STAGE" enter verify`.
-   - In a Git repo with configured/locked checks or concrete CLI/test commands, run `"$STAGE" receipt -- <check_cmd>` (runs repo `verify.command`, locked checks, and `<check_cmd>`, binding a pure `treeSha` receipt) and `"$STAGE" verify` if `verify.command` is configured; otherwise run the minimal artifact/CLI check directly.
+   - In a Git repo with configured/locked checks or concrete CLI/test commands, run `"$STAGE" verify -- <check_cmd>` (runs repo `verify.command`, locked checks, and `<check_cmd>`, binding a single-track `tree receipt`); otherwise run the minimal artifact/CLI check directly.
    - Verify real behavior (exit code, stdout/stderr, state file), never proxies. Fail -> `"$STAGE" enter execute` to fix.
    - Pass -> `"$STAGE" evidence "<HEAD or tree> <cmd> -> <observed pass + receipt>"`.
 4. **Conditional Review:** Run ONLY if `--recheck-size` inserted `review`: `"$STAGE" enter review`, inspect full diff against task, fix/dismiss findings (`review finding` / `review resolution`), then `"$STAGE" review complete "<conclusion>"`.
@@ -208,7 +208,7 @@ Gates: verify ({verify_gate}); review ({review_gate}); land ({land_gate}); archi
 3. **Verify (Mandatory Fresh Verifier + Tree Receipt):** `"$STAGE" enter verify`.
    - Author checks never count. Start **1 fresh-context verifier** via native delegation (`Agent` / `Task` / `spawn_agent`; never fork main context or shell out to a CLI; if unavailable/failed, report `blocked`, name missing tool, leave `verify` pending).
    - Brief with ONLY task/criteria, worktree, `base..HEAD`, and run commands (hide author check output & expected verdict). Verifier drives real CLI/API/tests to falsify criteria without editing files and returns `<context_id>: <cmd> -> <obs>; verdict: pass|fail|blocked`.
-   - Fail -> `execute`. Pass on unchanged tree -> `"$STAGE" receipt -- <check_cmd>` (plus `"$STAGE" verify` if set) and `"$STAGE" evidence "<HEAD> <context_id>: <cmd> -> <obs>; verdict: pass"`.
+   - Fail -> `execute`. Pass on unchanged tree -> `"$STAGE" verify -- <check_cmd>` and `"$STAGE" evidence "<HEAD> <context_id>: <cmd> -> <obs>; verdict: pass"`.
 4. **Review (`M` or expanded `S`):** `"$STAGE" enter review`. Read every hunk of `git diff <base>..HEAD` vs task bounds. Fix bugs (commit + re-verify) or dismiss (`review finding`/`resolution`), then `"$STAGE" review complete "<conclusion>"`.
 5. **Land & Archive:** `"$STAGE" enter land` -> `"$STAGE" check-receipt` -> `land commit <SHA>` (+ push, ready PR, `land pr <URL>`, wait once for CI -> **PR-ready**). `"$STAGE" enter archive` -> `GLOSSARY.md`/conflict-free `docs/adr/NNNN-slug.md` if needed, `gbrain` only if `memory.gbrain=true`, `evidence` (+ `pending` if PR open).
 6. {finish_block}
@@ -227,7 +227,7 @@ Gates: verify ({verify_gate}); review ({review_gate}); land ({land_gate}); archi
 3. **Verify (Mandatory Fresh Equivalence Verifier + Tree Receipt):** `"$STAGE" enter verify`.
    - Start **1 fresh-context verifier** via native delegation (`Agent` / `Task` / `spawn_agent`; never shell out to CLI; report `blocked` and leave `verify` pending if unavailable).
    - Brief with ONLY goal, preserved invariants, worktree, `base..HEAD`, and characterization/test commands. It must prove equivalence without editing files.
-   - Fail -> `execute`. Pass on unchanged tree -> `"$STAGE" receipt -- <check_cmd>` (plus `"$STAGE" verify` if set) and `"$STAGE" evidence "<HEAD> <context_id>: <cmd> -> <obs>; verdict: pass"`.
+   - Fail -> `execute`. Pass on unchanged tree -> `"$STAGE" verify -- <check_cmd>` and `"$STAGE" evidence "<HEAD> <context_id>: <cmd> -> <obs>; verdict: pass"`.
 4. **Review (`M` or expanded `S`):** `"$STAGE" enter review`. Read `git diff <base>..HEAD` for unintended behavior drift or weakened assertions; record `review finding`/`resolution` and `"$STAGE" review complete "<conclusion>"`.
 5. **Land & Archive:** `"$STAGE" enter land` -> `"$STAGE" check-receipt` -> `land commit <SHA>` (+ remote PR/CI -> **PR-ready**). `"$STAGE" enter archive` -> update `GLOSSARY.md`/ADR only if boundaries moved, skip `gbrain` unless `memory.gbrain=true`, record `evidence` (+ `pending` if PR open).
 6. {finish_block}
@@ -246,7 +246,7 @@ Gates: verify ({verify_gate}); review ({review_gate}); land ({land_gate}); archi
 3. **Per-Ticket Frontier (`execute` -> `verify` -> `review` -> `land`):**
    - Pick only unblocked tickets; `"$STAGE" enter execute --ticket <ref>`. Optionally lock per-ticket `.jstack/scratch/task-contract.md` via `"$STAGE" contract lock`.
    - Implement slice + tests in main session; commit on ticket branch.
-   - `"$STAGE" enter verify`: spawn **2 independent fresh-context verifiers** (`Agent`/`Task`/`spawn_agent`, distinct contexts, blinded to author checks & each other; report `blocked` if unavailable). Both must `pass` on unchanged tree -> `"$STAGE" receipt -- <check_cmd>` (+ `verify` if set) -> record both context IDs via `"$STAGE" evidence`.
+   - `"$STAGE" enter verify`: spawn **2 independent fresh-context verifiers** (`Agent`/`Task`/`spawn_agent`, distinct contexts, blinded to author checks & each other; report `blocked` if unavailable). Both must `pass` on unchanged tree -> `"$STAGE" verify -- <check_cmd>` -> record both context IDs via `"$STAGE" evidence`.
    - `"$STAGE" enter review` -> resolve findings (`review finding`/`resolution`) -> `review complete`.
    - `"$STAGE" enter land` -> `"$STAGE" check-receipt` -> `land commit <SHA>` (+ remote push, ready PR, `land pr <URL>`, wait once for CI -> **PR-ready**; never merge unless prompt names that PR).
 4. **Archive:** `"$STAGE" enter archive`. Update `GLOSSARY.md`/conflict-free `docs/adr/NNNN-slug.md` (no `INDEX.md`), `gbrain` only if `memory.gbrain=true`, `pending` for open PRs or close merged/local tickets with evidence, clean merged worktrees.

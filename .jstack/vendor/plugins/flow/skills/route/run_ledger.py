@@ -17,13 +17,13 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
+import config
 import contract
 import gate
 import recheck
 import report
 import resume
 import stage_table
-import verify
 
 
 SAFE_ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
@@ -280,8 +280,8 @@ def _tree_id(repo: Path) -> str:
     if rc != 0 or inside != "true":
         return ""
     try:
-        return verify.tree(repo.resolve(), warn_non_regular=False)
-    except (OSError, subprocess.SubprocessError):
+        return contract.tree(repo.resolve(), warn_non_regular=False)
+    except (OSError, contract.ContractError, subprocess.SubprocessError):
         return ""
 
 
@@ -402,7 +402,7 @@ def _write_active_snapshot(state_file: Path, state_dir: Path) -> None:
 
 
 def _unlink_session_sidecars(state_dir: Path, sid: str) -> None:
-    for suffix in ("", ".verify.json", ".verify.lock", ".lock", ".prompt"):
+    for suffix in ("", ".lock", ".prompt"):
         (state_dir / f"{sid}{suffix}").unlink(missing_ok=True)
     lock_d = state_dir / f"{sid}.lock.d"
     if lock_d.is_dir():
@@ -441,7 +441,7 @@ def _cleanup_stale(state_dir: Path) -> None:
                 continue
             if not entry.is_file():
                 continue
-            if name.endswith((".verify.json", ".verify.lock", ".lock", ".prompt")):
+            if name.endswith((".lock", ".prompt")):
                 try:
                     if entry.stat().st_mtime < cutoff:
                         entry.unlink(missing_ok=True)
@@ -536,7 +536,7 @@ def _find_session_by_run(state_dir: Path, run_id: str) -> Path | None:
     if not state_dir.is_dir():
         return None
     for entry in sorted(state_dir.iterdir()):
-        if not entry.is_file() or entry.name.endswith((".verify.json", ".verify.lock", ".lock")):
+        if not entry.is_file() or entry.name.endswith(".lock"):
             continue
         if _first_val(_read_lines(entry), "run") == run_id:
             return entry
@@ -692,7 +692,7 @@ def _cmd_start(
             lines.append(f"verify_repo {verify_repo}")
         if (verify_repo / ".jstack/config.json").is_file():
             try:
-                if verify.settings(verify_repo) is not None:
+                if config.verify_settings(verify_repo) is not None:
                     lines.append("verify_required yes")
             except ValueError:
                 lines.append("verify_required yes")
@@ -871,32 +871,52 @@ def _cmd_evidence(args: list[str], state_file: Path, state_dir: Path, actor: str
 
 
 def _cmd_verify(args: list[str], state_file: Path) -> int:
-    if not args:
-        mode = "wait"
-    elif args == ["--retry"]:
-        mode = "retry"
-    else:
-        raise UsageError()
+    mode, extra, idx = "wait", [], 0
+    while idx < len(args):
+        if args[idx] == "--retry":
+            mode = "retry"
+            idx += 1
+        elif args[idx] == "--":
+            raw_cmd = args[idx + 1 :]
+            if raw_cmd:
+                import shlex  # noqa: PLC0415
+                extra = [raw_cmd[0] if len(raw_cmd) == 1 else shlex.join(raw_cmd)]
+            break
+        else:
+            raise UsageError()
     lines = _need_state(state_file)
     path_str = _first_val(lines, "path")
     if ",verify," not in f",{path_str},":
         raise LedgerError("当前路径不含 verify")
     verify_repo_str = _first_val(lines, "verify_repo") or _first_val(lines, "repo")
-    repo_dir = Path(verify_repo_str) if verify_repo_str else (_find_repo_root(os.environ.get("JSTACK_REPO") or os.getcwd()) or Path.cwd())
+    repo_dir = Path(verify_repo_str) if verify_repo_str else (config.find_repo_root() or Path.cwd())
     if not repo_dir.is_dir():
         raise LedgerError(f"无法找到任务启动时的验证仓库：{repo_dir}")
-    buf = io.StringIO()
+    resolved_repo = repo_dir.resolve()
+    verify_required = "verify_required yes" in lines
     try:
-        with contextlib.redirect_stdout(buf):
-            rc = verify.verify(repo_dir.resolve(), state_file.resolve(), mode)
-    except (AttributeError, OSError, ValueError, subprocess.SubprocessError) as err:
+        has_cfg = config.verify_settings(resolved_repo) is not None
+    except ValueError:
+        has_cfg = True
+    if has_cfg and not verify_required:
+        with _locked(state_file.with_name(state_file.name + ".lock")):
+            cur_lines = _read_lines(state_file)
+            if cur_lines and "verify_required yes" not in cur_lines:
+                cur_lines.append("verify_required yes")
+                _atomic_write(state_file, "\n".join(cur_lines) + "\n")
+        verify_required = True
+    try:
+        rc, msg, _ = contract.run_verify(
+            resolved_repo, extra_commands=extra, sessions_dir=state_file.parent.resolve(), mode=mode, verify_required=verify_required
+        )
+    except (AttributeError, OSError, ValueError, contract.ContractError, subprocess.SubprocessError) as err:
         raise LedgerError(f"无法完成配置的验证命令：{err}") from None
     if rc == 0:
-        print("jstack: 配置的验证命令通过")
+        print(msg or "jstack: 配置的验证命令通过")
         return 0
-    if rc == verify.NO_COMMAND:
+    if rc == contract.NO_COMMAND:
         raise LedgerError("仓库没有配置 verify.command")
-    raise LedgerError(buf.getvalue().strip() or "配置的验证命令未能完成")
+    raise LedgerError(msg.strip() or "配置的验证命令未能完成")
 
 
 def _cmd_review(args: list[str], state_file: Path, state_dir: Path, actor: str | None) -> int:
@@ -1168,7 +1188,7 @@ def _cmd_end(args: list[str], state_file: Path, state_dir: Path) -> int:
             (_events_dir(state_dir) / f"{run_id}.lock").unlink(missing_ok=True)
 
         (_active_dir(state_dir) / f"{state_file.name}.json").unlink(missing_ok=True)
-        for suffix in ("", ".verify.json", ".verify.lock", ".prompt"):
+        for suffix in ("", ".lock", ".prompt"):
             state_file.with_name(state_file.name + suffix).unlink(missing_ok=True)
     lock_path.unlink(missing_ok=True)
 
@@ -1191,9 +1211,15 @@ def _cmd_show(args: list[str], state_file: Path) -> int:
     for line in _read_lines(state_file):
         if not line.startswith("scope-baseline "):
             print(line)
-    receipt = state_file.with_name(state_file.name + ".verify.json")
-    if receipt.is_file() and receipt.stat().st_size > 0:
-        print(f"verify receipt {receipt.read_text(encoding='utf-8', errors='replace').rstrip()}")
+    repo_str = _first_val(_read_lines(state_file), "verify_repo") or _first_val(_read_lines(state_file), "repo")
+    if repo_str and Path(repo_str).is_dir():
+        try:
+            rdir = contract.receipt_directory(contract.resolve_worktree_root(repo_str), state_file.parent)
+            rfile = rdir / "latest.json" if (rdir / "latest.json").is_file() else (rdir / "last-fail.json")
+            if rfile.is_file() and rfile.stat().st_size > 0:
+                print(f"verify receipt {rfile.read_text(encoding='utf-8', errors='replace').rstrip()}")
+        except (OSError, contract.ContractError):
+            pass
     return 0
 
 

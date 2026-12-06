@@ -80,12 +80,12 @@ class FastPathProtocolTests(unittest.TestCase):
         self.assertIn("状态：已回答", texts["investigate"])
 
         self.assertIn("--size XS", texts["patch"])
-        self.assertIn("receipt --", texts["patch"])
+        self.assertIn("verify --", texts["patch"])
         self.assertIn("check-receipt", texts["patch"])
 
         for name in ("feature", "refactor"):
             self.assertIn("1 fresh-context verifier", texts[name])
-            self.assertIn("receipt --", texts[name])
+            self.assertIn("verify --", texts[name])
             self.assertIn("blocked", texts[name])
 
         self.assertIn("2 independent fresh-context verifiers", texts["epic"])

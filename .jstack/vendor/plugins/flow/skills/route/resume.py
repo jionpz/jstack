@@ -157,8 +157,14 @@ def take_over(state_dir, run_id, old_session, ticket, new_session, repo):
             raise ValueError("原会话的运行快照已损坏") from None
 
         lines = source.read_text(encoding="utf-8").rstrip("\n").split("\n")
-        if "verify_required yes" not in lines and source.with_name(source.name + ".verify.json").is_file():
-            lines.append("verify_required yes")
+        if "verify_required yes" not in lines:
+            import contract  # noqa: PLC0415
+            try:
+                rdir = contract.receipt_directory(contract.resolve_worktree_root(repo), state_dir)
+                if (rdir / "latest.json").is_file() or (rdir / "last-fail.json").is_file():
+                    lines.append("verify_required yes")
+            except contract.ContractError:
+                pass
         values = fields(lines)
         path = values.get("path", [None])[0]
         stage = values.get("stage", [None])[0]

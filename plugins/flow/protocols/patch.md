@@ -9,7 +9,7 @@ Run stage commands with `$STAGE` (the `stage.sh` beside `route`: `.claude/skills
 1. **Start:** `"$STAGE" start --size XS execute,verify,land,archive --recheck-size`. Read target files, tests, and repo `AGENTS.md`/`CLAUDE.md`. If `--recheck-size` later expands the path with `review`, complete step 4 before `land`.
 2. **Execute:** Switch off the default branch onto a task branch if in Git (no remote push yet). Make the minimal root-cause fix and add/update a focused test when practical. Self-check diff (no debug leftovers or unrelated edits) and commit cleanly.
 3. **Verify (XS direct + physical receipt):** `"$STAGE" enter verify`.
-   - In a Git repo with configured/locked checks or concrete CLI/test commands, run `"$STAGE" receipt -- <check_cmd>` (runs repo `verify.command`, locked checks, and `<check_cmd>`, binding a pure `treeSha` receipt) and `"$STAGE" verify` if `verify.command` is configured; otherwise run the minimal artifact/CLI check directly.
+   - In a Git repo with configured/locked checks or concrete CLI/test commands, run `"$STAGE" verify -- <check_cmd>` (runs repo `verify.command`, locked checks, and `<check_cmd>`, binding a single-track `tree receipt`); otherwise run the minimal artifact/CLI check directly.
    - Verify real behavior (exit code, stdout/stderr, state file), never proxies. Fail -> `"$STAGE" enter execute` to fix.
    - Pass -> `"$STAGE" evidence "<HEAD or tree> <cmd> -> <observed pass + receipt>"`.
 4. **Conditional Review:** Run ONLY if `--recheck-size` inserted `review`: `"$STAGE" enter review`, inspect full diff against task, fix/dismiss findings (`review finding` / `review resolution`), then `"$STAGE" review complete "<conclusion>"`.

@@ -281,7 +281,8 @@ resume_requires_verification() {
 		stage before-verify "$verification_repo" enter verify &&
 		printf '{"verify":{"command":"exit 23"}}\n' >"$verification_repo/.jstack/config.json" &&
 		! stage before-verify "$verification_repo" verify &&
-		test -f "$JSTACK_STATE_DIR/before-verify.verify.json" || return 1
+		wt_id=$(python3 -c 'import hashlib,os,sys; print(hashlib.sha256(os.fsencode(os.path.realpath(sys.argv[1]))).hexdigest()[:24])' "$verification_repo") &&
+		test -f "$(dirname "$JSTACK_STATE_DIR")/receipts/$wt_id/last-fail.json" || return 1
 	mv "$verification_repo/.jstack/config.json" "$T/previous-verification.json" || return 1
 	verification_run=$(run_id_from_state "$JSTACK_STATE_DIR/before-verify")
 	resume after-verify "$verification_repo" "$verification_run" before-verify '#57' &&

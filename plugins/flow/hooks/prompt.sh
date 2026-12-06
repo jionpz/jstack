@@ -34,7 +34,7 @@ steady_owed_hint() {
 	local file=$1 stage=$2 n=$3 unresolved=
 	case $stage in
 	verify)
-		if [ "$n" -eq 0 ] && ! grep -q '"exit_code":[[:space:]]*0' "${file}.verify.json" 2>/dev/null; then
+		if [ "$n" -eq 0 ]; then
 			printf 'verify 证据'
 		fi
 		;;

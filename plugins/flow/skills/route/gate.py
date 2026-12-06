@@ -15,8 +15,8 @@ from pathlib import Path
 _ROUTE_DIR = str(Path(__file__).resolve().parent)
 if _ROUTE_DIR not in sys.path:
     sys.path.insert(0, _ROUTE_DIR)
+import config
 import contract
-import verify
 
 
 HEX_SHA_RE = re.compile(r"^[0-9a-fA-F]{40}$|^[0-9a-fA-F]{64}$")
@@ -115,66 +115,36 @@ def parse_state(state_path: Path) -> dict[str, object]:
     }
 
 
-def _find_repo_root(start_dir: Path) -> Path | None:
-    cur = start_dir
-    while True:
-        if (cur / ".jstack/config.json").is_file() or (cur / ".git").exists():
-            return cur
-        if cur.parent == cur:
-            return None
-        cur = cur.parent
-
-
 def _run_verify(
     state_path: Path, state: dict[str, object], mode: str, fallback_repo: Path
 ) -> tuple[int, str]:
     verify_repo = str(state["verify_repo"] or state["repo"] or "")
     verify_required = bool(state["verify_required"])
-    has_receipt = state_path.with_name(state_path.name + ".verify.json").is_file()
 
     if verify_repo:
         repo_dir = Path(verify_repo)
         if not repo_dir.is_dir():
             return 1, f"无法找到任务启动时的验证仓库：{verify_repo}"
-        cfg = repo_dir / ".jstack/config.json"
     else:
-        found = _find_repo_root(fallback_repo)
+        found = config.find_repo_root(fallback_repo)
         if found is None:
-            if not verify_required and not has_receipt:
-                return verify.NO_COMMAND, ""
+            if not verify_required:
+                return contract.NO_COMMAND, ""
             repo_dir = fallback_repo.resolve()
         else:
             repo_dir = found.resolve()
-        cfg = repo_dir / ".jstack/config.json"
 
-    if not cfg.is_file() and not verify_required and not has_receipt:
-        return verify.NO_COMMAND, ""
+    if not (repo_dir / ".jstack/config.json").is_file() and not verify_required:
+        return contract.NO_COMMAND, ""
 
     try:
         resolved_repo = repo_dir.resolve()
-        resolved_state = state_path.resolve()
-        if verify.verification_request(resolved_repo, resolved_state) is None:
-            return verify.NO_COMMAND, ""
+        sdir = state_path.parent.resolve()
         if mode == "stop":
-            with tempfile.TemporaryFile() as feedback:
-                worker = subprocess.Popen(
-                    [sys.executable, "-IB", verify.__file__, "worker", str(resolved_repo), str(resolved_state)],
-                    stdin=subprocess.DEVNULL,
-                    stdout=feedback,
-                    stderr=subprocess.DEVNULL,
-                    start_new_session=True,
-                )
-                try:
-                    rc = worker.wait(timeout=verify.STOP_WAIT_SECONDS)
-                except subprocess.TimeoutExpired:
-                    return 1, verify.PENDING
-                feedback.seek(0)
-                return rc, feedback.read().decode("utf-8", errors="replace")
-        buf = io.StringIO()
-        with contextlib.redirect_stdout(buf):
-            rc = verify.verify(resolved_repo, resolved_state, mode)
-        return rc, buf.getvalue()
-    except (AttributeError, OSError, ValueError, subprocess.SubprocessError) as error:
+            return contract.run_verify_stop(resolved_repo, sessions_dir=sdir, verify_required=verify_required)
+        rc, msg, _ = contract.run_verify(resolved_repo, sessions_dir=sdir, mode=mode, verify_required=verify_required)
+        return rc, msg
+    except (AttributeError, OSError, ValueError, contract.ContractError, subprocess.SubprocessError) as error:
         return 1, f"无法完成配置的验证命令：{error}"
 
 
@@ -185,8 +155,8 @@ def _current_tree(repo_dir: Path) -> str:
     if rc != 0 or inside != "true":
         return ""
     try:
-        return verify.tree(repo_dir.resolve(), warn_non_regular=False)
-    except (OSError, subprocess.SubprocessError):
+        return contract.tree(repo_dir.resolve(), warn_non_regular=False)
+    except (OSError, contract.ContractError, subprocess.SubprocessError):
         return ""
 
 
@@ -267,7 +237,7 @@ def evaluate_gate(
                     contract.check_receipt(repo_dir, pre_push=False, sessions_dir=state_path.parent)
                 except contract.ContractError as exc:
                     missing.append(str(exc))
-        elif v_rc == verify.NO_COMMAND:
+        elif v_rc == contract.NO_COMMAND:
             if lock_data and lock_data.get("requiredChecks"):
                 try:
                     contract.check_receipt(repo_dir, pre_push=False, sessions_dir=state_path.parent)
