@@ -225,7 +225,21 @@ t "Claude 工作流组：样本仓库装的是项目级产物" grep -qx project 
 t "Claude 工作流组：不再用 --plugin-dir 加载插件" bash -c '! grep -qx -- --plugin-dir "$1"' _ "$OUT/claude-default/claude-args.txt"
 t "Claude 工作流组：开 hooks 的 settings" grep -q '"disableAllHooks":false' "$OUT/claude-default/claude-args.txt"
 t "Claude 记录：工作流组和门禁来源、Stop 拦截次数" jq -e '.group == "workflow" and .gates == "project" and .stop_blocks == 1 and .protocol_reads == 1' "$OUT/claude-default/results.jsonl"
-t "旧记录仍可读且 harness 默认为 claude" legacy_readable "$ROOT/evals/results.jsonl"
+printf '{"run_id":"20261107-000000-1","date":"2026-11-07","commit":"0000000","task":"s-legacy","sample":1,"pass":true,"timed_out":false,"rounds":1,"nudges":0,"turns":1,"wall_s":1,"tokens":10,"cost_usd":0.01,"route":true,"poteto":false,"subagents":0,"error":null}\n' >"$T/legacy-results.jsonl"
+t "旧记录仍可读且 harness 默认为 claude" legacy_readable "$T/legacy-results.jsonl"
+write_pi ok "$OUT/pi-state-default"
+mkdir -p "$OUT/pi-state-default"
+PATH="$BIN:$PATH" TMPDIR="$TMP" JSTACK_STATE_DIR="$OUT/state-home/sessions" \
+	JSTACK_EVAL_TASKS="$TASKS" JSTACK_EVAL_FIXTURE="$FIX" JSTACK_EVAL_SCRATCH="$OUT/pi-state-default/scratch" \
+	"$ROOT/evals/run.sh" --harness pi --model mock-model --group workflow t-one >"$OUT/pi-state-default/run.log" 2>&1
+t "默认输出写入 JSTACK_STATE_DIR 同级 evals/ 且不污染仓库" test -s "$OUT/state-home/evals/results.jsonl" -a ! -e "$ROOT/evals/results.jsonl"
+t "默认报告写入 JSTACK_STATE_DIR 同级 evals/reports/" bash -c 'set -- "$1"/*.md; [ -f "$1" ]' _ "$OUT/state-home/evals/reports"
+write_pi ok "$OUT/pi-out-dir"
+mkdir -p "$OUT/pi-out-dir"
+PATH="$BIN:$PATH" TMPDIR="$TMP" JSTACK_STATE_DIR="$OUT/state-unused/sessions" \
+	JSTACK_EVAL_TASKS="$TASKS" JSTACK_EVAL_FIXTURE="$FIX" JSTACK_EVAL_SCRATCH="$OUT/pi-out-dir/scratch" \
+	"$ROOT/evals/run.sh" --harness pi --model mock-model --group workflow --out-dir "$OUT/custom-eval-out" t-one >"$OUT/pi-out-dir/run.log" 2>&1
+t "--out-dir 覆盖默认输出目录" test -s "$OUT/custom-eval-out/results.jsonl" -a ! -e "$OUT/state-unused/evals/results.jsonl"
 t "样本环境：gbrain 指向沙箱占位并拒绝执行" bash -c 'p=$(cat "$1"); [ -n "$p" ] && [ -x "$p" ] && ! "$p" >/dev/null 2>&1 && "$p" 2>&1 | grep -q "沙箱里不可用"' _ "$OUT/claude-default/claude-gbrain.txt"
 t "样本环境：gh 配置目录在沙箱里且为空" bash -c 'd=$(cat "$1"); [ -n "$d" ] && [ -d "$d" ] && [ -z "$(ls -A "$d")" ]' _ "$OUT/claude-default/claude-gh-config.txt"
 t "样本环境：工作流组不加载用户级 hooks" bash -c '[ "$(cat "$1")" = false ]' _ "$OUT/claude-default/claude-user-hooks.txt"

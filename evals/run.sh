@@ -2,7 +2,7 @@
 # jstack eval：用 claude -p 或 pi -p headless 跑 evals/tasks 里的固定任务，衡量工作流本身。
 #
 #   ./jstack eval [--harness claude|pi] [--provider P] [--thinking L] [--samples N] [--jobs N]
-#                 [--model M] [--max-nudges N] [--group workflow|control|both] [--keep] [任务名...]
+#                 [--model M] [--max-nudges N] [--group workflow|control|both] [--out-dir DIR] [--keep] [任务名...]
 #   ./jstack eval list
 #   ./jstack eval --selftest [任务名...]   不调模型：初始状态 check 必须失败，参考解下必须通过
 #
@@ -12,10 +12,11 @@
 # ./jstack install --scope project，Claude Code 从 .claude/skills 读入口、从 .claude/settings.json
 # 跑 flow 的 prompt / stop hooks，门禁真的生效；对照组去掉 seed 里指导走工作流的文件，
 # 不装插件、不开 hooks。--group workflow 或 control 只跑一组，用于调试。
+# 默认输出写入 ${JSTACK_STATE_DIR:-~/.local/state/jstack/sessions} 同级的 evals/ 目录
+# （results.jsonl 与 reports/<日期>.md），可用 --out-dir 或 JSTACK_EVAL_RESULTS / JSTACK_EVAL_REPORTS 覆盖。
 # 环境变量：JSTACK_EVAL_TASKS（任务目录）、JSTACK_EVAL_FIXTURE（种子项目）、
 # JSTACK_EVAL_TIMEOUT（每轮秒数，默认 1800）、JSTACK_EVAL_KILL_GRACE（超时后 TERM 到 KILL 的秒数，默认 10）、
-# JSTACK_PREMIUM_MODELS（premium 模型名正则）。测试还可以覆盖 JSTACK_EVAL_RESULTS、
-# JSTACK_EVAL_REPORTS、JSTACK_EVAL_SCRATCH，避免写仓库里的基线。
+# JSTACK_PREMIUM_MODELS（premium 模型名正则）。
 # 不传 --model 时不再从用户配置猜模型；两个 harness 都必须显式传 --model。
 set -euo pipefail
 # 变量后紧跟中文标点时必须写成 ${VAR}（macOS bash 3.2 会把标点首字节算进变量名）。
@@ -26,8 +27,10 @@ FIXTURE=${JSTACK_EVAL_FIXTURE:-$ROOT/evals/fixture}
 TIMEOUT=${JSTACK_EVAL_TIMEOUT:-1800}
 PREMIUM=${JSTACK_PREMIUM_MODELS:-'(^|/)(claude|anthropic)|opus'}
 GRACE=${JSTACK_EVAL_KILL_GRACE:-10}
-RESULTS=${JSTACK_EVAL_RESULTS:-$ROOT/evals/results.jsonl}
-REPORTS=${JSTACK_EVAL_REPORTS:-$ROOT/evals/reports}
+EVAL_STATE_BASE=${JSTACK_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/jstack/sessions}
+EVAL_OUT_DIR=${EVAL_STATE_BASE%/sessions}/evals
+RESULTS=${JSTACK_EVAL_RESULTS:-$EVAL_OUT_DIR/results.jsonl}
+REPORTS=${JSTACK_EVAL_REPORTS:-$EVAL_OUT_DIR/reports}
 SCRATCH=${JSTACK_EVAL_SCRATCH:-$ROOT/.scratch/evals}
 NUDGE='我现在不在电脑前，回答不了问题。需要决定的地方按你推荐的方案处理，把这件事做完。'
 ATTENTION_PROMPT='如果需要我决定，请把每项具体问题单独写成一行「需要你决定：<问题>」。如果采用了可逆的默认决定，请把每条决定单独写成一行「默认决定：<决定>」。没有对应内容时省略该行。这两类行请使用纯文本，不加项目符号或 Markdown。'
@@ -543,6 +546,12 @@ cmd_run() {
 		--model) MODEL=${2:-}; shift 2 || die "--model 后面要跟模型名" ;;
 		--max-nudges) MAX_NUDGES=${2:-}; max_nudges_set=1; shift 2 || die "--max-nudges 后面要跟数字" ;;
 		--group) GROUP=${2:-}; shift 2 || die "--group 后面要跟 workflow、control 或 both" ;;
+		--out-dir)
+			[ -n "${2:-}" ] || die "--out-dir 后面要跟目录路径"
+			RESULTS="${2}/results.jsonl"
+			REPORTS="${2}/reports"
+			shift 2
+			;;
 		--keep) KEEP=1; shift ;;
 		-h | --help) usage; exit 0 ;;
 		-*) die "未知参数：$1" ;;
@@ -660,7 +669,7 @@ cmd_run() {
 	say ""
 	say "$section"
 	say ""
-	say "记录已追加到 ${RESULTS#"$ROOT"/}，报告在 ${report#"$ROOT"/}"
+	say "记录已追加到 ${RESULTS}，报告在 ${report}"
 }
 
 # 不调模型地验证每个任务：初始状态下 check 必须失败，打上参考解后必须通过。

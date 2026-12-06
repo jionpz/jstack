@@ -151,7 +151,6 @@ class CliSafetyTests(unittest.TestCase):
         for rel in (
             "jstack",
             "scripts",
-            "SYNC-LOG.md",
             "upstream/pstack",
             "upstream/pstack.lock.json",
             "patches/pstack",

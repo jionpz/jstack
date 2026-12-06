@@ -218,13 +218,9 @@ jstack 只保留两层语义：`work` 用于执行、探索和验证，`gate` �
 
 项目源码与构建产物分开管理：`src/flow/` 是 JStack 自有工作流的源码；`upstream/` 保留第三方上游副本，`patches/` 保存本地补丁，`plugins/` 是生成后的插件目录。修改功能时请改源码或补丁，不要直接编辑构建产物。
 
-- **架构与配置**：[阶段定义](src/flow/skills/route/stages.md) · [工具能力映射](docs/harness/tools.md) · [配置字段](docs/agents/jstack-config.md) · [设计决策](docs/adr/)
+- **架构与配置**：[现行架构](docs/architecture.md) · [阶段定义](src/flow/skills/route/stages.md) · [工具能力映射](docs/harness/tools.md) · [配置字段](docs/agents/jstack-config.md) · [设计决策](docs/adr/)
 - **运行与集成**：[门禁能力](docs/harness/gates.md) · [Keel 托管工作流接口](docs/managed.md)
-- **维护**：[CI](.github/workflows/check.yml) · [测试](tests/) · [上游同步记录](SYNC-LOG.md) · [旧版详细维护说明（存档）](docs/archive/README-2026-11-18.md)
-
-## 从 Trellis 迁移
-
-一次性迁移脚本 `scripts/retire-trellis.py` 与 `./jstack retire trellis` 已按 `#140` 从主干退役归档（仍保留在历史提交与 [Trellis 项目清退指南](docs/trellis-retirement.md) 说明中；如需在老仓库补做历史迁移，可检出退役前的提交执行）。
+- **维护**：[CI](.github/workflows/check.yml) · [测试](tests/)
 
 ## 来源与致谢
 

@@ -31,10 +31,10 @@
 #   ./jstack smoke [claude-code|pi|omp|cursor|codex|all]  跑真实 harness smoke；all 要求 Claude Code 和 Pi 通过
 #                                                  每条 headless 命令限时 JSTACK_SMOKE_TIMEOUT 秒（默认 600），超时先 TERM，10 秒后 KILL
 #   ./jstack eval [--samples N] [--jobs N] [--model M] [--max-nudges N]
-#                  [--group workflow|control|both] [--keep] [任务名...]
+#                  [--group workflow|control|both] [--out-dir DIR] [--keep] [任务名...]
 #                                                  用 claude -p 跑 evals/tasks 的固定任务，衡量工作流本身（需要模型和网络）；
 #                                                  默认每组都跑：工作流组用项目级安装（门禁生效），对照组什么都不加载；
-#                                                  结果追加到 evals/results.jsonl 和 evals/reports/<日期>.md
+#                                                  默认输出到 ${JSTACK_STATE_DIR:-~/.local/state/jstack/sessions} 同级的 evals/ 目录
 #   ./jstack eval list | --selftest [任务名...]    列出任务；不调模型地校验每个任务的 check（check 也会跑）
 #   ./jstack doctor [--json] [--no-fail] [--updates] [--repo <dir>]
 #                                                  只读列出安装状态；--updates 显式检查官方稳定版（会联网）
