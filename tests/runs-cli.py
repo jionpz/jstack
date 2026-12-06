@@ -41,8 +41,7 @@ class RunsCliTests(unittest.TestCase):
         self.root = Path(self._tmp.name)
         self.state_dir = self.root / "state" / "sessions"
         self.state_root = self.state_dir.parent
-        self.active_dir = self.state_root / "runs" / "active"
-        self.active_dir.mkdir(parents=True, exist_ok=True)
+        self.state_dir.mkdir(parents=True, exist_ok=True)
         self.repo_a = self.root / "repo-a"
         self.repo_b = self.root / "repo-b"
         for r in (self.repo_a, self.repo_b):
@@ -89,22 +88,21 @@ class RunsCliTests(unittest.TestCase):
             "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in done_records),
             encoding="utf-8",
         )
-        active_record = {
+        active_session = {
+            "v": 2,
             "run_id": "run-active",
             "repo": self.repo_a_real,
             "ticket": "T-3",
             "size": "S",
-            "path": "execute,verify",
-            "status": "unfinished",
+            "path": ["execute", "verify"],
+            "stage": "execute",
             "started_at": "2026-12-03T09:00:00Z",
-            "ended_at": None,
-            "duration_s": None,
             "asks": 2,
             "evidence": [],
             "defaults": ["使用 JSONL 账本 -> 兼容旧字段"],
         }
-        (self.active_dir / "run-active.json").write_text(
-            json.dumps(active_record, ensure_ascii=False, indent=2) + "\n",
+        (self.state_dir / "run-active").write_text(
+            json.dumps(active_session, ensure_ascii=False, indent=2) + "\n",
             encoding="utf-8",
         )
 

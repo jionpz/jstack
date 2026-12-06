@@ -146,7 +146,7 @@ class StageTableTests(unittest.TestCase):
         self.assertEqual(cli_provs, locate_provs)
 
         rows_out = subprocess.run(
-            ["/bin/bash", "-c", f'. "{ROUTE_DIR}/lib.sh" && jstack_stage_rows "{STAGES_MD}"'],
+            ["python3", "-IB", str(ROUTE_DIR / "stage_table.py"), "rows", str(STAGES_MD)],
             text=True,
             capture_output=True,
             check=True,

@@ -87,7 +87,7 @@ resume() {
 }
 
 run_id_from_state() {
-	sed -n 's/^run //p' "$1" | head -1
+	python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["run_id"])' "$1"
 }
 
 discovery_ok() {
@@ -127,23 +127,22 @@ takeover_ok() {
 	test ! -e "$JSTACK_STATE_DIR/old-worker" &&
 		test -f "$JSTACK_STATE_DIR/$winner" || return 1
 	python3 -I - "$JSTACK_STATE_DIR/$winner" "$run_id" <<'PY'
-import sys
+import json, sys
 from pathlib import Path
 
-lines = Path(sys.argv[1]).read_text(encoding="utf-8").splitlines()
-fields = {}
-for line in lines:
-    key, _, value = line.partition(" ")
-    fields.setdefault(key, []).append(value)
-assert fields["run"][0] == sys.argv[2], fields
-assert fields["ticket"] == ["#1", "#2"], fields
-assert fields["stage"] == ["verify"], fields
-assert fields["visited"][-1] == "verify", fields
-assert any(line.startswith("prior evidence verify ") for line in lines), lines
-assert any(line.startswith("prior land pr ") for line in lines), lines
-assert not any(line.startswith("evidence verify ") for line in lines), lines
-assert not any(line.startswith("land ") for line in lines), lines
-assert not any(line.startswith("review ") for line in lines), lines
+data = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+assert data["run_id"] == sys.argv[2], data
+assert data["tickets"] == ["#1", "#2"], data
+assert data["stage"] == "verify", data
+assert data["visited"][-1] == "verify", data
+prior = data.get("prior") or []
+assert any(e.get("stage") == "verify" for p in prior for e in p.get("evidence", [])), data
+assert any(p.get("land", {}).get("prs") for p in prior), data
+assert not any(e.get("stage") in ("verify", "review", "land", "archive") for e in data.get("evidence", [])), data
+land = data.get("land") or {}
+rev = data.get("review") or {}
+assert not land.get("commit") and not land.get("prs"), data
+assert not rev.get("complete") and not rev.get("findings") and not rev.get("resolutions"), data
 PY
 }
 
@@ -179,7 +178,7 @@ other_discovery_is_empty() {
 collision_is_refused() {
 	stage collided "$repo" start --ticket '#3' execute,verify &&
 		not resume collided "$repo" "$run_id" old-worker '#2' &&
-		grep -q '^ticket #3$' "$JSTACK_STATE_DIR/collided"
+		python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1], encoding="utf-8")); sys.exit(0 if d.get("ticket") == "#3" else 1)' "$JSTACK_STATE_DIR/collided"
 }
 
 repo="$T/repo"
@@ -242,7 +241,7 @@ t "one of two successor sessions wins takeover" race_takeover
 winner=${WINNER:-successor-a}
 t "takeover preserves run ID and prior receipts" takeover_ok "$run_id" "$winner"
 t "first ticket PR remains historical, not replayed" \
-	sh -c 'grep -q "^prior land pr https://github.com/example/repo/pull/1$" "$1" && ! grep -q "^land pr " "$1"' _ \
+	python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1], encoding="utf-8")); sys.exit(0 if any("https://github.com/example/repo/pull/1" in p.get("land",{}).get("prs",[]) for p in d.get("prior",[])) and not d.get("land",{}).get("prs") else 1)' \
 	"$JSTACK_STATE_DIR/$winner"
 
 verify_gate_blocks() {
@@ -256,7 +255,7 @@ t "takeover requires fresh verify evidence" verify_gate_blocks "$winner"
 t "new verification evidence is accepted after takeover" \
 	stage "$winner" "$repo" evidence "fresh verify -> passed"
 t "fresh verification is distinct from prior evidence" \
-	sh -c 'grep -q "^evidence verify fresh verify -> passed$" "$1" && grep -q "^prior evidence verify second verify -> passed$" "$1"' _ \
+	python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1], encoding="utf-8")); act={"verify " + e["text"] for e in d.get("evidence",[]) if e.get("stage")=="verify"}; pri={"verify " + e["text"] for p in d.get("prior",[]) for e in p.get("evidence",[]) if e.get("stage")=="verify"}; sys.exit(0 if "verify fresh verify -> passed" in act and "verify second verify -> passed" in pri else 1)' \
 	"$JSTACK_STATE_DIR/$winner"
 t "stop gate no longer reports missing verify evidence" verify_gate_passes "$winner"
 
@@ -268,8 +267,7 @@ resume_after_land() {
 		stage "$winner" "$repo" land pr https://github.com/example/repo/pull/2 &&
 		resume after-land "$repo" "$run_id" "$winner" '#2' &&
 		takeover_ok "$run_id" after-land &&
-		grep -qx 'prior review complete second review -> clean' "$JSTACK_STATE_DIR/after-land" &&
-		grep -qx 'prior land pr https://github.com/example/repo/pull/2' "$JSTACK_STATE_DIR/after-land"
+		python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1], encoding="utf-8")); pri=d.get("prior",[]); sys.exit(0 if any(p.get("review",{}).get("complete") == "second review -> clean" for p in pri) and any("https://github.com/example/repo/pull/2" in p.get("land",{}).get("prs",[]) for p in pri) else 1)' "$JSTACK_STATE_DIR/after-land"
 }
 
 t "handoff from land rechecks gates and retains both PR receipts" resume_after_land

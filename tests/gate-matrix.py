@@ -244,8 +244,8 @@ class GateMatrixTests(unittest.TestCase):
             t.join()
         self.assertEqual(errors, [])
 
-        state_lines = (self.state_dir / s1).read_text(encoding="utf-8").splitlines()
-        recorded = {line for line in state_lines if line.startswith("evidence execute check-")}
+        state_data = json.loads((self.state_dir / s1).read_text(encoding="utf-8"))
+        recorded = {e["text"] for e in state_data.get("evidence", []) if e.get("stage") == "execute" and str(e.get("text", "")).startswith("check-")}
         self.assertEqual(len(recorded), 8)
 
         sub_blocked = self.run_stage(repo, s1, "enter", "verify", extra_env={"JSTACK_SUBAGENT_ID": "sub-1"})

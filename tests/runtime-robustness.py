@@ -127,26 +127,25 @@ class RuntimeRobustnessTests(unittest.TestCase):
 
         state_root = self.base / "state-a8"
         state_dir = state_root / "sessions"
-        active_dir = state_root / "runs/active"
 
         res1 = run_cmd(
             [bash_exe(), str(STAGE_SH), "start", "execute,verify"],
             cwd=repo,
-            env={"JSTACK_STATE_DIR": str(state_dir), "JSTACK_SESSION_ID": "orphan-sid"},
+            env={"JSTACK_STATE_DIR": str(state_dir), "JSTACK_SESSION_ID": "expired-1"},
         )
         self.assertEqual(res1.returncode, 0, res1.stderr)
-        self.assertTrue((active_dir / "orphan-sid.json").is_file())
 
         res2 = run_cmd(
             [bash_exe(), str(STAGE_SH), "start", "execute,verify"],
             cwd=repo,
-            env={"JSTACK_STATE_DIR": str(state_dir), "JSTACK_SESSION_ID": "expired-sid"},
+            env={"JSTACK_STATE_DIR": str(state_dir), "JSTACK_SESSION_ID": "expired-2"},
         )
         self.assertEqual(res2.returncode, 0, res2.stderr)
-        (state_dir / "orphan-sid").unlink()
         old_ts = time.time() - 8 * 86400
-        os.utime(state_dir / "expired-sid", (old_ts, old_ts))
-        os.utime(active_dir / "expired-sid.json", (old_ts, old_ts))
+        for sid in ("expired-1", "expired-2"):
+            os.utime(state_dir / sid, (old_ts, old_ts))
+        orphan_ev = state_root / "runs/events/orphan-run.jsonl"
+        orphan_ev.write_text('{"event":"start"}\n', encoding="utf-8")
 
         res3 = run_cmd(
             [bash_exe(), str(STAGE_SH), "start", "execute,verify"],
@@ -154,11 +153,10 @@ class RuntimeRobustnessTests(unittest.TestCase):
             env={"JSTACK_STATE_DIR": str(state_dir), "JSTACK_SESSION_ID": "fresh-sid"},
         )
         self.assertEqual(res3.returncode, 0, res3.stderr)
-        self.assertFalse((active_dir / "orphan-sid.json").exists())
-        self.assertFalse((state_dir / "expired-sid").exists())
-        self.assertFalse((active_dir / "expired-sid.json").exists())
+        self.assertFalse((state_dir / "expired-1").exists())
+        self.assertFalse((state_dir / "expired-2").exists())
+        self.assertFalse(orphan_ev.exists())
         self.assertTrue((state_dir / "fresh-sid").is_file())
-        self.assertTrue((active_dir / "fresh-sid.json").is_file())
         self.assertIn("已清理 2 条过期或孤儿运行记录", res3.stdout)
 
     def test_a10_concurrent_evidence_writes_keep_all_entries(self) -> None:
@@ -195,8 +193,12 @@ class RuntimeRobustnessTests(unittest.TestCase):
             out, err = proc.communicate(timeout=20)
             self.assertEqual(proc.returncode, 0, out + err)
 
-        state_lines = (state_dir / "conc-sid").read_text(encoding="utf-8").splitlines()
-        recorded = {line for line in state_lines if line.startswith("evidence verify worker-")}
+        state_data = json.loads((state_dir / "conc-sid").read_text(encoding="utf-8"))
+        recorded = {
+            f"evidence verify {e['text']}"
+            for e in state_data.get("evidence", [])
+            if e.get("stage") == "verify" and str(e.get("text", "")).startswith("worker-")
+        }
         expected = {f"evidence verify worker-{w}-{i} -> ok" for w in range(4) for i in range(1, 5)}
         self.assertEqual(recorded, expected)
 
@@ -225,7 +227,7 @@ class RuntimeRobustnessTests(unittest.TestCase):
         self.assertEqual(baseline["staged"]["file.txt"][0], "unmerged")
 
         state_file = self.base / "conflict-state"
-        state_file.write_text(f"scope-baseline {cap.stdout}", encoding="utf-8")
+        state_file.write_text(json.dumps({"scope_baseline": baseline}), encoding="utf-8")
         cmp_res = run_cmd([sys.executable, "-IB", str(RECHECK_PY), "compare", str(conflict_repo), str(state_file)])
         self.assertEqual(cmp_res.returncode, 0, cmp_res.stderr)
 

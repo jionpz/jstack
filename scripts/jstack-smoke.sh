@@ -366,7 +366,7 @@ JS
 	say "✓ Cursor: pstack 是 Claude 树转换产物（无 adapter 提示，agent 用 is_background）"
 	# 按 Cursor 的 hook 协议喂输入，确认 prompt/stop 在安装副本里都能工作。
 	mkdir -p "$WORK/smoke/state"
-	printf 'path execute,verify\nstage execute\n' >"$WORK/smoke/state/cursor-smoke"
+	printf '{"v":2,"path":["execute","verify"],"stage":"execute"}\n' >"$WORK/smoke/state/cursor-smoke"
 	out="$WORK/smoke/cursor-hooks.txt"
 	if ! printf '{"conversation_id":"cursor-smoke","hook_event_name":"stop","status":"completed","loop_count":0}' |
 		JSTACK_STATE_DIR="$WORK/smoke/state" bash "$root/flow/hooks/stop.sh" >"$out" 2>/dev/null ||

@@ -19,7 +19,32 @@ t() {
 	shift
 	if "$@" >/dev/null 2>&1; then echo "✓ $name"; else echo "✗ $name"; fails=$((fails + 1)); fi
 }
-state_body() { sed -E '/^(started|started_epoch|run|repo|ticket|ticket_explicit|size|asks|base|start_tree|tree|visited) /d' "$STATE"; }
+state_body() {
+	python3 -I - "$STATE" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+print("path " + ",".join(d.get("path") or []))
+print("stage " + str(d.get("stage") or ""))
+for q in d.get("ask") or []: print("ask " + q)
+for p in d.get("prior") or []:
+    for e in p.get("evidence") or []: print(f"prior evidence {e['stage']} {e['text']}")
+for e in d.get("evidence") or []: print(f"evidence {e['stage']} {e['text']}")
+for df in d.get("defaults") or []: print("default " + df)
+PY
+}
+state_set_commit() {
+	python3 -I - "$1" "$2" <<'PY'
+import json, sys
+from pathlib import Path
+p = Path(sys.argv[1])
+d = json.loads(p.read_text(encoding="utf-8"))
+d.setdefault("land", {})["commit"] = sys.argv[2]
+p.write_text(json.dumps(d, ensure_ascii=False) + "\n", encoding="utf-8")
+PY
+}
+state_json_check() {
+	python3 -I -c 'import json, sys; d = json.load(open(sys.argv[1], encoding="utf-8")); sys.exit(0 if eval(sys.argv[2], {"d": d}) else 1)' "$1" "$2"
+}
 state_is() { [ "$(state_body)" = "$(printf '%s\n' "$@")" ]; }
 stage() { CLAUDE_CODE_SESSION_ID=$SID "$BASH" "$ST" "$@"; }
 hook() {
@@ -170,14 +195,13 @@ t "stage.sh start 失败时不写状态" test ! -e "$STATE"
 t "stage.sh enter 没有状态时失败" not stage enter execute
 stage start clarify,execute,verify,land >/dev/null
 t "stage.sh start 的状态文件" state_is 'path clarify,execute,verify,land' 'stage clarify'
-t "stage.sh start 记录运行元数据" sh -c '
-	grep -q "^started " "$1" && grep -q "^repo " "$1" && grep -q "^ticket " "$1" &&
-	grep -qx "size -" "$1" && grep -qx "asks 0" "$1"' _ "$STATE"
+t "stage.sh start 记录运行元数据" state_json_check "$STATE" \
+	'all(k in d for k in ("started_at","repo","ticket")) and d.get("size") == "-" and d.get("asks") == 0'
 t "stop.sh 在 clarify 阶段放行" silent hook stop "$(stop_in)"
 stage ask '排序按 due 还是按标题？' >/dev/null
 stage ask '排序按 due 还是按标题？' >/dev/null
 t "stage.sh ask 只加一行 ask" state_is 'path clarify,execute,verify,land' 'stage clarify' 'ask 排序按 due 还是按标题？'
-t "stage.sh ask 记录打断次数" grep -qx 'asks 1' "$STATE"
+t "stage.sh ask 记录打断次数" state_json_check "$STATE" 'd.get("asks") == 1'
 stage enter execute >/dev/null
 t "stage.sh enter 更新阶段并清掉 ask" state_is 'path clarify,execute,verify,land' 'stage execute'
 t "stage.sh enter 不在路径上的阶段时失败" not stage enter review
@@ -354,7 +378,7 @@ if command -v jq >/dev/null; then
 	mkdir -p "$RUN_REPO" && git -C "$RUN_REPO" init -q
 	run_stage() { (cd "$RUN_REPO" && JSTACK_STATE_DIR="$RUN_STATE" CLAUDE_CODE_SESSION_ID=$RUN_SID "$BASH" "$ST" "$@"); }
 	run_stage start --size S execute,verify >/dev/null
-	t "stage.sh start --size 记录任务规模" grep -qx 'size S' "$RUN_STATE/$RUN_SID"
+	t "stage.sh start --size 记录任务规模" state_json_check "$RUN_STATE/$RUN_SID" 'd.get("size") == "S"'
 	run_stage evidence './author-check -> ok' >/dev/null
 	run_stage default '按标题排序 -> 任务只要求排序' >/dev/null
 	run_stage ask '排序按 due 还是按标题？' >/dev/null
@@ -451,7 +475,7 @@ repo_bash_in() {
 }
 if command -v jq >/dev/null; then
 	repo_stage start execute,verify >/dev/null
-	t "仓库配置：stage.sh start 接受 stages_file 里的阶段" test "$(sed -n 's/^path //p' "$repo_state")" = execute,verify
+	t "仓库配置：stage.sh start 接受 stages_file 里的阶段" state_json_check "$repo_state" "','.join(d.get('path') or []) == 'execute,verify'"
 	t "仓库配置：stage.sh start 拒绝表外阶段" not repo_stage start clarify
 	t "仓库配置：从别的目录调用 prompt.sh 仍按任务仓注入" sh -c '
 		mkdir -p "$1" && cd "$1" && out=$(printf "%s" "$2" | env -u JSTACK_REPO "$3" "$4")
@@ -573,10 +597,13 @@ t "重复 start 换 --repo 会被拒" sh -c '
 	mkdir -p "$1" && out=$(cd "$2" && CLAUDE_CODE_SESSION_ID="$3" "$4" "$5" start --repo "$1" execute,verify,review,land 2>&1 || true) &&
 	[ -n "$out" ] && printf "%s" "$out" | grep -qF "不能用 --repo 换成"' _ "$T/other-repo" "$GATE_REPO" "$SID" "$BASH" "$ST"
 t "被拒的 --repo 不改变记录" test "$(cat "$STATE")" = "$previous"
-t "start --repo 指向仓库子目录时记成 git 根" sh -c '
-	mkdir -p "$1/src" && git -C "$1" init -q && git -C "$1" -c user.name=Fixture -c user.email=f@example.invalid commit -q --allow-empty -m base &&
-	cd "$1" && CLAUDE_CODE_SESSION_ID=subdir-session "$2" "$3" start --repo "$1/src" execute >/dev/null &&
-	grep -qx "repo $(cd "$1" && pwd -P)" "$4/subdir-session"' _ "$T/subdir-repo" "$BASH" "$ST" "$JSTACK_STATE_DIR"
+subdir_repo_ok() {
+	mkdir -p "$T/subdir-repo/src" && git -C "$T/subdir-repo" init -q &&
+		git -C "$T/subdir-repo" -c user.name=Fixture -c user.email=f@example.invalid commit -q --allow-empty -m base &&
+		(cd "$T/subdir-repo" && CLAUDE_CODE_SESSION_ID=subdir-session "$BASH" "$ST" start --repo "$T/subdir-repo/src" execute >/dev/null) &&
+		state_json_check "$JSTACK_STATE_DIR/subdir-session" "d.get('repo') == '$(cd "$T/subdir-repo" && pwd -P)'"
+}
+t "start --repo 指向仓库子目录时记成 git 根" subdir_repo_ok
 t "start --repo 指向不存在的目录时点名路径" sh -c '
 	out=$(cd "$1" && CLAUDE_CODE_SESSION_ID=missing-repo-session "$2" "$3" start --repo "$1/missing" execute 2>&1 || true)
 	[ -n "$out" ] && printf "%s" "$out" | grep -qF "任务仓库不存在：$1/missing"' _ "$T/subdir-repo" "$BASH" "$ST"
@@ -599,15 +626,15 @@ t "未处置的 review finding 会阻止结束" not stage end
 stage review resolution F1 fixed '增加锁与并发回归测试' >/dev/null
 stage enter land >/dev/null
 t "land commit 不存在的 SHA 在记录时就被拒" not stage land commit deadbeef
-t "被拒的 land commit 不写记录" not grep -q '^land commit deadbeef' "$STATE"
-printf 'land commit deadbeef\n' >>"$STATE"
+t "被拒的 land commit 不写记录" state_json_check "$STATE" 'd.get("land",{}).get("commit") != "deadbeef"'
+cp "$STATE" "$STATE.tmp" && state_set_commit "$STATE" deadbeef
 t "land commit 写了不存在的 SHA 会阻止 Stop" blocks "$(stop_in)"
 t "land commit 写了不存在的 SHA 会阻止 end" not stage end
-grep -v '^land commit deadbeef$' "$STATE" >"$STATE.tmp" && mv "$STATE.tmp" "$STATE"
+mv "$STATE.tmp" "$STATE"
 # 不在当前 HEAD 历史里的提交对象：有 tree、有 commit 类型，但不是本次落地。
 foreign=$(printf 'foreign\n' | git -C "$GATE_REPO" commit-tree "$(git -C "$GATE_REPO" rev-parse HEAD^{tree})")
 t "land commit 不在当前分支历史时在记录时被拒" not stage land commit "$foreign"
-t "被拒的异地 land commit 不写记录" not grep -q "^land commit $foreign" "$STATE"
+t "被拒的异地 land commit 不写记录" state_json_check "$STATE" "d.get('land',{}).get('commit') != '$foreign'"
 land_head=$(git -C "$GATE_REPO" rev-parse HEAD)
 # 本地裸仓冒充 PR 的 head ref，避免测试联网；insteadOf 把 fixture 的 https remote 指到它。
 PR_BARE="$T/gate-remote.git"
@@ -615,20 +642,20 @@ git clone -q --bare "$GATE_REPO" "$PR_BARE"
 git -C "$PR_BARE" update-ref refs/pull/42/head "$land_head"
 git -C "$GATE_REPO" config url."file://$PR_BARE".insteadOf https://github.com/example/fixture.git
 stage land commit "$land_head" >/dev/null
-printf 'land commit %s\n' "$foreign" >>"$STATE"
+cp "$STATE" "$STATE.tmp" && state_set_commit "$STATE" "$foreign"
 t "门禁拒绝不在 HEAD 历史里的 land commit" blocks "$(stop_in)"
 t "门禁拒绝不在 HEAD 历史里的 land commit 时 end 也停" not stage end
 # 去掉 remote，排除“HEAD 不一致”分支，单独确认祖先关系本身在门禁里生效。
 git -C "$GATE_REPO" remote remove origin
 t "无 remote 时门禁仍按祖先关系拒绝异地 land commit" gate_says '不在当前 HEAD 的历史里'
 git -C "$GATE_REPO" remote add origin https://github.com/example/fixture.git
-grep -v "^land commit $foreign$" "$STATE" >"$STATE.tmp" && mv "$STATE.tmp" "$STATE"
+mv "$STATE.tmp" "$STATE"
 t "有 remote 但缺少 PR URL 会阻止 Stop" blocks "$(stop_in)"
 t "有 remote 但缺少 PR URL 会阻止 end" not stage end
 # PR 记录必须对应本地 HEAD；先造一个后续提交，验证 land pr 和门禁都会发现。
 git -C "$GATE_REPO" commit -q --allow-empty -m ahead
 t "land commit 之后 HEAD 前进时拒绝记录 PR" not stage land pr https://github.com/example/fixture/pull/42
-t "被拒的 PR 不写记录" not grep -q '^land pr https://github.com/example/fixture/pull/42' "$STATE"
+t "被拒的 PR 不写记录" state_json_check "$STATE" '"https://github.com/example/fixture/pull/42" not in d.get("land",{}).get("prs",[])'
 git -C "$GATE_REPO" reset -q --hard "$land_head"
 # PR 的 head ref 与 land commit 不一致时必须拒绝记录。
 git -C "$PR_BARE" update-ref refs/pull/42/head "$foreign"
@@ -668,12 +695,10 @@ recheck_stage() {
 	(cd "$repo" && CLAUDE_CODE_SESSION_ID="$sid" JSTACK_STATE_DIR="$RECHECK_STATE_DIR" "$BASH" "$ST" "$@")
 }
 recheck_path_is() {
-	local state_file="$RECHECK_STATE_DIR/$2"
-	[ "$(sed -n 's/^path //p' "$state_file")" = "$3" ]
+	state_json_check "$RECHECK_STATE_DIR/$2" "','.join(d.get('path') or []) == '$3'"
 }
 recheck_stage_is() {
-	local state_file="$RECHECK_STATE_DIR/$2"
-	[ "$(sed -n 's/^stage //p' "$state_file")" = "$3" ]
+	state_json_check "$RECHECK_STATE_DIR/$2" "d.get('stage') == '$3'"
 }
 recheck_end_requires_review() {
 	local out
@@ -704,9 +729,8 @@ recheck_stage "$MULTI_REPO" "$MULTI_SID" enter verify --ticket '#72' >/dev/null
 t "recheck-size：跨 src/one、src/two 的 commit 与 untracked 改动补 review" \
 	recheck_path_is "$MULTI_REPO" "$MULTI_SID" 'execute,verify,review,land,archive'
 t "自动补 review 后仍停在 verify" recheck_stage_is "$MULTI_REPO" "$MULTI_SID" verify
-t "范围复核后运行记录保留 ticket 和新阶段路径" jq -e \
-	'.current_ticket == "#72" and .path == "execute,verify,review,land,archive"' \
-	"$T/runs/active/$MULTI_SID.json"
+t "范围复核后运行记录保留 ticket 和新阶段路径" state_json_check \
+	"$RECHECK_STATE_DIR/$MULTI_SID" 'd.get("ticket") == "#72" and d.get("path") == ["execute","verify","review","land","archive"]'
 recheck_stage "$MULTI_REPO" "$MULTI_SID" enter verify >/dev/null
 t "重复进入 verify 不重复插入 review" \
 	recheck_path_is "$MULTI_REPO" "$MULTI_SID" 'execute,verify,review,land,archive'
@@ -747,9 +771,8 @@ t "直接进入 land 也复核仅暂存的 API 变动并拒绝跳过 review" \
 t "仅暂存单个 api/ 路径改动也补 review" \
 	recheck_path_is "$API_REPO" "$API_SID" 'execute,verify,review,land,archive'
 t "未完成 review 时保持原阶段" recheck_stage_is "$API_REPO" "$API_SID" execute
-t "land 被拒绝后运行记录仍保留新增的 review" jq -e \
-	'.stage == "execute" and .path == "execute,verify,review,land,archive"' \
-	"$T/runs/active/$API_SID.json"
+t "land 被拒绝后运行记录仍保留新增的 review" state_json_check \
+	"$RECHECK_STATE_DIR/$API_SID" 'd.get("stage") == "execute" and d.get("path") == ["execute","verify","review","land","archive"]'
 # 越级不是“补一条 review 就够”：path 里的 verify 义务仍在，必须按当前代码树补凭据。
 # 保留一个工作树改动，确保义务由代码树而不是仅由 scope 复核触发。
 printf 'api task change\n' >"$API_REPO/api/contract.yaml"
@@ -931,13 +954,13 @@ t "land commit 不存在的 SHA 在记录时就被拒" not changed_stage land co
 t "大写完整 SHA 也能记录" changed_stage land commit "$(git -C "$CHANGED_REPO" rev-parse HEAD | tr 'a-f' 'A-F')"
 git -C "$CHANGED_REPO" branch deadbeef HEAD
 t "land commit 用同名分支冒充 SHA 在记录时被拒" not changed_stage land commit deadbeef
-t "被拒的分支名没有写进记录" not grep -q '^land commit deadbeef' "$RECHECK_STATE_DIR/$CHANGED_SID"
+t "被拒的分支名没有写进记录" state_json_check "$RECHECK_STATE_DIR/$CHANGED_SID" 'd.get("land",{}).get("commit") != "deadbeef"'
 git -C "$CHANGED_REPO" branch -D deadbeef >/dev/null
 git -C "$CHANGED_REPO" tag -am fixture fixture-annotated HEAD
 TAG_OBJECT=$(git -C "$CHANGED_REPO" rev-parse fixture-annotated)
 t "land commit 用附注标签对象（解析出提交的 tag 对象）在记录时被拒" not changed_stage land commit "$TAG_OBJECT"
-t "被拒的标签对象没有写进记录" not grep -q "^land commit $TAG_OBJECT" "$RECHECK_STATE_DIR/$CHANGED_SID"
-printf 'land commit deadbeef\n' >>"$RECHECK_STATE_DIR/$CHANGED_SID"
+t "被拒的标签对象没有写进记录" state_json_check "$RECHECK_STATE_DIR/$CHANGED_SID" "d.get('land',{}).get('commit') != '$TAG_OBJECT'"
+state_set_commit "$RECHECK_STATE_DIR/$CHANGED_SID" deadbeef
 t "有改动时 land commit 不存在的 SHA 会阻止 Stop" changed_blocks
 t "有改动时 land commit 不存在的 SHA 会阻止 end" not changed_stage end
 

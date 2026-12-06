@@ -232,7 +232,6 @@ class RunLedgerTests(unittest.TestCase):
         old_ts = time.time() - 8 * 86400
         for p in (
             self.state_dir / "old-sid",
-            self.state_root / "runs/active/old-sid.json",
             self.state_root / "runs/events" / f"{old_run_id}.jsonl",
         ):
             os.utime(p, (old_ts, old_ts))
@@ -244,7 +243,6 @@ class RunLedgerTests(unittest.TestCase):
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertIn("已清理 1 条过期或孤儿运行记录", res.stdout)
         self.assertFalse((self.state_dir / "old-sid").exists())
-        self.assertFalse((self.state_root / "runs/active/old-sid.json").exists())
         self.assertFalse((self.state_root / "runs/events" / f"{old_run_id}.jsonl").exists())
         self.assertFalse(orphan_ev.exists())
 

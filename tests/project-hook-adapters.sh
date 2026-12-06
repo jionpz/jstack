@@ -37,7 +37,7 @@ cp -R "$ROOT/plugins/flow/hooks" "$FLOW/"
 cp -R "$ROOT/plugins/flow/skills" "$FLOW/"
 SID=adapter-session
 mkdir -p "$T/state"
-printf 'path execute,verify\nstage execute\n' >"$T/state/$SID"
+printf '{"v":2,"path":["execute","verify"],"stage":"execute"}\n' >"$T/state/$SID"
 out=$(printf '{"conversation_id":"%s","hook_event_name":"beforeSubmitPrompt","prompt":"hi"}' "$SID" |
 	JSTACK_REPO="$REPO" JSTACK_STATE_DIR="$T/state" bash "$FLOW/hooks/prompt.sh")
 printf '%s' "$out" | jq -e '.additional_context | contains("当前阶段 execute")' >/dev/null ||

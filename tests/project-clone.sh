@@ -348,7 +348,7 @@ with tempfile.TemporaryDirectory(prefix="jstack project clone ") as temporary:
             state_dir = temp / "hook state"
             state_dir.mkdir()
             (state_dir / "clone-session").write_text(
-                "path execute,verify\nstage execute\n",
+                '{"v":2,"path":["execute","verify"],"stage":"execute"}\n',
                 encoding="utf-8",
             )
             hook_env = env.copy()
