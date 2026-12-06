@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
 """Compile self-contained single-hop fast-path protocols from jstack SSOT files."""
-
 from __future__ import annotations
 
 import argparse
@@ -9,34 +8,20 @@ import re
 import sys
 from pathlib import Path
 
+_DIR = str(Path(__file__).resolve().parent)
+if _DIR not in sys.path:
+    sys.path.insert(0, _DIR)
+from _export_common import read_required_utf8  # noqa: E402
+
 PROTOCOL_NAMES = ("investigate", "patch", "feature", "refactor", "epic")
 MAX_PROTOCOL_TOKENS = 900
 REQUIRED_STAGES = ("clarify", "plan", "investigate", "execute", "verify", "review", "land", "archive")
-REQUIRED_COMMANDS = (
-    "start",
-    "enter",
-    "evidence",
-    "verify",
-    "receipt",
-    "check-receipt",
-    "review",
-    "land",
-    "default",
-    "ask",
-    "pending",
-    "settled",
-    "contract",
-    "end",
-)
+REQUIRED_COMMANDS = ("start", "enter", "evidence", "verify", "receipt", "check-receipt", "review", "land", "default", "ask", "pending", "settled", "contract", "end")
 FORBIDDEN_HOP_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
-    ("SKILL.md", re.compile(r"SKILL\.md")),
-    ("locate.sh", re.compile(r"locate\.sh")),
-    ("stages.md", re.compile(r"stages\.md")),
-    ("reference.md", re.compile(r"reference\.md")),
-    ("playbooks/", re.compile(r"playbooks/")),
-    ("slash skill ref", re.compile(r"(?:^|[\s(`\"'])/(?:flow|pstack|spec):[a-z0-9-]+")),
-    ("codex skill ref", re.compile(r"\$(?:flow|pstack|spec):[a-z0-9-]+")),
-    ("pi skill ref", re.compile(r"(?:^|[\s(`\"'])/skill:[a-z0-9-]+")),
+    ("SKILL.md", re.compile(r"SKILL\.md")), ("locate.sh", re.compile(r"locate\.sh")),
+    ("stages.md", re.compile(r"stages\.md")), ("reference.md", re.compile(r"reference\.md")),
+    ("playbooks/", re.compile(r"playbooks/")), ("slash skill ref", re.compile(r"(?:^|[\s(`\"'])/(?:flow|pstack|spec):[a-z0-9-]+")),
+    ("codex skill ref", re.compile(r"\$(?:flow|pstack|spec):[a-z0-9-]+")), ("pi skill ref", re.compile(r"(?:^|[\s(`\"'])/skill:[a-z0-9-]+")),
 )
 
 
@@ -45,14 +30,10 @@ class CompileError(Exception):
 
 
 def estimate_tokens(text: str) -> int:
-    """Conservative BPE-style upper bound matching tests/route-budget.py."""
-    ascii_bytes = sum(1 for ch in text if ord(ch) < 128)
-    non_ascii_chars = sum(1 for ch in text if ord(ch) >= 128)
-    return math.ceil(ascii_bytes / 3.8 + non_ascii_chars * 1.5)
+    return math.ceil(sum(1 for ch in text if ord(ch) < 128) / 3.8 + sum(1 for ch in text if ord(ch) >= 128) * 1.5)
 
 
 def check_protocol_text(name: str, text: str, max_tokens: int = MAX_PROTOCOL_TOKENS) -> int:
-    """Validate token budget and single-hop constraint; return estimated token count."""
     tokens = estimate_tokens(text)
     if tokens > max_tokens:
         raise CompileError(f"{name}.md 超出预算：{tokens} > {max_tokens} Tokens")
@@ -63,88 +44,59 @@ def check_protocol_text(name: str, text: str, max_tokens: int = MAX_PROTOCOL_TOK
 
 
 def _read_required(path: Path) -> str:
-    if not path.is_file():
-        raise CompileError(f"缺少源文件：{path}")
-    text = path.read_text(encoding="utf-8")
-    if not text.strip():
-        raise CompileError(f"源文件为空：{path}")
-    return text
+    return read_required_utf8(path, CompileError, label="源文件")
 
 
 def _load_commands(commands_path: Path) -> set[str]:
-    text = _read_required(commands_path)
     cmds: set[str] = set()
-    for raw in text.splitlines():
+    for raw in _read_required(commands_path).splitlines():
         line = raw.strip()
         if not line or line.startswith("#"):
             continue
         parts = line.split("\t")
         if len(parts) < 3:
             raise CompileError(f"commands.txt 格式错误：{line}")
-        syntax = parts[1].strip()
-        name = syntax.split()[0]
-        cmds.add(name)
-    missing = [cmd for cmd in REQUIRED_COMMANDS if cmd not in cmds]
-    if missing:
+        cmds.add(parts[1].strip().split()[0])
+    if missing := [cmd for cmd in REQUIRED_COMMANDS if cmd not in cmds]:
         raise CompileError("commands.txt 缺少必需子命令：" + ", ".join(missing))
     return cmds
 
 
 def _compact_gate(gate_text: str) -> str:
-    """Turn a multi-sentence stages.md gate description into a tight single-clause summary."""
-    cleaned = " ".join(gate_text.split()).rstrip(".")
-    first = cleaned.split(". ")[0]
-    return first[:75]
+    return " ".join(gate_text.split()).rstrip(".").split(". ")[0][:75]
 
 
 def _load_ssot(root: Path, flow_dir: Path) -> dict[str, dict[str, object]]:
-    route_dir = flow_dir / "skills/route"
-    if str(route_dir) not in sys.path:
-        sys.path.insert(0, str(route_dir))
-    from stage_table import StageTableError, parse_stage_table  # noqa: PLC0415
+    from stage_table import StageTableError, parse_stage_table
 
-    stages_text = _read_required(route_dir / "stages.md")
+    route_dir = flow_dir / "skills" / "route"
     try:
-        stages = parse_stage_table(stages_text, require_tiers=True)
+        stages = parse_stage_table(_read_required(route_dir / "stages.md"), require_tiers=True)
     except StageTableError as exc:
         raise CompileError(f"stages.md 解析失败：{exc}") from exc
-
-    missing_stages = [stage for stage in REQUIRED_STAGES if stage not in stages]
-    if missing_stages:
-        raise CompileError("stages.md 缺少必需阶段：" + ", ".join(missing_stages))
-
+    if missing := [s for s in REQUIRED_STAGES if s not in stages]:
+        raise CompileError("stages.md 缺少必需阶段：" + ", ".join(missing))
     _load_commands(route_dir / "commands.txt")
-
     for name in ("execute", "verify", "review", "land", "archive"):
         _read_required(flow_dir / "skills" / name / "SKILL.md")
-
     inv_text = _read_required(root / "upstream/pstack/skills/poteto-mode/playbooks/investigation.md")
     for marker in ("Overview", "How It Works", "Where Things Live", "Gotchas"):
         if marker not in inv_text:
             raise CompileError(f"investigation playbook 缺少章节标记：{marker}")
-
     prove_text = _read_required(root / "upstream/pstack/skills/principle-prove-it-works/SKILL.md")
     if "real artifact" not in prove_text and "real thing" not in prove_text:
         raise CompileError("principle-prove-it-works 缺少真实工件验证语义")
-
     for spec_name in ("to-spec", "to-tickets", "domain-modeling"):
         _read_required(root / "upstream/spec/skills/engineering" / spec_name / "SKILL.md")
-
-    archive_skill = _read_required(flow_dir / "skills/archive/SKILL.md")
-    if "memory.gbrain" not in archive_skill:
+    if "memory.gbrain" not in _read_required(flow_dir / "skills/archive/SKILL.md"):
         raise CompileError("flow archive 缺少 memory.gbrain 配置说明")
-
     return stages
 
 
 def _compile_all(stages: dict[str, dict[str, object]]) -> dict[str, str]:
-    inv_gate = _compact_gate(str(stages["investigate"]["gate"]))
-    exec_gate = _compact_gate(str(stages["execute"]["gate"]))
-    verify_gate = _compact_gate(str(stages["verify"]["gate"]))
-    review_gate = _compact_gate(str(stages["review"]["gate"]))
-    land_gate = _compact_gate(str(stages["land"]["gate"]))
-    archive_gate = _compact_gate(str(stages["archive"]["gate"]))
-
+    inv_gate, exec_gate, verify_gate, review_gate, land_gate, archive_gate = (
+        _compact_gate(str(stages[k]["gate"])) for k in ("investigate", "execute", "verify", "review", "land", "archive")
+    )
     stage_helper = (
         "Run stage commands with `$STAGE` (the `stage.sh` beside `route`: "
         "`.claude/skills/route/stage.sh` or `.agents/skills/route/stage.sh`) from the repo root. "
@@ -252,23 +204,13 @@ Gates: verify ({verify_gate}); review ({review_gate}); land ({land_gate}); archi
 4. **Archive:** `"$STAGE" enter archive`. Update `GLOSSARY.md`/conflict-free `docs/adr/NNNN-slug.md` (no `INDEX.md`), `gbrain` only if `memory.gbrain=true`, `pending` for open PRs or close merged/local tickets with evidence, clean merged worktrees.
 5. {finish_block}
 """
-
-    return {
-        "investigate": investigate,
-        "patch": patch,
-        "feature": feature,
-        "refactor": refactor,
-        "epic": epic,
-    }
+    return {"investigate": investigate, "patch": patch, "feature": feature, "refactor": refactor, "epic": epic}
 
 
 def compile_protocols(root: Path, flow_dir: Path, out_dir: Path) -> dict[str, int]:
-    """Validate SSOT, compile 5 single-hop protocols to out_dir, and return token counts."""
     stages = _load_ssot(root.resolve(), flow_dir.resolve())
     protocols = _compile_all(stages)
-    counts: dict[str, int] = {}
-    for name in PROTOCOL_NAMES:
-        counts[name] = check_protocol_text(name, protocols[name])
+    counts = {name: check_protocol_text(name, protocols[name]) for name in PROTOCOL_NAMES}
     out_dir.mkdir(parents=True, exist_ok=True)
     for existing in list(out_dir.glob("*.md")):
         if existing.stem not in PROTOCOL_NAMES:
@@ -280,17 +222,12 @@ def compile_protocols(root: Path, flow_dir: Path, out_dir: Path) -> dict[str, in
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Compile self-contained single-hop flow protocols")
-    parser.add_argument("--root", required=True, type=Path, help="Repository root containing upstream/ and src/")
-    parser.add_argument("--flow-dir", required=True, type=Path, help="Built flow plugin directory")
-    parser.add_argument("--out-dir", type=Path, help="Output protocols directory (default: <flow-dir>/protocols)")
+    parser.add_argument("--root", required=True, type=Path); parser.add_argument("--flow-dir", required=True, type=Path); parser.add_argument("--out-dir", type=Path)
     args = parser.parse_args(argv)
-
-    out_dir = args.out_dir if args.out_dir is not None else args.flow_dir / "protocols"
     try:
-        compile_protocols(args.root, args.flow_dir, out_dir)
+        compile_protocols(args.root, args.flow_dir, args.out_dir if args.out_dir is not None else args.flow_dir / "protocols")
     except CompileError as exc:
-        print(f"compile-protocols: 错误：{exc}", file=sys.stderr)
-        return 1
+        print(f"compile-protocols: 错误：{exc}", file=sys.stderr); return 1
     return 0
 
 

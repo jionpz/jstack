@@ -34,6 +34,7 @@ class ManagedExportTests(unittest.TestCase):
         (root / "src/flow/skills/route").mkdir(parents=True)
         (root / "src/managed").mkdir(parents=True)
         (root / "scripts/managed-export.py").write_text(SCRIPT.read_text(encoding="utf-8"), encoding="utf-8")
+        (root / "scripts/_export_common.py").write_text((REPO / "scripts/_export_common.py").read_text(encoding="utf-8"), encoding="utf-8")
         (root / "src/flow/skills/route/stage_table.py").write_text(STAGE_TABLE.read_text(encoding="utf-8"), encoding="utf-8")
         (root / ROUTE).write_text("# route\n| Question | investigation | execute only |\n", encoding="utf-8")
         (root / STAGES).write_text("| Stage |\n| execute |\n", encoding="utf-8")

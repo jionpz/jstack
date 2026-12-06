@@ -1271,3 +1271,191 @@ PY
 	say "$out"
 	return 0
 }
+
+built_plugin_version() {
+	local h=$1 p=$2 src="$ROOT/plugins/$2" f v
+	[ "$h" != cursor ] || [ "$p" != pstack ] || src="$ROOT/plugins/pstack-cursor"
+	for f in "$src/.claude-plugin/plugin.json" "$src/.cursor-plugin/plugin.json" "$src/.omp-plugin/plugin.json"; do
+		[ -f "$f" ] || continue
+		v=$(json_get version "$f")
+		if [ -n "$v" ]; then printf '%s\n' "$v"; return 0; fi
+	done
+	return 1
+}
+
+check_route_budget() {
+	local route="$ROOT/src/flow/skills/route" hook="$ROOT/src/flow/hooks/prompt.sh"
+	local skill="$route/SKILL.md" cmds="$route/commands.txt" stage="$route/stage.sh" bytes fm_bytes
+	[ -f "$skill" ] || { say "✗ 缺少 $skill"; return 1; }
+	bytes=$(wc -c <"$skill" | tr -d ' ')
+	[ "$bytes" -le 8192 ] || { say "✗ route/SKILL.md 超出上下文预算：${bytes} > 8192 字节，把细节移到 reference.md"; return 1; }
+	fm_bytes=$(awk 'BEGIN{in_fm=0} /^---$/{in_fm++; if(in_fm==2){print; exit}} in_fm>=1{print}' "$skill" | wc -c | tr -d ' ')
+	[ "$fm_bytes" -le 400 ] || { say "✗ route/SKILL.md YAML frontmatter 超出常驻预算：${fm_bytes} > 400 字节"; return 1; }
+	[ -f "$cmds" ] || { say "✗ 缺少子命令单一事实源：$cmds"; return 1; }
+	grep -qF 'commands.txt' "$stage" && grep -qF 'commands.txt' "$hook" || { say "✗ stage.sh 或 prompt.sh 未引用 commands.txt 单一事实源"; return 1; }
+	say "✓ route/SKILL.md 体积符合预算（正文 ${bytes} / 8192 字节，frontmatter ${fm_bytes} / 400 字节）且子命令单一来源完整"
+}
+
+check_dogfood_vendor() {
+	local vendor="$ROOT/.jstack/vendor" p drifted="" built_hash vendor_hash
+	[ -d "$vendor/plugins" ] || return 0
+	for p in $PLUGINS; do
+		if [ ! -d "$ROOT/plugins/$p" ] || [ ! -d "$vendor/plugins/$p" ]; then
+			drifted="${drifted}${drifted:+, }plugins/$p"; continue
+		fi
+		built_hash=$(tree_hash "$ROOT/plugins/$p") || return 1
+		vendor_hash=$(tree_hash "$vendor/plugins/$p") || return 1
+		[ "$built_hash" = "$vendor_hash" ] || drifted="${drifted}${drifted:+, }plugins/$p"
+	done
+	if [ ! -f "$ROOT/.claude-plugin/marketplace.json" ] || [ ! -f "$vendor/.claude-plugin/marketplace.json" ] ||
+		! cmp -s "$ROOT/.claude-plugin/marketplace.json" "$vendor/.claude-plugin/marketplace.json"; then
+		drifted="${drifted}${drifted:+, }marketplace.json"
+	fi
+	if [ -n "$drifted" ]; then
+		say "✗ dogfood .jstack/vendor 与当前 plugins/ 构建树不一致（${drifted}）；运行 ./jstack refresh --repo . 刷新"
+		return 1
+	fi
+	say "✓ dogfood .jstack/vendor 与当前 plugins/ 构建树一致"
+}
+
+check_shell_locale() {
+	local hits
+	if hits=$(python3 -I - "$ROOT" 2>&1 <<'PY'
+import pathlib, re, sys
+
+root = pathlib.Path(sys.argv[1])
+files = [root / "jstack"]
+for pattern in ("src/**/*.sh", "patches/**/*.sh", "tests/*.sh", "evals/*.sh", "scripts/*.sh"):
+    files += sorted(root.glob(pattern))
+locale = re.compile(rb"\$[A-Za-z_][A-Za-z0-9_]*[^\x00-\x7F]")
+decl = re.compile(r"^\s*(?:local|declare)\s+(.*)$")
+assign = re.compile(r"(?<![A-Za-z0-9_$])([A-Za-z_][A-Za-z0-9_]*)=(\"(?:[^\"\\]|\\.)*\"|'[^']*'|\S*)")
+bad = 0
+for path in files:
+    if not path.is_file():
+        continue
+    for number, raw in enumerate(path.read_bytes().split(b"\n"), 1):
+        if raw.lstrip().startswith(b"#"):
+            continue
+        text = raw.decode("utf-8", "replace")
+        problem = "$VAR 紧跟中文标点" if locale.search(raw) else ""
+        decl_line = decl.match(text)
+        if decl_line:
+            names = []
+            for match in assign.finditer(decl_line.group(1)):
+                name, rhs = match.group(1), match.group(2)
+                if any(re.search(r"\$\{?" + re.escape(prev) + r"(?![A-Za-z0-9_])", rhs) for prev in names):
+                    problem = problem or "local 同一行引用先声明的变量"
+                    break
+                names.append(name)
+        if problem:
+            print(f"{path.relative_to(root)}:{number}: {problem}：{text.strip()}")
+            bad += 1
+sys.exit(1 if bad else 0)
+PY
+	); then
+		say "✓ shell 脚本里没有 bash 3.2 的两个坑（\$VAR 紧跟中文标点、local 同行交叉引用）"
+		return 0
+	fi
+	say "✗ shell 脚本里有 bash 3.2 不吃写法："
+	printf '%s\n' "$hits" | head -20 | sed 's/^/  /'
+	say "  \$VAR 紧跟中文标点改成 \${VAR}；local 同行交叉引用拆成两行"
+	return 1
+}
+
+check_static_artifacts() {
+	local rc=0 p hits bad_yaml hooks_rel rel
+	for p in $PLUGINS; do
+		use_plugin "$p"
+		build_into "$WORK/check/$p"
+		if diff -rq -x node_modules "$WORK/check/$p" "$OUT" >"$WORK/diff" 2>&1 &&
+			diff <(cd "$WORK/check/$p" && find . -type f -perm -u+x ! -path '*/node_modules/*' | sort) \
+				<(cd "$OUT" && find . -type f -perm -u+x ! -path '*/node_modules/*' | sort) >/dev/null; then
+			say "✓ plugins/$PLUGIN 与 upstream/ 加 patches/ 的构建结果一致（$(json_get version "$OUT/$MANIFEST")）"
+		else
+			say "✗ plugins/$PLUGIN 与构建结果不一致：可能被手改过，或改了补丁后没有运行 ./jstack build"
+			sed 's/^/  /' "$WORK/diff" | head -20; rc=1
+		fi
+		if [ -n "$OWN" ]; then
+			say "- $PLUGIN 没有上游，跳过锁文件校验"
+		elif [ "$(json_get tree "$LOCK")" = "$(tree_hash "$VENDOR")" ]; then
+			say "✓ upstream/$PLUGIN 与锁文件一致（$(json_get version "$LOCK") @ $(json_get sha "$LOCK" | cut -c1-7)）"
+		else
+			say "✗ upstream/$PLUGIN 与 upstream/$PLUGIN.lock.json 记录的内容对不上：副本只能由 ./jstack sync 写入"; rc=1
+		fi
+		if [ -z "$OWN" ] && hits=$(grep -rnIE '(\$HOME|~)/\.cursor/|agent-transcripts' --exclude='*.md' --exclude-dir=node_modules "$OUT"); then
+			say "✗ plugins/$PLUGIN 的脚本里还有写死的 Cursor 路径，需要补丁："
+			printf '%s\n' "$hits" | sed "s|$ROOT/||; s/^/  /" | head -20; rc=1
+		elif [ -z "$OWN" ]; then
+			say "✓ plugins/$PLUGIN 的脚本里没有写死的 Cursor 路径"
+		fi
+		hits=$(
+			fm_unknown_keys 'name|description|when_to_use|argument-hint|arguments|disable-model-invocation|user-invocable|allowed-tools|disallowed-tools|model|effort|context|agent|background|hooks|paths|shell|metadata|license|compatibility|icon|color' \
+				"$OUT"/skills/*/SKILL.md "$OUT"/skills/*/*/SKILL.md
+			fm_unknown_keys 'name|description|tools|disallowedTools|model|maxTurns|autoCompactWindow|skills|memory|background|effort|isolation|color|omitClaudeMd|experimental' \
+				"$OUT"/agents/*.md
+		)
+		bad_yaml=$(fm_plain_colon "$OUT"/skills/*/SKILL.md "$OUT"/skills/*/*/SKILL.md)
+		if [ -n "$bad_yaml" ]; then
+			say "✗ plugins/$PLUGIN 的 frontmatter 有未加引号又含「: 」的值，Cursor 加载器会丢掉整个 skill，需要加引号："
+			printf '%s\n' "$bad_yaml" | sed 's/^/  /' | head -10; rc=1
+		fi
+		if [ -n "$hits" ]; then
+			say "✗ plugins/$PLUGIN 的 frontmatter 里有 Claude Code 不认识的键，会被静默忽略，需要补丁："
+			printf '%s\n' "$hits" | sed 's/^/  /' | head -20; rc=1
+		else
+			say "✓ plugins/$PLUGIN 的 skill 和 agent frontmatter 都是 Claude Code 认识的键"
+		fi
+		hits=$(grep -rhoE 'Skill tool[^.]*' --include='*.md' "$OUT" | grep -oE '"[a-z0-9-]+"' | tr -d '"' | sort -u |
+			while read -r s; do
+				[ -f "$OUT/skills/$s/SKILL.md" ] || grep -qE "\"\./skills/([^\"]*/)?$s\"" "$OUT/.claude-plugin/plugin.json" || echo "$s"
+			done || true)
+		if [ -n "$hits" ]; then
+			say "✗ plugins/$PLUGIN 里的 skill 要调用这些 skill，但插件没有收录：$(echo $hits)"; rc=1
+		else
+			say "✓ plugins/$PLUGIN 里的 skill 调用的 skill 都已收录"
+		fi
+		if [ "$MANIFEST" != .cursor-plugin/plugin.json ] && [ -f "$OUT/.cursor-plugin/plugin.json" ]; then
+			hits=
+			[ "$(json_get name "$OUT/.cursor-plugin/plugin.json")" = "$PLUGIN" ] || hits="name"
+			[ "$(json_get version "$OUT/.cursor-plugin/plugin.json")" = "$(json_get version "$OUT/$MANIFEST")" ] || hits="${hits:+$hits, }version"
+			grep -q '"skills"[[:space:]]*:' "$OUT/.cursor-plugin/plugin.json" || hits="${hits:+$hits, }skills"
+			if grep -q '"hooks"[[:space:]]*:' "$OUT/.cursor-plugin/plugin.json"; then
+				hooks_rel=$(json_get hooks "$OUT/.cursor-plugin/plugin.json")
+				if [ ! -f "$OUT/$hooks_rel" ]; then
+					hits="${hits:+$hits, }hooks 文件不存在"
+				elif ! jq -e '(.version == 1) and (.hooks | has("beforeShellExecution") or has("preToolUse") | not) and ((.hooks.beforeSubmitPrompt // []) | length == 1) and ((.hooks.stop // []) | length == 1)' "$OUT/$hooks_rel" >/dev/null 2>&1; then
+					hits="${hits:+$hits, }hooks 事件不完整"
+				fi
+			fi
+			if grep -q '"skills"[[:space:]]*:' "$OUT/$MANIFEST"; then
+				diff <(grep -o '"\./skills/[^"]*"' "$OUT/$MANIFEST" | sort) <(grep -o '"\./skills/[^"]*"' "$OUT/.cursor-plugin/plugin.json" | sort) >/dev/null || hits="${hits:+$hits, }skills 列表不一致"
+			fi
+			if [ -n "$hits" ]; then
+				say "✗ plugins/$PLUGIN 的 Cursor manifest 不完整：${hits}"; rc=1
+			else
+				say "✓ plugins/$PLUGIN 的 Cursor manifest 与 Claude manifest 一致（$(json_get version "$OUT/.cursor-plugin/plugin.json")）"
+			fi
+		fi
+	done
+	check_pstack_cursor || rc=1
+	hits=
+	if [ ! -f "$ROOT/package.json" ]; then
+		hits="package.json"
+	else
+		for rel in plugins/pstack/skills plugins/spec/skills plugins/flow/skills; do
+			grep -qF "\"./$rel\"" "$ROOT/package.json" || hits="${hits:+$hits, }$rel 未列出"
+			[ -d "$ROOT/$rel" ] || hits="${hits:+$hits, }$rel 不存在"
+		done
+		grep -qF '"./plugins/flow/extensions/pi.ts"' "$ROOT/package.json" || hits="${hits:+$hits, }plugins/flow/extensions/pi.ts 未列出"
+		for rel in pi.ts omp.ts common.ts; do
+			[ -f "$ROOT/plugins/flow/extensions/$rel" ] || hits="${hits:+$hits, }extensions/$rel 不存在"
+		done
+	fi
+	if [ -n "$hits" ]; then
+		say "✗ Pi package manifest 不完整：${hits}"; rc=1
+	else
+		say "✓ Pi package manifest 暴露了三个插件的 skills 和 flow 的门禁扩展"
+	fi
+	return "$rc"
+}

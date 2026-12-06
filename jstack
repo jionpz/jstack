@@ -1,1350 +1,205 @@
 #!/usr/bin/env bash
-# jstack：维护并安装 jstack marketplace。Claude Code marketplace 发布三个插件：
-#   pstack  原版 pstack 的 Claude Code 版（cursor/plugins 的 harness/pstack/claude-code）
-#   spec    Matt Pocock skills 里负责需求澄清和任务拆解的几个（mattpocock/skills），产出交给阶段表指定的 execute 提供者
-#   flow    jstack 自己写的衔接层（src/flow），按任务大小把 spec 和 pstack 接起来
-# 另外从 plugins/pstack 转换出 Cursor 版 pstack，放在 plugins/pstack-cursor，不进 Claude marketplace；
-# 转换规则和替换文件在 patches/pstack-cursor/。spec 和 flow 同时带 .claude-plugin 和 .cursor-plugin
-# 两个 manifest，Claude Code 和 Cursor 共用同一份产物。
-#
-#   ./jstack install [--all] [--scope user|project] [--repo <dir>] [--dry-run]
-#                  [--harnesses <a,b>] [--entry-mode minimal|full] [--vendor-mode cas|committed]
-#                  [--with-pi-recommended|--no-pi-recommended]
-#                                                  项目级 --all 生成五个 harness 的投影；--harnesses 增补指定投影
-#                                                  项目级默认 --entry-mode minimal（仅链接 route）；--entry-mode full 链接全部 9 个入口
-#                                                  项目级默认 --vendor-mode cas（仅提交瘦锁并从 CAS 只读水合）；--vendor-mode committed 入库全量 vendor
-#                                                  用户级 --all 探测并安装本机已有 harness
+# jstack：维护并安装 jstack marketplace（pstack / spec / flow；pstack-cursor 由 build 生成）。
+#   ./jstack install [--all] [--scope user|project] [--repo <dir>] [--dry-run] [--harnesses <a,b>] [--entry-mode minimal|full] [--vendor-mode cas|committed] [--with-pi-recommended|--no-pi-recommended]
 #   ./jstack refresh [--repo <dir> ...] [--user] [--dry-run] [--entry-mode minimal|full] [--vendor-mode cas|committed]
-#                                                  刷新项目 lock 中已有的接线（保留 lock 原模式，或显式切换）；--user 同时刷新本机 harness
-#   ./jstack hydrate [--repo <dir>] [--dry-run]    从全局 CAS 缓存只读水合 .jstack/vendor/ 并写入 <git-common-dir>/info/exclude
-#   ./jstack migrate-cas [--repo <dir>] [--dry-run] 将已提交 .jstack/vendor/ 的旧仓库无损迁移至 cas 瘦锁模式
-#   ./jstack release --check|--publish              验收主分支候选；--publish 验收后发布稳定版
+#   ./jstack hydrate [--repo <dir>] [--dry-run]     ./jstack migrate-cas [--repo <dir>] [--dry-run]
 #   ./jstack uninstall --scope project [--repo <dir>] [--dry-run] [--harnesses <a,b>]
-#   ./jstack install-pi [--with-pi-recommended]     安装 Pi package，并把 pstack agents 接到 ~/.pi/agent/agents（默认不装第三方包）
-#   ./jstack install-cursor                        把 pstack、spec、flow 复制到 ~/.cursor/plugins/local/
-#                                                  （Cursor 拒绝指向该目录之外的符号链接，所以只复制）
-#   ./jstack sync [插件 [ref]]                     拉取上游（不写插件就全部同步，ref 默认 main），然后 build
-#   ./jstack build                                 用 upstream/ + patches/（flow 用 src/flow）重建 plugins/，
-#                                                  并从 plugins/pstack 转换出 plugins/pstack-cursor
-#   ./jstack check [--smoke]                       校验构建产物、锁文件、Cursor 转换规则与残留、frontmatter、skill 依赖、manifest、Pi package、阶段表提供者、评测题；
-#                                                  --smoke 额外跑已安装 harness 的 headless smoke（需要模型和网络）
-#   ./jstack smoke [claude-code|pi|omp|cursor|codex|all]  跑真实 harness smoke；all 要求 Claude Code 和 Pi 通过
-#                                                  每条 headless 命令限时 JSTACK_SMOKE_TIMEOUT 秒（默认 600），超时先 TERM，10 秒后 KILL
-#   ./jstack eval [--samples N] [--jobs N] [--model M] [--max-nudges N]
-#                  [--group workflow|control|both] [--out-dir DIR] [--keep] [任务名...]
-#                                                  用 claude -p 跑 evals/tasks 的固定任务，衡量工作流本身（需要模型和网络）；
-#                                                  默认每组都跑：工作流组用项目级安装（门禁生效），对照组什么都不加载；
-#                                                  默认输出到 ${JSTACK_STATE_DIR:-~/.local/state/jstack/sessions} 同级的 evals/ 目录
-#   ./jstack eval list | --selftest [任务名...]    列出任务；不调模型地校验每个任务的 check（check 也会跑）
+#   ./jstack install-pi [--with-pi-recommended]     ./jstack install-cursor
+#   ./jstack sync [插件 [ref]]     ./jstack build    ./jstack release --check|--publish
+#   ./jstack check [--smoke]       ./jstack smoke [claude-code|pi|omp|cursor|codex|all]
+#   ./jstack eval [args...]        ./jstack eval list | --selftest [任务名...]
 #   ./jstack doctor [--json] [--no-fail] [--updates] [--repo <dir>]
-#                                                  只读列出安装状态；--updates 显式检查官方稳定版（会联网）
-#   ./jstack run <子命令> [...]                     读写运行凭据账本与 JSONL 事件日志（stage.sh 的主入口）
-#   ./jstack contract lock|unlock|status|check [...] 管理仓外契约锁与三路变更范围校验
-#   ./jstack verify [--repo <dir>] [-- <cmd> ...]   执行配置/锁定必检命令并签发纯树哈希回执
-#   ./jstack check-receipt [--repo <dir>] [--pre-push] 核对树哈希回执与推送提交树
-#   ./jstack pre-push install|uninstall|status [--repo <dir>] 管理 Git pre-push 物理门禁
-#   ./jstack runs [--repo <dir>] [--decision <text>] [--limit N] [--json] [--show <run-id>]
-#                                                  列出任务运行记录；完成和未完成的都有路径、证据与默认决定
-#   ./jstack report <run-id>                        按运行记录里的仓库重试发布已保存的收尾摘要
-#   ./jstack managed-export [--root <dir>] [--route] [--ticket-id ID ...] [--with-stage-tiers]
-#                                                     导出只读调查、XS/S/M/L/XL 路线或单 ticket 包给 Keel
-#   ./jstack tools export [--root <dir>] [--pretty]   导出阶段→工具 profile、profiles、harness 映射和内容摘要
-#   ./jstack tools resolve --stage <阶段>|--role <profile> --harness pi|claude-code
-#                          --inventory <JSON> [--allow-shell-fallback]
-#                                                  把能力解析为该 harness 的原生工具；缺工具时拒绝或列出降级
-#
-# upstream/<插件> 是上游原样副本，plugins/<插件> 是构建产物，两者都不要手改。
-# 要改 pstack 或 spec，就在 patches/<插件>/ 下加补丁；flow 没有上游，直接改 src/flow。
+#   ./jstack run|contract|verify|check-receipt|pre-push [...]
+#   ./jstack runs [...]            ./jstack report <run-id>
+#   ./jstack managed-export [...]  ./jstack tools export|resolve [...]
 set -euo pipefail
 export PYTHONDONTWRITEBYTECODE=1
-# 变量后紧跟中文标点时必须写成 ${VAR}：macOS 的 bash 3.2 在 UTF-8 locale 下会把标点的
-# 首字节算进变量名，`$PLUGIN，` 会报 "PLUGIN?: unbound variable"。
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 MARKETPLACE=jstack
 PLUGINS="pstack spec flow"
-# Cursor 版 pstack 不是独立的插件 key：build 从 plugins/pstack 转换生成，规则在 patches/pstack-cursor/。
 PSTACK_CURSOR=$ROOT/plugins/pstack-cursor
 PSTACK_CURSOR_PATCHES=$ROOT/patches/pstack-cursor
-WORK=$(mktemp -d)
-trap 'rm -rf "$WORK"' EXIT
+WORK=
 
+need_work() { [ -n "$WORK" ] || { WORK=$(mktemp -d); trap 'rm -rf "${WORK:-}"' EXIT; }; }
 die() { printf 'jstack: %s\n' "$*" >&2; exit 1; }
 say() { printf '%s\n' "$*"; }
 json_get() { sed -n "s/^[[:space:]]*\"$1\":[[:space:]]*\"\([^\"]*\)\".*/\1/p" "$2" | head -1; }
+load_mod() { local m; need_work; for m in "$@"; do [ -f "$ROOT/scripts/$m" ] || die "缺少模块：$ROOT/scripts/$m"; source "$ROOT/scripts/$m"; done; }
 
-# 切换到插件 $1：设置它的上游仓库、上游路径、只取哪些文件（PICK，空表示整个路径）和本地目录。
 use_plugin() {
 	PLUGIN=$1 PICK= OWN= MANIFEST=.claude-plugin/plugin.json
-	VENDOR="$ROOT/upstream/$PLUGIN"
-	LOCK="$ROOT/upstream/$PLUGIN.lock.json"
+	VENDOR="$ROOT/upstream/$PLUGIN"; LOCK="$ROOT/upstream/$PLUGIN.lock.json"
 	case $PLUGIN in
-	pstack)
-		# Cursor 版 pstack 不再单独同步：build 从这棵 Claude 树转换生成 plugins/pstack-cursor。
-		UPSTREAM_REPO=https://github.com/cursor/plugins.git
-		UPSTREAM_PATH=harness/pstack/claude-code
-		;;
+	pstack) UPSTREAM_REPO=https://github.com/cursor/plugins.git; UPSTREAM_PATH=harness/pstack/claude-code ;;
 	spec)
-		# 只取需求澄清、任务拆解的 5 个 skill（grill-with-docs 到 handoff），加上它们运行时要用的：
-		# grilling 到 prototype 由它们通过 Skill 工具调用（check 会核对），setup-matt-pocock-skills
-		# 是 to-spec、to-tickets、wayfinder 要求先运行的配置。实现由 flow 的 execute 阶段编排，所以不取
-		# implement、implement-spec 这类实现编排。增删时同步改 patches/spec/0001 里的 skills 清单。
-		UPSTREAM_REPO=https://github.com/mattpocock/skills.git
-		UPSTREAM_PATH=.
+		UPSTREAM_REPO=https://github.com/mattpocock/skills.git; UPSTREAM_PATH=.
 		PICK="LICENSE
-			skills/engineering/grill-with-docs
-			skills/engineering/to-spec
-			skills/engineering/to-tickets
-			skills/engineering/wayfinder
-			skills/productivity/handoff
-			skills/productivity/grilling
-			skills/engineering/domain-modeling
-			skills/engineering/research
-			skills/engineering/prototype
+			skills/engineering/grill-with-docs skills/engineering/to-spec skills/engineering/to-tickets
+			skills/engineering/wayfinder skills/productivity/handoff skills/productivity/grilling
+			skills/engineering/domain-modeling skills/engineering/research skills/engineering/prototype
 			skills/engineering/setup-matt-pocock-skills"
 		;;
-	flow)
-		# jstack 自己的插件，没有上游：源码在 src/flow，版本基数取它自己的 plugin.json。
-		OWN=1 VENDOR="$ROOT/src/$PLUGIN" LOCK="$ROOT/src/$PLUGIN/.claude-plugin/plugin.json"
-		;;
-	*) die "没有插件 ${PLUGIN}，可选：${PLUGINS}（pstack-cursor 由 build 从 pstack 转换生成）" ;;
+	flow) OWN=1 VENDOR="$ROOT/src/$PLUGIN" LOCK="$ROOT/src/$PLUGIN/.claude-plugin/plugin.json" ;;
+	*) die "没有插件 ${PLUGIN}，可选：${PLUGINS}" ;;
 	esac
-	PATCHES="$ROOT/patches/$PLUGIN"
-	OUT="$ROOT/plugins/$PLUGIN"
+	PATCHES="$ROOT/patches/$PLUGIN"; OUT="$ROOT/plugins/$PLUGIN"
 }
 
-# 用可用的 sha256 工具对 stdin 求摘要，输出完整行。
 sha256_stdin() {
-	if command -v sha256sum >/dev/null 2>&1; then
-		sha256sum
-	elif command -v shasum >/dev/null 2>&1; then
-		shasum -a 256
-	else
-		die "需要 sha256sum 或 shasum"
-	fi
+	if command -v sha256sum >/dev/null 2>&1; then sha256sum; elif command -v shasum >/dev/null 2>&1; then shasum -a 256; else die "需要 sha256sum 或 shasum"; fi
 }
 
-# 目录 $1 的内容哈希，文件路径和内容都算在内；其余参数是额外的 find 过滤条件。
 tree_hash() {
-	local dir=$1 list_dir list sum_cmd
+	local dir=$1 list_dir list sum_cmd rc
 	shift
-	list_dir=${WORK:-${TMPDIR:-/tmp}}
-	list_dir=${list_dir%/}
+	list_dir=${WORK:-${TMPDIR:-/tmp}}; list_dir=${list_dir%/}
 	list=$(mktemp "$list_dir/tree-hash.XXXXXX") || return 1
-	if ! (cd "$dir" && find . -type f ! -name .DS_Store ! -path '*/node_modules/*' ! -path '*/__pycache__/*' ! -name '*.pyc' "$@" -print0 |
-		LC_ALL=C sort -z) >"$list"; then
-		rm -f "$list"
-		return 1
-	fi
-	if [ ! -s "$list" ]; then
-		rm -f "$list"
-		printf '' | sha256_stdin | awk '{print $1}'
-		return
-	fi
-	if command -v sha256sum >/dev/null 2>&1; then
-		sum_cmd="sha256sum"
-	elif command -v shasum >/dev/null 2>&1; then
-		sum_cmd="shasum -a 256"
-	else
-		rm -f "$list"
-		die "需要 sha256sum 或 shasum"
-	fi
-	if [ "$sum_cmd" = sha256sum ]; then
-		(cd "$dir" && xargs -0 sha256sum <"$list" | sha256sum | awk '{print $1}')
-	else
-		(cd "$dir" && xargs -0 shasum -a 256 <"$list" | shasum -a 256 | awk '{print $1}')
-	fi
-	local rc=$?
-	rm -f "$list"
-	return "$rc"
+	if ! (cd "$dir" && find . -type f ! -name .DS_Store ! -path '*/node_modules/*' ! -path '*/__pycache__/*' ! -name '*.pyc' "$@" -print0 | LC_ALL=C sort -z) >"$list"; then rm -f "$list"; return 1; fi
+	if [ ! -s "$list" ]; then rm -f "$list"; printf '' | sha256_stdin | awk '{print $1}'; return; fi
+	if command -v sha256sum >/dev/null 2>&1; then sum_cmd="sha256sum"; elif command -v shasum >/dev/null 2>&1; then sum_cmd="shasum -a 256"; else rm -f "$list"; die "需要 sha256sum 或 shasum"; fi
+	if [ "$sum_cmd" = sha256sum ]; then (cd "$dir" && xargs -0 sha256sum <"$list" | sha256sum | awk '{print $1}'); else (cd "$dir" && xargs -0 shasum -a 256 <"$list" | shasum -a 256 | awk '{print $1}'); fi
+	rc=$?; rm -f "$list"; return "$rc"
 }
 
-for _jstack_mod in jstack-build.sh jstack-smoke.sh jstack-doctor.sh jstack-check.sh; do
-	[ -f "$ROOT/scripts/$_jstack_mod" ] || die "缺少模块：$ROOT/scripts/$_jstack_mod"
-	source "$ROOT/scripts/$_jstack_mod"
-done
-unset _jstack_mod
+project_install_tool() { python3 -I -B "$ROOT/scripts/project-install.py" "$@"; }
+repo_config_errors() { python3 -IB "$ROOT/src/flow/skills/route/config.py" validate-repo "$1"; }
+user_config_errors() { python3 -IB "$ROOT/src/flow/skills/route/config.py" validate-user ${1:+"$1"}; }
 
-# 仓库级配置（.jstack/config.json，ADR-0006）：校验当前仓库的配置，并在临时仓库里验证 hooks 与 stage.sh 的行为。
-repo_config_errors() {
-	local root=$1 cfg=$1/.jstack/config.json f p re rows out st rc=0
-	[ -f "$cfg" ] || return 0
-	if ! jq -e 'type == "object"' "$cfg" >/dev/null 2>&1; then
-		echo "不是合法的 JSON 对象"
-		return 1
-	fi
-	out=$(jq -r '
-		(if has("models") then "仓库级不能有 models：模型只在用户级配置" else empty end),
-		(if has("providers") then "仓库级不能有 providers：模型只在用户级配置" else empty end),
-		(if has("api_key") then "仓库级不能有 api_key" else empty end),
-		(if has("install") or has("scope") then "仓库级不能有 install 或 scope" else empty end),
-		(if (.tracker.type? != null) and ((.tracker.type | type) != "string" or ((.tracker.type == "github" or .tracker.type == "local") | not)) then "tracker.type 只能是 github 或 local" else empty end),
-		(if (.verify.command? != null) and ((.verify.command | type) != "string") then "verify.command 必须是字符串" else empty end),
-		(if (.verify.timeout_s? != null) and (((.verify.timeout_s | type) != "number") or (.verify.timeout_s <= 0)) then "verify.timeout_s 必须是正数" else empty end),
-		(if (.memory? != null) and ((.memory | type) != "object") then "memory 必须是对象" else empty end),
-		(if (.memory | type) == "object" and (.memory.gbrain? != null) and ((.memory.gbrain | type) != "boolean") then "memory.gbrain 必须是布尔值" else empty end),
-		(if (.domain_docs? != null) and ((.domain_docs | type) != "object") then "domain_docs 必须是对象" else empty end),
-		(if (.domain_docs | type) == "object" and (.domain_docs.adr? != null) and (((.domain_docs.adr | type) != "string") or (.domain_docs.adr == "")) then "domain_docs.adr 必须是非空字符串" else empty end),
-		(if (.domain_docs | type) == "object" and (.domain_docs.adr_max? != null) and (((.domain_docs.adr_max | type) != "number") or (.domain_docs.adr_max <= 0) or ((.domain_docs.adr_max | floor) != .domain_docs.adr_max)) then "domain_docs.adr_max 必须是正整数" else empty end),
-		(if (.stages_file? != null) and ((.stages_file | type) != "string") then "stages_file 必须是字符串" else empty end)
-	' "$cfg") || rc=1
-	if [ -n "$out" ]; then
-		printf '%s\n' "$out"
-		rc=1
-	fi
-	f=$(jq -r 'if (.domain_docs | type) == "object" then (.domain_docs.adr // empty) else empty end' "$cfg") || rc=1
-	if [ -n "$f" ]; then
-		if ! python3 -IB - "$root" "$f" <<'PY' >/dev/null
-from pathlib import Path
-import sys
-
-root = Path(sys.argv[1]).resolve(strict=True)
-raw = Path(sys.argv[2])
-target = (raw if raw.is_absolute() else root / raw).resolve(strict=False)
-try:
-    target.relative_to(root)
-except ValueError:
-    raise SystemExit(1)
-PY
-		then
-			echo "domain_docs.adr 不能越出仓库根目录：$f"
-			rc=1
-		fi
-	fi
-	f=$(jq -r '.stages_file // empty' "$cfg") || rc=1
-	if [ -n "$f" ]; then
-		p=$(python3 -IB - "$root" "$f" <<'PY'
-from pathlib import Path
-import sys
-
-root = Path(sys.argv[1]).resolve(strict=True)
-raw = Path(sys.argv[2])
-target = (raw if raw.is_absolute() else root / raw).resolve(strict=False)
-try:
-    target.relative_to(root)
-except ValueError:
-    raise SystemExit(1)
-print(target)
-PY
-		) || {
-			echo "stages_file 不能越出仓库根目录：$f"
-			p=
-			rc=1
-		}
-		if [ -z "$p" ]; then
-			:
-		elif [ ! -f "$p" ]; then
-			echo "stages_file 指向的文件不存在：$p"
-			rc=1
-		else
-			if ! out=$(python3 -IB "$ROOT/src/flow/skills/route/stage_table.py" validate "$p" --require-stage execute 2>&1); then
-				printf '%s\n' "$out"
-				rc=1
-			fi
-		fi
-	fi
-	return $rc
-}
-
-# 用户级配置（${JSTACK_USER_CONFIG:-~/.jstack/config.json}）：校验 JSON 与 memory 字段，忽略历史遗留的 models/budget。
-user_config_errors() {
-	local cfg=${1:-${JSTACK_USER_CONFIG:-$HOME/.jstack/config.json}} out rc=0
-	[ -f "$cfg" ] || return 0
-	if ! jq -e 'type == "object"' "$cfg" >/dev/null 2>&1; then
-		echo "不是合法的 JSON 对象"
-		return 1
-	fi
-	out=$(jq -r '
-		(if (.memory? != null) and ((.memory | type) != "object") then "memory 必须是对象" else empty end),
-		(if (.memory | type) == "object" and (.memory.gbrain? != null) and ((.memory.gbrain | type) != "boolean") then "memory.gbrain 必须是布尔值" else empty end)
-	' "$cfg") || rc=1
-	if [ -n "$out" ]; then
-		printf '%s\n' "$out"
-		rc=1
-	fi
-	return $rc
-}
-# 核对 route/SKILL.md 体积预算（<= 8192 字节）与子命令单一事实源（#143 E4）。
-check_route_budget() {
-	local route="$ROOT/src/flow/skills/route" hook="$ROOT/src/flow/hooks/prompt.sh"
-	local skill="$route/SKILL.md" cmds="$route/commands.txt" stage="$route/stage.sh" bytes fm_bytes
-	[ -f "$skill" ] || { say "✗ 缺少 $skill"; return 1; }
-	bytes=$(wc -c <"$skill" | tr -d ' ')
-	if [ "$bytes" -gt 8192 ]; then
-		say "✗ route/SKILL.md 超出上下文预算：${bytes} > 8192 字节，把细节移到 reference.md"
-		return 1
-	fi
-	fm_bytes=$(awk 'BEGIN{in_fm=0} /^---$/{in_fm++; if(in_fm==2){print; exit}} in_fm>=1{print}' "$skill" | wc -c | tr -d ' ')
-	if [ "$fm_bytes" -gt 400 ]; then
-		say "✗ route/SKILL.md YAML frontmatter 超出常驻预算：${fm_bytes} > 400 字节"
-		return 1
-	fi
-	[ -f "$cmds" ] || { say "✗ 缺少子命令单一事实源：$cmds"; return 1; }
-	if ! grep -qF 'commands.txt' "$stage" || ! grep -qF 'commands.txt' "$hook"; then
-		say "✗ stage.sh 或 prompt.sh 未引用 commands.txt 单一事实源"
-		return 1
-	fi
-	say "✓ route/SKILL.md 体积符合预算（正文 ${bytes} / 8192 字节，frontmatter ${fm_bytes} / 400 字节）且子命令单一来源完整"
-}
-
-# 核对本仓 dogfood 安装的 .jstack/vendor 与当前 plugins/ 构建树是否一致（#147）。
-check_dogfood_vendor() {
-	local vendor="$ROOT/.jstack/vendor" p drifted="" built_hash vendor_hash
-	[ -d "$vendor/plugins" ] || return 0
-	for p in $PLUGINS; do
-		if [ ! -d "$ROOT/plugins/$p" ] || [ ! -d "$vendor/plugins/$p" ]; then
-			drifted="${drifted}${drifted:+, }plugins/$p"
-			continue
-		fi
-		built_hash=$(tree_hash "$ROOT/plugins/$p") || return 1
-		vendor_hash=$(tree_hash "$vendor/plugins/$p") || return 1
-		if [ "$built_hash" != "$vendor_hash" ]; then
-			drifted="${drifted}${drifted:+, }plugins/$p"
-		fi
-	done
-	if [ ! -f "$ROOT/.claude-plugin/marketplace.json" ] ||
-		[ ! -f "$vendor/.claude-plugin/marketplace.json" ] ||
-		! cmp -s "$ROOT/.claude-plugin/marketplace.json" "$vendor/.claude-plugin/marketplace.json"; then
-		drifted="${drifted}${drifted:+, }marketplace.json"
-	fi
-	if [ -n "$drifted" ]; then
-		say "✗ dogfood .jstack/vendor 与当前 plugins/ 构建树不一致（${drifted}）；运行 ./jstack refresh --repo . 刷新"
-		return 1
-	fi
-	say "✓ dogfood .jstack/vendor 与当前 plugins/ 构建树一致"
-}
-
-# tests/ 里每个测试文件（含子目录）都要被本脚本的 check 跑到：有文件没在非注释行里按路径引用就失败，
-# 防止测试悄悄掉出门禁（#136）。注释里提到不算；tests/ 下不放非测试的 .sh/.py，放了就要在这里按路径引用。
 check_tests_wired() {
-	local f rel body line tok first runner found missing=0 opts=$-
 	[ -d "$ROOT/tests" ] || { say "✗ 找不到 $ROOT/tests，无法核对测试接线"; return 1; }
-	# 只看 cmd_check 函数体里真正执行测试的行：跳过整行注释和行尾注释（空白后的 # 词之后都算注释），
-	# 跳过 shell 关键字（if/then/command/…）之后第一个词不是解释器（bash/sh/python/node）的行——
-	# echo/printf/cat/test/env 这类只打印、只判断或换层调用的行不算接入；解释器必须写在行首可见位置，
-	# 包一层 env 或函数就查不出来，这不是执行证明。
-	# 路径必须是完整的词：行里要出现 "$ROOT/tests/…" 这样的绝对路径，后面跟空白、; ) > 等边界；
-	# 只写 tests/a.sh 的相对路径、tests/a.sh.bak 这样的更长路径都不算引用了 tests/a.sh。
-	# 管道会踩 pipefail（grep -q 提前退出让前面的进程收到 SIGPIPE），所以先落到变量里再用 here-string。
-	func= started=0 depth=0
-	while IFS= read -r line; do
-		if [ "$started" -eq 0 ]; then
-			if [ "$line" = "cmd_check() {" ]; then started=1; func=$line; depth=1; fi
-			continue
-		fi
-		func="$func
-$line"
-		sq=0 dq=0 esc=0 i=0
-		while [ "$i" -lt "${#line}" ]; do
-			ch=${line:i:1}
-			if [ "$esc" -eq 1 ]; then esc=0
-			elif [ "$ch" = "\\" ]; then esc=1
-			elif [ "$ch" = '"' ] && [ "$sq" -eq 0 ]; then dq=$((1 - dq))
-			elif [ "$ch" = "'" ] && [ "$dq" -eq 0 ]; then sq=$((1 - sq))
-			elif [ "$sq" -eq 0 ] && [ "$dq" -eq 0 ]; then
-				if [ "$ch" = "{" ]; then depth=$((depth + 1))
-				elif [ "$ch" = "}" ]; then depth=$((depth - 1))
-				fi
-			fi
-			i=$((i + 1))
-		done
-		[ "$depth" -le 0 ] && break
-	done <"$ROOT/jstack"
-	[ -n "$func" ] || { say "✗ 在 $ROOT/jstack 里找不到 cmd_check 函数，无法核对测试接线"; return 1; }
-	# 注释按引号外的 # 判断：路径里带 # 的文件名（"valid # name.py"）不能被当成注释截断。
-	body=$(
-		depth=0 n=0
-		printf '%s\n' "$func" | while IFS= read -r line; do
-			n=$((n + 1))
-			# 嵌套定义的函数只有被调用才算接入；静态核对按“不算”处理（口径见 gates.md）。
-			if [ "$depth" -gt 0 ]; then
-				# 按引号外、注释前的花括号配平算嵌套深度：函数体里的代码块也带 }，只看行尾会把块尾当成函数尾。
-				sq=0 dq=0 esc=0 i=0 ob=0 cb=0 prev=" "
-				while [ "$i" -lt "${#line}" ]; do
-					ch=${line:i:1}
-					if [ "$esc" -eq 1 ]; then esc=0
-					elif [ "$ch" = "\\" ]; then esc=1
-					elif [ "$ch" = '"' ] && [ "$sq" -eq 0 ]; then dq=$((1 - dq))
-					elif [ "$ch" = "'" ] && [ "$dq" -eq 0 ]; then sq=$((1 - sq))
-					elif [ "$sq" -eq 0 ] && [ "$dq" -eq 0 ]; then
-						if [ "$ch" = "{" ]; then ob=$((ob + 1))
-						elif [ "$ch" = "}" ]; then cb=$((cb + 1))
-						elif [ "$ch" = "#" ]; then
-							if [ "$prev" = " " ] || [ "$prev" = "	" ] || [ "$prev" = ";" ] ||
-								[ "$prev" = "&" ] || [ "$prev" = "|" ] || [ "$prev" = "<" ] || [ "$prev" = ">" ]; then
-								i=${#line}
-							fi
-						fi
-					fi
-					prev=$ch
-					i=$((i + 1))
-				done
-				depth=$((depth + ob - cb))
-				[ "$depth" -lt 0 ] && depth=0
-				continue
-			fi
-			if [ "$n" -gt 1 ] && grep -Eq '^[[:space:]]*(function[[:space:]]+[A-Za-z_][A-Za-z0-9_]*[[:space:]]*\{|[A-Za-z_][A-Za-z0-9_]*[[:space:]]*\(\)[[:space:]]*\{)([[:space:]]*#.*)?$' <<<"$line"; then
-				depth=1
-				continue
-			fi
-			out= sq=0 dq=0 prev=" " i=0
-			while [ "$i" -lt "${#line}" ]; do
-				ch=${line:i:1}
-				if [ "$ch" = '"' ]; then
-					[ "$sq" -eq 1 ] || dq=$((1 - dq))
-				elif [ "$ch" = "'" ]; then
-					[ "$dq" -eq 1 ] || sq=$((1 - sq))
-				elif [ "$ch" = "#" ] && [ "$sq" -eq 0 ] && [ "$dq" -eq 0 ]; then
-					if [ "$prev" = " " ] || [ "$prev" = "	" ] || [ "$prev" = ";" ] || [ "$prev" = "&" ] ||
-						[ "$prev" = "|" ] || [ "$prev" = "(" ] || [ "$prev" = ")" ] || [ "$prev" = "<" ] || [ "$prev" = ">" ]; then
-						break
-					fi
-				fi
-				out=$out$ch
-				prev=$ch
-				i=$((i + 1))
-			done
-			if [ "${out#*tests/}" != "$out" ]; then printf '%s\n' "$out"; fi
-		done
-	)
-	while IFS= read -r f; do
-		rel=${f#"$ROOT"/}
-		found=0
-		while IFS= read -r line; do
-			set -f
-			first=1
-			runner=0
-			for tok in $line; do
-				tok=${tok//\"/}
-				tok=${tok//\'/}
-				if [ "$first" -eq 1 ]; then
-					case $tok in
-					if | then | elif | else | while | until | do | ! | { | command | builtin | exec | time) continue ;;
-					esac
-					case $tok in *-*) break ;; esac
-					case $tok in
-					bash | /bin/bash | /usr/bin/bash | */bash | sh | /bin/sh | */sh | python | python[0-9] | python[0-9].[0-9] | python[0-9].[0-9][0-9] | */python | */python[0-9] | */python[0-9].[0-9] | */python[0-9].[0-9][0-9] | node | /usr/bin/node | */node) runner=1 ;;
-					esac
-					break
-				fi
-			done
-			case $opts in *f*) set -f ;; *) set +f ;; esac
-			[ "$runner" -eq 1 ] || continue
-			normalized=${line//\"/}
-			normalized=${normalized//\'/}
-			# 路径必须是独立 token：只有空白和 shell 元字符算边界，~ , : % 等都是文件名字符。
-			probe=${normalized//[;|&()<>]/ }
-			probe=${probe//	/ }
-			case " $probe " in
-			*" \$ROOT/$rel "*) found=1 ;;
-			esac
-			[ "$found" -eq 1 ] && break
-		done <<<"$body"
-		if [ "$found" -eq 0 ]; then
-			say "✗ $rel 没有被 ./jstack check 执行"
-			missing=1
-		fi
-	done < <(find "$ROOT/tests" -type f \( -name '*.sh' -o -name '*.py' \) | sort)
-	[ "$missing" -eq 0 ] && say "✓ tests/ 下的测试文件全部接入 ./jstack check"
-	return "$missing"
-}
-
-# bash 3.2 的两个坑，只在执行到那一行时才炸，开发机不一定复现，所以静态扫一遍：
-# 1. 变量后紧跟中文标点：UTF-8 locale 下把标点的首字节算进变量名，报 "VAR?: unbound variable"。
-# 2. local/declare 同一行里后一个赋值引用前一个：bash 3.2 先声明再赋值，前一个还是空的
-#    （set -u 下直接报 unbound），要拆成两行。
-check_shell_locale() {
-	local hits
-	if hits=$(python3 -I - "$ROOT" 2>&1 <<'PY'
+	python3 -I - "$ROOT" <<'PY'
 import pathlib, re, sys
-
-root = pathlib.Path(sys.argv[1])
-files = [root / "jstack"]
-for pattern in ("src/**/*.sh", "patches/**/*.sh", "tests/*.sh", "evals/*.sh", "scripts/*.sh"):
-    files += sorted(root.glob(pattern))
-locale = re.compile(rb"\$[A-Za-z_][A-Za-z0-9_]*[^\x00-\x7F]")
-decl = re.compile(r"^\s*(?:local|declare)\s+(.*)$")
-assign = re.compile(r"(?<![A-Za-z0-9_$])([A-Za-z_][A-Za-z0-9_]*)=(\"(?:[^\"\\]|\\.)*\"|'[^']*'|\S*)")
-bad = 0
-for path in files:
-    if not path.is_file():
+root, rc = pathlib.Path(sys.argv[1]), 0
+jpath = root / "jstack"
+func, started, depth = [], False, 0
+for line in jpath.read_text(encoding="utf-8", errors="replace").splitlines():
+    if not started:
+        if line == "cmd_check() {": started, depth = True, 1; func.append(line)
         continue
-    for number, raw in enumerate(path.read_bytes().split(b"\n"), 1):
-        if raw.lstrip().startswith(b"#"):
-            continue
-        text = raw.decode("utf-8", "replace")
-        problem = "\$VAR 紧跟中文标点" if locale.search(raw) else ""
-        decl_line = decl.match(text)
-        if decl_line:
-            names = []
-            for match in assign.finditer(decl_line.group(1)):
-                name, rhs = match.group(1), match.group(2)
-                if any(re.search(r"\$\{?" + re.escape(prev) + r"(?![A-Za-z0-9_])", rhs) for prev in names):
-                    problem = problem or "local 同一行引用先声明的变量"
-                    break
-                names.append(name)
-        if problem:
-            print(f"{path.relative_to(root)}:{number}: {problem}：{text.strip()}")
-            bad += 1
-sys.exit(1 if bad else 0)
+    func.append(line); sq = dq = esc = 0
+    for ch in line:
+        if esc: esc = 0
+        elif ch == "\\": esc = 1
+        elif ch == '"' and not sq: dq ^= 1
+        elif ch == "'" and not dq: sq ^= 1
+        elif not sq and not dq: depth += (1 if ch == "{" else (-1 if ch == "}" else 0))
+    if depth <= 0: break
+if not func: print(f"✗ 在 {jpath} 里找不到 cmd_check 函数，无法核对测试接线"); sys.exit(1)
+nested = re.compile(r"^\s*(?:function\s+[A-Za-z_]\w*\s*\{|[A-Za-z_]\w*\s*\(\)\s*\{)(?:\s*#.*)?$")
+kw = {"if", "then", "elif", "else", "while", "until", "do", "!", "{", "command", "builtin", "exec", "time"}
+runner_re = re.compile(r"^(?:.*/)?(?:bash|sh|node|python(?:\d(?:\.\d{1,2})?)?)$")
+def strip_comment(ln, track_esc=False):
+    sq = dq = esc = 0; prev = " "; out = []
+    for ch in ln:
+        if track_esc and esc: esc = 0
+        elif track_esc and ch == "\\": esc = 1
+        elif ch == '"' and not sq: dq ^= 1
+        elif ch == "'" and not dq: sq ^= 1
+        elif ch == "#" and not sq and not dq and prev in " \t;|&()<>": break
+        out.append(ch); prev = ch
+    return "".join(out)
+body, d = [], 0
+for idx, line in enumerate(func[1:], 1):
+    if d > 0:
+        sq = dq = esc = 0; prev = " "; part = strip_comment(line, True)
+        for ch in part:
+            if esc: esc = 0
+            elif ch == "\\": esc = 1
+            elif ch == '"' and not sq: dq ^= 1
+            elif ch == "'" and not dq: sq ^= 1
+            elif not sq and not dq: d += (1 if ch == "{" else (-1 if ch == "}" else 0))
+        d = max(0, d); continue
+    if nested.match(line): d = 1; continue
+    out = strip_comment(line)
+    if "tests/" in out: body.append(out)
+for f in sorted(p for p in (root / "tests").rglob("*") if p.is_file() and p.suffix in (".sh", ".py")):
+    rel, found = f.relative_to(root).as_posix(), False
+    for line in body:
+        runner = False
+        for raw_tok in line.split():
+            tok = raw_tok.replace('"', "").replace("'", "")
+            if tok in kw: continue
+            if "-" not in tok and runner_re.match(tok): runner = True
+            break
+        if not runner: continue
+        probe = re.sub(r"[;|&()<>\t]", " ", line.replace('"', "").replace("'", ""))
+        if f" $ROOT/{rel} " in f" {probe} ": found = True; break
+    if not found: print(f"✗ {rel} 没有被 ./jstack check 执行"); rc = 1
+if not rc: print("✓ tests/ 下的测试文件全部接入 ./jstack check")
+sys.exit(rc)
 PY
-	); then
-		say "✓ shell 脚本里没有 bash 3.2 的两个坑（\$VAR 紧跟中文标点、local 同行交叉引用）"
-		return 0
-	fi
-	say "✗ shell 脚本里有 bash 3.2 不吃写法："
-	printf '%s\n' "$hits" | head -20 | sed 's/^/  /'
-	say "  \$VAR 紧跟中文标点改成 \${VAR}；local 同行交叉引用拆成两行"
-	return 1
 }
 
 cmd_check() {
-	local rc=0 p hits failed= smoke= hooks_rel=
-	while [ $# -gt 0 ]; do
-		case $1 in
-		--smoke) smoke=1; shift ;;
-		*) die "未知参数：$1（可用 --smoke）" ;;
-		esac
-	done
-	for p in $PLUGINS; do
-		use_plugin "$p"
-		build_into "$WORK/check/$p"
-		if diff -rq -x node_modules "$WORK/check/$p" "$OUT" >"$WORK/diff" 2>&1 &&
-			diff <(cd "$WORK/check/$p" && find . -type f -perm -u+x ! -path '*/node_modules/*' | sort) \
-				<(cd "$OUT" && find . -type f -perm -u+x ! -path '*/node_modules/*' | sort) >/dev/null; then
-			say "✓ plugins/$PLUGIN 与 upstream/ 加 patches/ 的构建结果一致（$(json_get version "$OUT/$MANIFEST")）"
-		else
-			say "✗ plugins/$PLUGIN 与构建结果不一致：可能被手改过，或改了补丁后没有运行 ./jstack build"
-			sed 's/^/  /' "$WORK/diff" | head -20
-			rc=1
-		fi
-		# 锁文件记着 sync 写入时副本的内容哈希。对不上，说明副本被手改过，或者不是用 sync 更新的。
-		if [ -n "$OWN" ]; then
-			say "- $PLUGIN 没有上游，跳过锁文件校验"
-		elif [ "$(json_get tree "$LOCK")" = "$(tree_hash "$VENDOR")" ]; then
-			say "✓ upstream/$PLUGIN 与锁文件一致（$(json_get version "$LOCK") @ $(json_get sha "$LOCK" | cut -c1-7)）"
-		else
-			say "✗ upstream/$PLUGIN 与 upstream/$PLUGIN.lock.json 记录的内容对不上：副本只能由 ./jstack sync 写入"
-			rc=1
-		fi
-		# 只检查跨宿主的上游脚本。flow 自己维护各宿主的原生安装入口。
-		if [ -n "$OWN" ]; then
-			:
-		elif hits=$(grep -rnIE '(\$HOME|~)/\.cursor/|agent-transcripts' --exclude='*.md' --exclude-dir=node_modules "$OUT"); then
-			say "✗ plugins/$PLUGIN 的脚本里还有写死的 Cursor 路径，需要补丁："
-			printf '%s\n' "$hits" | sed "s|$ROOT/||; s/^/  /" | head -20
-			rc=1
-		else
-			say "✓ plugins/$PLUGIN 的脚本里没有写死的 Cursor 路径"
-		fi
-		# frontmatter 由 Claude Code 自己解析，也不经过 adapter。不认识的键会被静默忽略，claude plugin validate
-		# 也不报，例如 Cursor 的 is_background。名单取自 https://code.claude.com/docs/en/claude-directory，
-		# 插件 agent 会忽略的 permissionMode、hooks、mcpServers、initialPrompt 不在名单里。
-		# skill 名单多放了 icon 和 color：它们是 Cursor 界面用的，Claude Code 忽略了也不影响行为。
-		# pstack 的 skill 在 skills/<名字>/，spec 沿用上游的 skills/<分类>/<名字>/。
-		hits=$(
-			fm_unknown_keys 'name|description|when_to_use|argument-hint|arguments|disable-model-invocation|user-invocable|allowed-tools|disallowed-tools|model|effort|context|agent|background|hooks|paths|shell|metadata|license|compatibility|icon|color' \
-				"$OUT"/skills/*/SKILL.md "$OUT"/skills/*/*/SKILL.md
-			fm_unknown_keys 'name|description|tools|disallowedTools|model|maxTurns|autoCompactWindow|skills|memory|background|effort|isolation|color|omitClaudeMd|experimental' \
-				"$OUT"/agents/*.md
-		)
-		bad_yaml=$(fm_plain_colon "$OUT"/skills/*/SKILL.md "$OUT"/skills/*/*/SKILL.md)
-		if [ -n "$bad_yaml" ]; then
-			say "✗ plugins/$PLUGIN 的 frontmatter 有未加引号又含「: 」的值，Cursor 加载器会丢掉整个 skill，需要加引号："
-			printf '%s\n' "$bad_yaml" | sed 's/^/  /' | head -10
-			rc=1
-		fi
-		if [ -n "$hits" ]; then
-			say "✗ plugins/$PLUGIN 的 frontmatter 里有 Claude Code 不认识的键，会被静默忽略，需要补丁："
-			printf '%s\n' "$hits" | sed 's/^/  /' | head -20
-			rc=1
-		else
-			say "✓ plugins/$PLUGIN 的 skill 和 agent frontmatter 都是 Claude Code 认识的键"
-		fi
-		# spec 只收了上游的一部分 skill。收录的 skill 写着 'Call the Skill tool ... "<名字>"' 时，
-		# 被调用的 skill 也必须加载得到：在 skills/<名字>/ 下，或者列在 plugin.json 的 skills 里。
-		hits=$(grep -rhoE 'Skill tool[^.]*' --include='*.md' "$OUT" | grep -oE '"[a-z0-9-]+"' | tr -d '"' | sort -u |
-			while read -r s; do
-				[ -f "$OUT/skills/$s/SKILL.md" ] || grep -qE "\"\./skills/([^\"]*/)?$s\"" "$OUT/.claude-plugin/plugin.json" || echo "$s"
-			done || true)
-		if [ -n "$hits" ]; then
-			say "✗ plugins/$PLUGIN 里的 skill 要调用这些 skill，但插件没有收录：$(echo $hits)"
-			rc=1
-		else
-			say "✓ plugins/$PLUGIN 里的 skill 调用的 skill 都已收录"
-		fi
-		# spec/flow 同时发布给 Claude Code 和 Cursor：Cursor 清单的 name/version 必须与 Claude 清单一致。
-		if [ "$MANIFEST" != .cursor-plugin/plugin.json ] && [ -f "$OUT/.cursor-plugin/plugin.json" ]; then
-			hits=
-			[ "$(json_get name "$OUT/.cursor-plugin/plugin.json")" = "$PLUGIN" ] || hits="name"
-			[ "$(json_get version "$OUT/.cursor-plugin/plugin.json")" = "$(json_get version "$OUT/$MANIFEST")" ] ||
-				hits="${hits:+$hits, }version"
-			grep -q '"skills"[[:space:]]*:' "$OUT/.cursor-plugin/plugin.json" || hits="${hits:+$hits, }skills"
-			# flow 的 Cursor 清单声明自己的 hooks 文件（Cursor 原生事件和协议，不复用 Claude 的 hooks.json）。
-			if grep -q '"hooks"[[:space:]]*:' "$OUT/.cursor-plugin/plugin.json"; then
-				hooks_rel=$(json_get hooks "$OUT/.cursor-plugin/plugin.json")
-				if [ ! -f "$OUT/$hooks_rel" ]; then
-					hits="${hits:+$hits, }hooks 文件不存在"
-				elif ! jq -e '
-					(.version == 1) and
-					(.hooks | has("beforeShellExecution") or has("preToolUse") | not) and
-					((.hooks.beforeSubmitPrompt // []) | length == 1) and
-					((.hooks.stop // []) | length == 1)
-				' "$OUT/$hooks_rel" >/dev/null 2>&1; then
-					hits="${hits:+$hits, }hooks 事件不完整"
-				fi
-			fi
-			# spec 的两个 manifest 都列了 10 个 skill 路径，增删时不能只改一边。
-			if grep -q '"skills"[[:space:]]*:' "$OUT/$MANIFEST"; then
-				diff <(grep -o '"\./skills/[^"]*"' "$OUT/$MANIFEST" | sort) \
-					<(grep -o '"\./skills/[^"]*"' "$OUT/.cursor-plugin/plugin.json" | sort) >/dev/null ||
-					hits="${hits:+$hits, }skills 列表不一致"
-			fi
-			if [ -n "$hits" ]; then
-				say "✗ plugins/$PLUGIN 的 Cursor manifest 不完整：${hits}"
-				rc=1
-			else
-				say "✓ plugins/$PLUGIN 的 Cursor manifest 与 Claude manifest 一致（$(json_get version "$OUT/.cursor-plugin/plugin.json")）"
-			fi
-		fi
-	done
-	check_pstack_cursor || rc=1
-	# Pi package：根 package.json 的 pi.skills 必须覆盖三个插件的 skill 目录，pi.extensions 指向 flow 的门禁扩展，且都真实存在。
-	hits=
-	if [ ! -f "$ROOT/package.json" ]; then
-		hits="package.json"
-	else
-		for rel in plugins/pstack/skills plugins/spec/skills plugins/flow/skills; do
-			grep -qF "\"./$rel\"" "$ROOT/package.json" || hits="${hits:+$hits, }$rel 未列出"
-			[ -d "$ROOT/$rel" ] || hits="${hits:+$hits, }$rel 不存在"
-		done
-		grep -qF '"./plugins/flow/extensions/pi.ts"' "$ROOT/package.json" ||
-			hits="${hits:+$hits, }plugins/flow/extensions/pi.ts 未列出"
-		for rel in pi.ts omp.ts common.ts; do
-			[ -f "$ROOT/plugins/flow/extensions/$rel" ] || hits="${hits:+$hits, }extensions/$rel 不存在"
-		done
-	fi
-	if [ -n "$hits" ]; then
-		say "✗ Pi package manifest 不完整：${hits}"
-		rc=1
-	else
-		say "✓ Pi package manifest 暴露了三个插件的 skills 和 flow 的门禁扩展"
-	fi
-	check_shell_locale || rc=1
-	check_locate || rc=1
-	check_repo_config || rc=1
-	check_doctor || rc=1
-	check_omp_user || rc=1
-	check_install_project || rc=1
-	check_project_refresh || rc=1
-	if bash "$ROOT/tests/project-clone.sh" >"$WORK/project-clone" 2>&1; then
-		say "✓ 项目级安装产物在干净 Git clone 中可用"
-	else
-		say "✗ 项目级 Git clone 回归失败"
-		cat "$WORK/project-clone"
-		rc=1
-	fi
-	if bash "$ROOT/tests/project-hook-adapters.sh" >"$WORK/project-hook-adapters" 2>&1; then
-		say "✓ 项目级门禁接线与 Cursor 兼容导入测试通过"
-	else
-		say "✗ 项目级门禁接线测试失败"
-		cat "$WORK/project-hook-adapters"
-		rc=1
-	fi
+	local rc=0 smoke= failed= p hooks_rc
+	while [ $# -gt 0 ]; do case $1 in --smoke) smoke=1; shift ;; *) die "未知参数：$1（可用 --smoke）" ;; esac; done
+	load_mod jstack-build.sh user-install.sh jstack-check.sh jstack-smoke.sh
+	check_static_artifacts || rc=1; check_shell_locale || rc=1; check_locate || rc=1; check_repo_config || rc=1
+	check_doctor || rc=1; check_omp_user || rc=1; check_install_project || rc=1; check_project_refresh || rc=1
+	bash "$ROOT/tests/project-clone.sh" >"$WORK/t" 2>&1 && say "✓ tests/project-clone.sh" || { say "✗ tests/project-clone.sh:"; cat "$WORK/t"; rc=1; }
+	bash "$ROOT/tests/project-hook-adapters.sh" >"$WORK/t" 2>&1 && say "✓ tests/project-hook-adapters.sh" || { say "✗ tests/project-hook-adapters.sh:"; cat "$WORK/t"; rc=1; }
 	check_codex_manifest || rc=1
-	# 阶段门禁对构建产物测。macOS 上用 /bin/bash 跑，确认 hook 在系统自带的 bash 3.2 下也能用。
-	if python3 -B "$ROOT/tests/managed-export.py" >"$WORK/managed-export" 2>&1; then
-		say "✓ managed 导出协议测试通过（调查包 + ticket 包 + route 包）"
-	else
-		say "✗ managed 只读导出协议测试失败："
-		cat "$WORK/managed-export"
-		rc=1
-	fi
-	if python3 -IB "$ROOT/tests/pi-skill-filter.py" >"$WORK/pi-skill-filter" 2>&1; then
-		say "✓ Pi package 的 ~/.agents/skills 去重测试通过（4 项）"
-	else
-		say "✗ Pi package 的 ~/.agents/skills 去重测试失败："
-		cat "$WORK/pi-skill-filter"
-		rc=1
-	fi
-	if python3 -IB "$ROOT/tests/tool-policy.py" >"$WORK/tool-policy" 2>&1; then
-		say "✓ 工具 profile 导出与原生工具解析测试通过"
-	else
-		say "✗ 工具 profile 导出或原生工具解析测试失败："
-		cat "$WORK/tool-policy"
-		rc=1
-	fi
-	if python3 -IB "$ROOT/tests/pi-recommended.py" >"$WORK/pi-recommended" 2>&1; then
-		say "✓ Pi 推荐包安装的幂等、dry-run、作用域与配置保护测试通过"
-	else
-		say "✗ Pi 推荐包安装测试失败："
-		cat "$WORK/pi-recommended"
-		rc=1
-	fi
-	# 优先 /bin/bash：macOS 上 PATH 里的 bash 可能是 Homebrew 5，测不到自带 3.2 的兼容性。
-	# 没有 /bin/bash 的系统（NixOS 等）退回 PATH 里的 bash；两条都写成字面解释器开头，接线守卫才看得见。
+	python3 -B "$ROOT/tests/managed-export.py" >"$WORK/t" 2>&1 && say "✓ tests/managed-export.py" || { say "✗ tests/managed-export.py:"; cat "$WORK/t"; rc=1; }
+	python3 -IB "$ROOT/tests/pi-skill-filter.py" >"$WORK/t" 2>&1 && say "✓ tests/pi-skill-filter.py" || { say "✗ tests/pi-skill-filter.py:"; cat "$WORK/t"; rc=1; }
+	python3 -IB "$ROOT/tests/tool-policy.py" >"$WORK/t" 2>&1 && say "✓ tests/tool-policy.py" || { say "✗ tests/tool-policy.py:"; cat "$WORK/t"; rc=1; }
+	python3 -IB "$ROOT/tests/pi-recommended.py" >"$WORK/t" 2>&1 && say "✓ tests/pi-recommended.py" || { say "✗ tests/pi-recommended.py:"; cat "$WORK/t"; rc=1; }
 	hooks_rc=0
 	if [ -x /bin/bash ]; then
-		/bin/bash "$ROOT/tests/flow-hooks.sh" >"$WORK/hooks" 2>&1 || hooks_rc=$?
+		/bin/bash "$ROOT/tests/flow-hooks.sh" >"$WORK/t" 2>&1 || hooks_rc=$?
 	else
-		bash "$ROOT/tests/flow-hooks.sh" >"$WORK/hooks" 2>&1 || hooks_rc=$?
+		bash "$ROOT/tests/flow-hooks.sh" >"$WORK/t" 2>&1 || hooks_rc=$?
 	fi
-	if [ "$hooks_rc" -eq 0 ]; then
-		say "✓ flow 的 stage.sh 和 hooks 测试通过（$(grep -c '^✓' "$WORK/hooks") 项）"
-	else
-		say "✗ flow 的 stage.sh 和 hooks 测试未通过："
-		grep -v '^✓' "$WORK/hooks" | sed 's/^/  /'
-		rc=1
-	fi
-	if bash "$ROOT/tests/eval-pi.sh" >"$WORK/eval-pi" 2>&1; then
-		say "✓ eval runner 的无模型测试通过（$(grep -c '^✓' "$WORK/eval-pi") 项）"
-	else
-		say "✗ eval runner 无模型测试未通过："
-		grep -v '^✓' "$WORK/eval-pi" | sed 's/^/  /'
-		rc=1
-	fi
-	if bash "$ROOT/tests/check-tests-wired.sh" >"$WORK/tests-wired" 2>&1; then
-		say "✓ tests/ 接线守卫自身的测试通过（$(grep -c '^✓' "$WORK/tests-wired") 项）"
-	else
-		say "✗ tests/ 接线守卫自身的测试未通过："
-		cat "$WORK/tests-wired" | sed 's/^/  /'
-		rc=1
-	fi
-	check_route_budget || rc=1
-	check_fast_path_protocols || rc=1
-	check_dogfood_vendor || rc=1
-	check_tests_wired || rc=1
-	if python3 -IB "$ROOT/tests/updates.py" >"$WORK/updates" 2>&1; then
-		say "✓ 项目升级检查与提示"
-	else
-		cat "$WORK/updates"
-		rc=1
-	fi
-
-	if bash "$ROOT/tests/release.sh" >"$WORK/release" 2>&1; then
-		say "✓ 稳定发布验收与门禁"
-	else
-		cat "$WORK/release"
-		rc=1
-	fi
-
-	if python3 -IB "$ROOT/tests/flow-reports.py" >"$WORK/reports" 2>&1; then
-		say "✓ flow 收尾摘要通过 GitHub 和本地 Markdown 发布测试"
-	else
-		say "✗ flow 收尾摘要发布测试未通过："
-		cat "$WORK/reports"
-		rc=1
-	fi
-	if bash "$ROOT/tests/flow-resume.sh" >"$WORK/resume" 2>&1; then
-		say "✓ flow 跨会话续跑测试通过（$(grep -c '^✓' "$WORK/resume") 项）"
-	else
-		say "✗ flow 跨会话续跑测试未通过："
-		cat "$WORK/resume"
-		rc=1
-	fi
-	if python3 -IB "$ROOT/tests/archive-memory-adr.py" >"$WORK/archive-memory-adr" 2>&1; then
-		say "✓ 可选 gbrain Sink 与免冲突 ADR 水位检查测试通过"
-	else
-		say "✗ 可选 gbrain Sink 或 ADR 水位检查测试失败："
-		cat "$WORK/archive-memory-adr"
-		rc=1
-	fi
+	if [ "$hooks_rc" -eq 0 ]; then say "✓ tests/flow-hooks.sh（$(grep -c '^✓' "$WORK/t") 项）"; else say "✗ tests/flow-hooks.sh:"; grep -v '^✓' "$WORK/t" | sed 's/^/  /'; rc=1; fi
+	bash "$ROOT/tests/eval-pi.sh" >"$WORK/t" 2>&1 && say "✓ tests/eval-pi.sh" || { say "✗ tests/eval-pi.sh:"; cat "$WORK/t"; rc=1; }
+	bash "$ROOT/tests/check-tests-wired.sh" >"$WORK/t" 2>&1 && say "✓ tests/check-tests-wired.sh" || { say "✗ tests/check-tests-wired.sh:"; cat "$WORK/t"; rc=1; }
+	check_route_budget || rc=1; check_fast_path_protocols || rc=1; check_dogfood_vendor || rc=1; check_tests_wired || rc=1
+	python3 -IB "$ROOT/tests/updates.py" >"$WORK/t" 2>&1 && say "✓ tests/updates.py" || { cat "$WORK/t"; rc=1; }
+	bash "$ROOT/tests/release.sh" >"$WORK/t" 2>&1 && say "✓ tests/release.sh" || { cat "$WORK/t"; rc=1; }
+	python3 -IB "$ROOT/tests/flow-reports.py" >"$WORK/t" 2>&1 && say "✓ tests/flow-reports.py" || { say "✗ tests/flow-reports.py:"; cat "$WORK/t"; rc=1; }
+	bash "$ROOT/tests/flow-resume.sh" >"$WORK/t" 2>&1 && say "✓ tests/flow-resume.sh" || { say "✗ tests/flow-resume.sh:"; cat "$WORK/t"; rc=1; }
+	python3 -IB "$ROOT/tests/archive-memory-adr.py" >"$WORK/t" 2>&1 && say "✓ tests/archive-memory-adr.py" || { say "✗ tests/archive-memory-adr.py:"; cat "$WORK/t"; rc=1; }
 	if command -v claude >/dev/null; then
-		claude plugin validate "$ROOT" >"$WORK/validate" 2>&1 || failed=1
-		for p in $PLUGINS; do
-			claude plugin validate "$ROOT/plugins/$p" >>"$WORK/validate" 2>&1 || failed=1
-		done
-		if [ -z "$failed" ]; then
-			say "✓ claude plugin validate 通过（marketplace 和全部插件）"
-		else
-			say "✗ claude plugin validate 未通过："
-			sed 's/^/  /' "$WORK/validate"
-			rc=1
-		fi
-	else
-		say "- 没找到 claude CLI，跳过 manifest 校验"
+		claude plugin validate "$ROOT" >"$WORK/v" 2>&1 || failed=1; for p in $PLUGINS; do claude plugin validate "$ROOT/plugins/$p" >>"$WORK/v" 2>&1 || failed=1; done
+		[ -z "$failed" ] && say "✓ claude plugin validate 通过" || { say "✗ claude plugin validate:"; sed 's/^/  /' "$WORK/v"; rc=1; }
 	fi
-	# 评测题自检不调模型：初始状态下 check 必须失败，打上参考解后必须通过。
-	if [ -d "$ROOT/evals" ]; then
-		if "$ROOT/evals/run.sh" --selftest >"$WORK/selftest" 2>&1; then
-			say "✓ evals/tasks 的 $(grep -c '^✓' "$WORK/selftest") 个任务自检通过（初始状态失败，参考解通过）"
-		else
-			say "✗ evals 自检未通过："
-			grep -v '^✓' "$WORK/selftest" | sed 's/^/  /'
-			rc=1
-		fi
-	fi
-	if python3 -IB "$ROOT/tests/cli-safety.py" >"$WORK/cli-safety" 2>&1; then
-		say "✓ CLI 与安装安全测试通过"
-	else
-		say "✗ CLI 与安装安全测试失败："
-		cat "$WORK/cli-safety"
-		rc=1
-	fi
-	if python3 -IB "$ROOT/tests/runs-cli.py" >"$WORK/runs-cli" 2>&1; then
-		say "✓ runs CLI 与脚本模块化测试通过"
-	else
-		say "✗ runs CLI 与脚本模块化测试失败："
-		cat "$WORK/runs-cli"
-		rc=1
-	fi
-	if python3 -IB "$ROOT/tests/runtime-robustness.py" >"$WORK/runtime-robustness" 2>&1; then
-		say "✓ 运行时健壮性测试通过"
-	else
-		say "✗ 运行时健壮性测试失败："
-		cat "$WORK/runtime-robustness"
-		rc=1
-	fi
-	if python3 -IB "$ROOT/tests/route-budget.py" >"$WORK/route-budget" 2>&1; then
-		say "✓ route 体积预算与子命令单一来源测试通过"
-	else
-		say "✗ route 体积预算与子命令单一来源测试失败："
-		cat "$WORK/route-budget"
-		rc=1
-	fi
-	if python3 -IB "$ROOT/tests/stage-table.py" >"$WORK/stage-table" 2>&1; then
-		say "✓ 唯一阶段表解析器测试通过"
-	else
-		say "✗ 唯一阶段表解析器测试失败："
-		cat "$WORK/stage-table"
-		rc=1
-	fi
-	if python3 -IB "$ROOT/tests/gate-matrix.py" >"$WORK/gate-matrix" 2>&1; then
-		say "✓ 表驱动门禁矩阵测试通过"
-	else
-		say "✗ 表驱动门禁矩阵测试失败："
-		cat "$WORK/gate-matrix"
-		rc=1
-	fi
-	if python3 -IB "$ROOT/tests/run-ledger.py" >"$WORK/run-ledger" 2>&1; then
-		say "✓ Python 事件溯源账本测试通过"
-	else
-		say "✗ Python 事件溯源账本测试失败："
-		cat "$WORK/run-ledger"
-		rc=1
-	fi
-	if python3 -IB "$ROOT/tests/contract-gate.py" >"$WORK/contract-gate" 2>&1; then
-		say "✓ 仓外契约锁与树回执 pre-push 门禁测试通过"
-	else
-		say "✗ 仓外契约锁与树回执 pre-push 门禁测试失败："
-		cat "$WORK/contract-gate"
-		rc=1
-	fi
-	if python3 -IB "$ROOT/tests/fast-path-protocols.py" >"$WORK/fast-path-protocols" 2>&1; then
-		say "✓ 编译期单跳快路径协议与 Keel 兼容测试通过"
-	else
-		say "✗ 编译期单跳快路径协议测试失败："
-		cat "$WORK/fast-path-protocols"
-		rc=1
-	fi
-	if python3 -IB "$ROOT/tests/cas-hydration.py" >"$WORK/cas-hydration" 2>&1; then
-		say "✓ CAS 内容寻址缓存与业务仓瘦锁水合测试通过"
-	else
-		say "✗ CAS 内容寻址缓存与水合测试失败："
-		cat "$WORK/cas-hydration"
-		rc=1
-	fi
-	if [ -n "$smoke" ]; then
-		cmd_smoke all || rc=1
-	fi
-	return $rc
-}
-
-# ---- 安装：harness 探测、项目级 vendor 与 lock ----
-
-harness_present() { # <harness>
-	case $1 in
-	claude-code) command -v claude >/dev/null 2>&1 ;;
-	pi) command -v pi >/dev/null 2>&1 ;;
-	omp) command -v omp >/dev/null 2>&1 ;;
-	cursor) command -v cursor >/dev/null 2>&1 || [ -d "${CURSOR_HOME:-$HOME/.cursor}" ] ;;
-	codex) command -v codex >/dev/null 2>&1 ;;
-	*) return 1 ;;
-	esac
-}
-
-sha256_stream() {
-	if command -v shasum >/dev/null 2>&1; then
-		shasum -a 256 | awk '{print $1}'
-	else
-		sha256sum | awk '{print $1}'
-	fi
-}
-
-project_install_tool() {
-	python3 -I -B "$ROOT/scripts/project-install.py" "$@"
-}
-
-install_project() { # <仓库> <dry> <harness csv> <Pi package mode> [只沿用 lock] [entry_mode] [vendor_mode]
-	local repo=$1 dry=$2 selection=$3 recommended=$4 locked=${5:-0} entry_mode=${6:-auto} vendor_mode=${7:-auto}
-	project_install_tool project-install "$repo" "$ROOT" "$dry" "$selection" "$recommended" "$locked" "$entry_mode" "$vendor_mode"
-}
-
-# OMP 的门禁扩展：OMP 的插件清单只收 skills/agents，不收 flow 的 Claude 格式 hooks，
-# 所以在 ~/.omp/agent/extensions/ 放一个入口文件，转出 OMP 用户级缓存里的扩展。
-install_omp_extension() {
-	local plugin=$1 dir="$HOME/.omp/agent/extensions" target src quoted tmp
-	target="$dir/jstack-flow-gates.ts"
-	src="${plugin}/extensions/omp.ts"
-	[ -f "$src" ] || die "OMP flow 缓存缺少扩展：$src"
-	mkdir -p "$dir" || die "无法创建 $dir"
-	# 符号链接一律不跟：用户可能把它指向自己的文件，写进去就是覆盖用户内容。
-	if [ -L "$target" ] || { [ -e "$target" ] && ! grep -q 'generated by jstack install' "$target"; }; then
-		die "$target 已存在且不是 jstack 生成的普通文件；先备份或移走"
-	fi
-	quoted=$(jq -n --arg src "$src" '$src') || die "无法编码 OMP 扩展路径"
-	tmp=$(mktemp "$dir/.jstack-flow-gates.XXXXXX") || die "无法在 $dir 暂存门禁入口"
-	if ! printf '// generated by jstack install\nexport { default } from %s;\n' "$quoted" >"$tmp" ||
-		! mv -f "$tmp" "$target"; then
-		rm -f "$tmp"
-		die "无法写入 $target"
-	fi
-	say "✓ 已把 flow 的 OMP 门禁扩展接到 $target"
-}
-
-install_omp_user() {
-	command -v omp >/dev/null 2>&1 || die "需要 OMP CLI（omp）"
-	command -v jq >/dev/null 2>&1 || die "读取 OMP 安装记录需要 jq"
-	if ! omp plugin marketplace list 2>/dev/null | grep -q '^[[:space:]]*jstack[[:space:]]'; then
-		omp plugin marketplace add "$ROOT" || die "添加 OMP jstack marketplace 失败"
-	fi
-	# 已装的插件要用 upgrade：omp plugin install 对已装插件直接报 already installed 并退出，
-	# 否则重复运行 install 会停在这一行，后面的 cursor / codex 也跑不到。
-	# 列表读不出来就停：猜错方向的代价是给已装插件再 install 一次，报错还看不懂。
-	local p installed cache native
-	installed=$(omp plugin list --json | jq -ers '
-		if length == 1 and (.[0].marketplace | type == "array")
-		then .[0].marketplace | map(select(.scope == "user") | .id) | join("\n")
-		else error("missing OMP marketplace list") end
-	') || die "读取 OMP 已安装插件列表失败"
-	for p in $PLUGINS; do
-		if grep -qxF "$p@jstack" <<<"$installed"; then
-			omp plugin upgrade "$p@jstack" --scope user || die "升级 OMP ${p}@jstack 失败"
-		else
-			omp plugin install "$p@jstack" --scope user || die "安装 OMP ${p}@jstack 失败"
-		fi
-	done
-	cache=$(omp plugin list --json | jq -er '
-		[.marketplace[] | select(.id == "flow@jstack" and .scope == "user")
-		 | .entries[] | .installPath | strings | select(startswith("/"))]
-		| if length == 1 then .[0] else error("expected one user flow cache") end
-	') || die "无法定位 OMP 用户级 flow 缓存"
-	# OMP 的用户级包链接在原生升级时会更新。先确认它确实指向本次安装的副本。
-	native="${cache%/cache/plugins/*}/node_modules/flow"
-	if [ -L "$native" ] && [ "$native" -ef "$cache" ]; then
-		cache=$native
-	fi
-	install_omp_extension "$cache"
-	say "✓ 已安装 OMP 插件；重开 OMP 会话生效。"
-}
-
-install_codex_user() {
-	local p path expected actual found
-	command -v codex >/dev/null 2>&1 || die "需要 Codex CLI（codex）"
-	command -v jq >/dev/null 2>&1 || die "核对 Codex 缓存版本需要 jq"
-	codex plugin marketplace add "$ROOT" --json >/dev/null 2>&1 ||
-		die "codex plugin marketplace add $ROOT 失败"
-	for p in $PLUGINS; do
-		codex plugin add "$p@jstack" --json >/dev/null 2>&1 || die "codex plugin add $p@jstack 失败"
-		expected=$(json_get version "$ROOT/plugins/$p/.claude-plugin/plugin.json")
-		found=0
-		for path in "${CODEX_HOME:-$HOME/.codex}/plugins/cache/jstack/$p"/*; do
-			[ -f "$path/.claude-plugin/plugin.json" ] || continue
-			actual=$(jq -r '.version // empty' "$path/.claude-plugin/plugin.json" 2>/dev/null || true)
-			[ "$actual" != "$expected" ] || found=1
-		done
-		[ "$found" -eq 1 ] || die "Codex $p 缓存没有构建版本 ${expected}；请检查 codex plugin add $p@jstack"
-	done
-	say "✓ 已刷新 Codex 的 pstack、spec、flow 缓存"
-	say "! 用户级安装不含门禁和 agents；门禁由 --scope project 写入。"
-	say "重开 Codex 会话；用 \$flow:route 或 /skills 选择器验证。"
-}
-
-install_claude_user() { # <scope>
-	local scope=$1 p conflicts tool installed scoped by_scope=0 installed_now=0 markets cache expected repo
-	command -v claude >/dev/null || die "需要 Claude Code CLI（claude）"
-	command -v jq >/dev/null || die "核对 Claude 缓存版本需要 jq"
-	cache="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins/installed_plugins.json"
-	repo=$(git rev-parse --show-toplevel 2>/dev/null || pwd -P)
-	for p in $PLUGINS; do
-		[ -f "$ROOT/plugins/$p/.claude-plugin/plugin.json" ] || { cmd_build; break; }
-	done
-	# 先存进变量再 grep：直接用管道接 grep -q，grep 提前退出会让 claude 收到 SIGPIPE，在 pipefail 下误判。
-	installed=$(claude plugin list --json 2>/dev/null || true)
-	markets=$(claude plugin marketplace list --json 2>/dev/null || true)
-	# 同一插件在 user / project / local 各有一条记录；只把本次 scope 的记录当成“已装”。
-	scoped=$installed
-	if command -v jq >/dev/null 2>&1; then
-		scoped=$(printf '%s\n' "$installed" |
-			jq -r --arg s "$scope" --arg repo "$repo" '.[] | select((.scope // "") == $s and ($s != "local" or .projectPath == $repo)) | .id' 2>/dev/null || true)
-		by_scope=1
-	fi
-	# 别的 marketplace 里的同名插件命令前缀相同，同时装会冲突，例如所有 pstack 移植版都是 /pstack:*。
-	# mattpocock-skills 是 Matt 的完整版：skill 和 spec 重复，还带 implement 编排，会和 poteto-mode 抢主编排。
-	conflicts=$(grep -oE "\"id\": *\"($(tr ' ' '|' <<<"$PLUGINS")|mattpocock-skills)@[^\"]*\"" <<<"$installed" |
-		sed 's/.*"\([^"]*\)"$/\1/' | grep -v "@$MARKETPLACE\$" || true)
-	[ -z "$conflicts" ] || die "已经装了 $(echo $conflicts)，和 jstack 的插件冲突：同名插件的命令前缀相同；mattpocock-skills 的 skill 和 spec 重复，还带 implement 编排。先卸载：$(printf '\n  claude plugin uninstall %s' $conflicts)"
-	if grep -q "\"name\": *\"$MARKETPLACE\"" <<<"$markets"; then
-		claude plugin marketplace update "$MARKETPLACE"
-	else
-		claude plugin marketplace add "$ROOT" --scope "$scope"
-	fi
-	for p in $PLUGINS; do
-		if [ "$by_scope" -eq 1 ]; then
-			grep -qx "$p@$MARKETPLACE" <<<"$scoped" && installed_now=1 || installed_now=0
-		else
-			grep -q "\"id\": *\"$p@$MARKETPLACE\"" <<<"$scoped" && installed_now=1 || installed_now=0
-		fi
-		if [ "$installed_now" -eq 1 ]; then
-			claude plugin enable "$p@$MARKETPLACE" --scope "$scope" >/dev/null 2>&1 || true
-			# CLI 可从源目录读取，桌面端仍从缓存加载；更新后核对缓存记录。
-			claude plugin update "$p@$MARKETPLACE" --scope "$scope" >/dev/null 2>&1 || true
-		else
-			claude plugin install "$p@$MARKETPLACE" --scope "$scope"
-		fi
-		expected=$(json_get version "$ROOT/plugins/$p/.claude-plugin/plugin.json")
-		if [ ! -f "$cache" ] || ! jq -e --arg id "$p@$MARKETPLACE" --arg scope "$scope" \
-			--arg repo "$repo" --arg version "$expected" \
-			'any(.plugins[$id][]?; .scope == $scope and ($scope != "local" or .projectPath == $repo) and .version == $version)' \
-			"$cache" >/dev/null; then
-			die "Claude $p@$MARKETPLACE 的 $scope 缓存未更新到 ${expected}；手动运行 claude plugin update $p@$MARKETPLACE --scope $scope 并检查 $cache"
-		fi
-		say "✓ $p@$MARKETPLACE 的 $scope 缓存版本为 $expected"
-	done
-	for tool in bun gh rg jq; do
-		command -v "$tool" >/dev/null || case $tool in
-			bun) say "! 没找到 bun：poteto-mode 的 watch-pr 和 statechart 脚本要用它" ;;
-			gh) say "! 没找到 gh：开 PR、看 CI 的流程要用它" ;;
-			rg) say "! 没找到 rg：搜索代码和 worktree-audit 要用它" ;;
-			jq) say "! 没找到 jq：worktree-audit 要用它" ;;
-			esac
-	done
-	cat <<'EOF'
-
-接下来在 Claude Code 里：
-  1. 运行 /reload-plugins，或新开一个会话
-  2. 在要用 spec 的仓库里运行一次 /spec:setup-matt-pocock-skills，选定 issue tracker 和领域文档的位置
-  3. 运行 /flow:route <任务描述> 开始工作。
-EOF
-}
-
-gbrain_hint() {
-	say "可选的 gbrain 项目记忆：见 $ROOT/README.md 的「接入 gbrain 项目记忆」。"
-	if command -v gbrain >/dev/null; then
-		say "本机已有 gbrain CLI。本地 Claude Code / Codex 接线可用 gbrain doctor --only harness_wiring 检查。"
-	else
-		say "PATH 中未找到 gbrain CLI。已接远程 MCP 的用户可直接在会话里验证页面读写。"
-	fi
-}
-
-cmd_install() {
-	local scope=user all=0 repo= dry=0 harnesses= harnesses_set=0 recommended=auto entry_mode=auto vendor_mode=auto any=0
-	while [ $# -gt 0 ]; do
-		case $1 in
-		--all) all=1; shift ;;
-		--dry-run) dry=1; shift ;;
-		--harnesses) harnesses=${2:?--harnesses 后面要跟逗号分隔的 harness}; harnesses_set=1; shift 2 ;;
-		--harnesses=*) harnesses=${1#*=}; harnesses_set=1; shift ;;
-		--entry-mode) entry_mode=${2:?--entry-mode 后面要跟 minimal 或 full}; shift 2 ;;
-		--entry-mode=*) entry_mode=${1#*=}; shift ;;
-		--vendor-mode) vendor_mode=${2:?--vendor-mode 后面要跟 cas 或 committed}; shift 2 ;;
-		--vendor-mode=*) vendor_mode=${1#*=}; shift ;;
-		--with-pi-recommended | --no-pi-recommended)
-			[ "$recommended" = auto ] || die "Pi 推荐包选项只能指定一次"
-			recommended=${1#--}
-			shift
-			;;
-		--repo)
-			repo=${2:?--repo 后面要跟仓库路径}
-			shift 2
-			;;
-		--scope)
-			scope=${2:?--scope 后面要跟 user、project 或 local}
-			shift 2
-			;;
-		--scope=*) scope=${1#*=}; shift ;;
-		*) die "未知参数：$1（用法：./jstack install [--all] [--scope user|project] [--entry-mode minimal|full] [--vendor-mode cas|committed] [--repo <dir>] [--dry-run]）" ;;
-		esac
-	done
-	case $scope in user | project | local) ;; *) die "未知作用域：${scope}（user、project 或 local）" ;; esac
-	case $entry_mode in auto | minimal | full) ;; *) die "未知入口模式：${entry_mode}（minimal 或 full）" ;; esac
-	case $vendor_mode in auto | cas | committed) ;; *) die "未知 vendor 模式：${vendor_mode}（cas 或 committed）" ;; esac
-
-	if [ "$scope" = project ]; then
-		[ -n "$repo" ] || repo=$(git rev-parse --show-toplevel 2>/dev/null) || repo=$PWD
-		if [ "$all" -eq 1 ]; then
-			[ "$harnesses_set" -eq 0 ] || die "--all 与 --harnesses 不能一起使用"
-			harnesses=claude-code,pi,omp,cursor,codex
-		elif [ "$harnesses_set" -eq 0 ]; then
-			harnesses=claude-code
-		fi
-		install_project "$repo" "$dry" "$harnesses" "$recommended" 0 "$entry_mode" "$vendor_mode"
-		return
-	fi
-
-	[ "$dry" -eq 0 ] || die "--dry-run 只用于 --scope project"
-	[ "$harnesses_set" -eq 0 ] || die "--harnesses 只用于 --scope project"
-	[ "$entry_mode" = auto ] || die "--entry-mode 只用于 --scope project"
-	[ "$vendor_mode" = auto ] || die "--vendor-mode 只用于 --scope project"
-	[ "$recommended" = auto ] || die "Pi 推荐包选项用于 --scope project 或 install-pi"
-	if [ "$all" -eq 1 ]; then
-		if harness_present claude-code; then
-			install_claude_user "$scope"
-			any=1
-		else
-			say "! 没找到 Claude Code，跳过"
-		fi
-		if harness_present pi; then
-			cmd_install_pi
-			any=1
-		else
-			say "! 没找到 Pi，跳过"
-		fi
-		if harness_present omp; then
-			install_omp_user
-			any=1
-		else
-			say "! 没找到 OMP，跳过"
-		fi
-		if harness_present cursor; then
-			cmd_install_cursor
-			any=1
-		else
-			say "! 没找到 Cursor，跳过"
-		fi
-		if harness_present codex; then
-			install_codex_user
-			any=1
-		else
-			say "! 没找到 Codex，跳过"
-		fi
-		[ "$any" -eq 1 ] || die "没有探测到已安装的 harness"
-		return
-	fi
-	install_claude_user "$scope"
-}
-
-cmd_refresh() {
-	local dry=0 user=0 repo harness any=0 entry_mode=auto vendor_mode=auto repos=()
-	while [ $# -gt 0 ]; do
-		case $1 in
-		--repo) repos+=("${2:?--repo 后面要跟仓库路径}"); shift 2 ;;
-		--entry-mode) entry_mode=${2:?--entry-mode 后面要跟 minimal 或 full}; shift 2 ;;
-		--entry-mode=*) entry_mode=${1#*=}; shift ;;
-		--vendor-mode) vendor_mode=${2:?--vendor-mode 后面要跟 cas 或 committed}; shift 2 ;;
-		--vendor-mode=*) vendor_mode=${1#*=}; shift ;;
-		--user) user=1; shift ;;
-		--dry-run) dry=1; shift ;;
-		*) die "未知参数：$1（用法：./jstack refresh [--repo <dir> ...] [--entry-mode minimal|full] [--vendor-mode cas|committed] [--user] [--dry-run]）" ;;
-		esac
-	done
-	case $entry_mode in auto | minimal | full) ;; *) die "未知入口模式：${entry_mode}（minimal 或 full）" ;; esac
-	case $vendor_mode in auto | cas | committed) ;; *) die "未知 vendor 模式：${vendor_mode}（cas 或 committed）" ;; esac
-	if [ "${#repos[@]}" -eq 0 ] && [ "$user" -eq 0 ]; then
-		repo=$(git rev-parse --show-toplevel 2>/dev/null) || repo=$PWD
-		repos+=("$repo")
-	fi
-	# 先预检所有仓库，避免在后面的仓库发现常见冲突时前面的仓库已经写入。
-	for repo in ${repos[@]+"${repos[@]}"}; do
-		if [ "$dry" -eq 1 ]; then
-			say "预览 $repo"
-			install_project "$repo" 1 "" auto 1 "$entry_mode" "$vendor_mode" || return
-		else
-			install_project "$repo" 1 "" auto 1 "$entry_mode" "$vendor_mode" >/dev/null || die "预检失败：$repo"
-		fi
-	done
-	if [ "$user" -eq 1 ]; then
-		for harness in claude-code pi omp cursor codex; do
-			if harness_present "$harness"; then
-				any=1
-				[ "$dry" -eq 0 ] || say "  刷新用户级 $harness"
-			fi
-		done
-		[ "$any" -eq 1 ] || die "没有探测到已安装的 harness"
-	fi
-	[ "$dry" -eq 0 ] || return 0
-	for repo in ${repos[@]+"${repos[@]}"}; do
-		say "刷新 $repo"
-		install_project "$repo" 0 "" auto 1 "$entry_mode" "$vendor_mode" || return
-	done
-	if [ "$user" -eq 1 ]; then
-		cmd_install --all --scope user
-	fi
-}
-
-cmd_hydrate() {
-	local repo= dry=0
-	while [ $# -gt 0 ]; do
-		case $1 in
-		--repo) repo=${2:?--repo 后面要跟仓库路径}; shift 2 ;;
-		--dry-run) dry=1; shift ;;
-		*) die "未知参数：$1（用法：./jstack hydrate [--repo <dir>] [--dry-run]）" ;;
-		esac
-	done
-	[ -n "$repo" ] || repo=$(git rev-parse --show-toplevel 2>/dev/null) || repo=$PWD
-	project_install_tool hydrate "$repo" "$ROOT" "$dry"
-}
-
-cmd_migrate_cas() {
-	local repo= dry=0
-	while [ $# -gt 0 ]; do
-		case $1 in
-		--repo) repo=${2:?--repo 后面要跟仓库路径}; shift 2 ;;
-		--dry-run) dry=1; shift ;;
-		*) die "未知参数：$1（用法：./jstack migrate-cas [--repo <dir>] [--dry-run]）" ;;
-		esac
-	done
-	[ -n "$repo" ] || repo=$(git rev-parse --show-toplevel 2>/dev/null) || repo=$PWD
-	project_install_tool migrate-cas "$repo" "$dry"
-}
-
-cmd_uninstall() {
-	local scope= repo= dry=0 harnesses=
-	while [ $# -gt 0 ]; do
-		case $1 in
-		--scope) scope=${2:?--scope 后面要跟 project}; shift 2 ;;
-		--scope=*) scope=${1#*=}; shift ;;
-		--repo) repo=${2:?--repo 后面要跟仓库路径}; shift 2 ;;
-		--dry-run) dry=1; shift ;;
-		--harnesses) harnesses=${2:?--harnesses 后面要跟逗号分隔的 harness}; shift 2 ;;
-		--harnesses=?*) harnesses=${1#*=}; shift ;;
-		*) die "未知参数：$1（用法：./jstack uninstall --scope project [--repo <dir>] [--dry-run] [--harnesses <a,b>]）" ;;
-		esac
-	done
-	[ "$scope" = project ] || die "uninstall 需要 --scope project"
-	[ -n "$repo" ] || repo=$(git rev-parse --show-toplevel 2>/dev/null) || repo=$PWD
-	project_install_tool uninstall "$repo" "$dry" "$harnesses"
-}
-
-cmd_install_cursor() {
-	local target_root="$HOME/.cursor/plugins/local" name src target missing= link
-	while [ $# -gt 0 ]; do
-		case $1 in
-		--copy) shift ;;
-		--link) die "Cursor 的 user-local 插件加载器拒绝指向 ~/.cursor/plugins/local 之外的符号链接；install-cursor 只支持复制，去掉 --link 再运行" ;;
-		*) die "未知参数：$1（install-cursor 默认复制，--copy 可省略）" ;;
-		esac
-	done
-	# pstack 用 plugins/pstack 转换出的 Cursor 树；spec 和 flow 用带双 manifest 的同一份产物。
-	for name in pstack spec flow; do
-		case $name in
-		pstack) src="$ROOT/plugins/pstack-cursor" ;;
-		*) src="$ROOT/plugins/$name" ;;
-		esac
-		[ -f "$src/.cursor-plugin/plugin.json" ] || missing=1
-	done
-	[ -z "$missing" ] || cmd_build
-	mkdir -p "$target_root"
-	for name in pstack spec flow; do
-		case $name in
-		pstack) src="$ROOT/plugins/pstack-cursor" ;;
-		*) src="$ROOT/plugins/$name" ;;
-		esac
-		[ -f "$src/.cursor-plugin/plugin.json" ] ||
-			die "构建后仍没有 ${src#"$ROOT"/}/.cursor-plugin/plugin.json"
-		target="$target_root/$name"
-		if [ -e "$target" ] || [ -L "$target" ]; then
-			if [ -f "$target/.cursor-plugin/plugin.json" ] &&
-				[ "$(json_get name "$target/.cursor-plugin/plugin.json")" = "$name" ]; then
-				:
-			else
-				die "$target 已存在且不是 $name Cursor 插件，先备份或移走再装"
-			fi
-		fi
-		# 旧版 install-cursor 建过指向仓库的符号链接；Cursor 会拒绝它，这里自动换成副本。
-		if [ -L "$target" ]; then
-			link=$(readlink "$target")
-			case $link in
-			"$ROOT"/plugins/*) rm "$target" ;;
-			*) die "$target 是指向 $link 的符号链接，不是 jstack 的构建产物；先移走再装" ;;
-			esac
-		fi
-		mkdir -p "$target"
-		# flow 的 .cursor-plugin/plugin.json 指向 hooks/hooks.cursor.json，Cursor 加载器会自己发现并运行；
-		# hooks/hooks.json 是 Claude Code 的格式，留在副本里不影响 Cursor（清单只认 cursor 那份）。
-		rsync -a --delete "$src/" "$target/"
-		say "✓ 已复制 Cursor $name 到 $target"
-	done
-	say "在 Cursor 里重开窗口或运行 /reload；用 /poteto-mode、/route 验证。"
-}
-
-install_pi_recommended() { # <scope> <dry> <repo>
-	local scope=$1 dry=$2 repo=$3
-	local args=(--scope "$scope")
-	[ "$scope" != project ] || args+=(--repo "$repo")
-	[ "$dry" -eq 0 ] || args+=(--dry-run)
-	python3 -B "$ROOT/scripts/project-install.py" pi-recommended "${args[@]}" ||
-		die "安装 Pi 推荐包失败：npm:@tintinweb/pi-subagents@0.23.2；网络不可用时先手动运行 pi install"
-}
-
-cmd_install_pi() {
-	local agent_dir="${PI_AGENT_DIR:-$HOME/.pi/agent}"
-	local agents="$agent_dir/agents" src spec recommended=0
-	case "${1:-}" in
-	"") ;;
-	--with-pi-recommended) recommended=1 ;;
-	--no-pi-recommended) recommended=0 ;;
-	*) die "未知参数：$1（用法：./jstack install-pi [--with-pi-recommended]）" ;;
-	esac
-	[ "$#" -le 1 ] || die "install-pi 最多接受一个 --with-pi-recommended"
-	command -v pi >/dev/null || die "需要 Pi CLI（pi）"
-	[ -f "$ROOT/package.json" ] || die "缺少 package.json（Pi package manifest）"
-	for spec in poteto-agent comment-sicko; do
-		src="$ROOT/plugins/pstack/agents/$spec.md"
-		[ -f "$src" ] || die "缺少 ${src}，先运行 ./jstack build"
-		if [ -e "$agents/$spec.md" ] && ! grep -q 'generated by jstack install-pi' "$agents/$spec.md"; then
-			die "$agents/$spec.md 已存在且不是 jstack 生成的；先备份或移走"
-		fi
-	done
-	pi install "$ROOT" --approve
-	# Pi 同时读 ~/.agents/skills 和 package skills；同名时让 .agents 里的那份生效。
-	if ! python3 -IB "$ROOT/scripts/project-install.py" pi-skill-filter \
-		--settings "$agent_dir/settings.json" \
-		--agents "$HOME/.agents/skills" \
-		--root "$ROOT"; then
-		say "! 无法按 ~/.agents/skills 过滤 Pi package 的同名 skill；Pi 可能同时加载两份"
-	fi
-	mkdir -p "$agents"
-	# Pi 的后台字段是 run_in_background，不是 Claude Code 的 background；装的时候转换。
-	sed 's/^background: true$/run_in_background: true/' "$ROOT/plugins/pstack/agents/poteto-agent.md" |
-		awk 'BEGIN{fm=0} /^---$/{fm++; print; if(fm==2) print "\n<!-- generated by jstack install-pi; source: plugins/pstack/agents/poteto-agent.md -->"; next} {print}' >"$agents/poteto-agent.md"
-	awk 'BEGIN{fm=0} /^---$/{fm++; print; if(fm==2) print "\n<!-- generated by jstack install-pi; source: plugins/pstack/agents/comment-sicko.md -->"; next} {print}' \
-		"$ROOT/plugins/pstack/agents/comment-sicko.md" >"$agents/comment-sicko.md"
-	grep -q '^run_in_background: true$' "$agents/poteto-agent.md" ||
-		die "poteto-agent 的 background 字段没有转成 run_in_background，检查上游 frontmatter"
-	say "✓ 已安装 Pi package 和 pstack agents 到 $agents"
-	if [ "$recommended" -eq 1 ]; then
-		install_pi_recommended user 0 ""
-	else
-		say "可选的 Pi 子代理包未自动安装；需要委派时可手动执行：npm_config_ignore_scripts=true pi install npm:@tintinweb/pi-subagents@0.23.2"
-	fi
-	say "重开 Pi 会话；用 /skill:poteto-mode 验证。"
+	if [ -d "$ROOT/evals" ]; then "$ROOT/evals/run.sh" --selftest >"$WORK/t" 2>&1 && say "✓ evals --selftest（$(grep -c '^✓' "$WORK/t")）" || { say "✗ evals --selftest:"; grep -v '^✓' "$WORK/t"; rc=1; }; fi
+	python3 -IB "$ROOT/tests/cli-safety.py" >"$WORK/t" 2>&1 && say "✓ tests/cli-safety.py" || { say "✗ tests/cli-safety.py:"; cat "$WORK/t"; rc=1; }
+	python3 -IB "$ROOT/tests/runs-cli.py" >"$WORK/t" 2>&1 && say "✓ tests/runs-cli.py" || { say "✗ tests/runs-cli.py:"; cat "$WORK/t"; rc=1; }
+	python3 -IB "$ROOT/tests/runtime-robustness.py" >"$WORK/t" 2>&1 && say "✓ tests/runtime-robustness.py" || { say "✗ tests/runtime-robustness.py:"; cat "$WORK/t"; rc=1; }
+	python3 -IB "$ROOT/tests/route-budget.py" >"$WORK/t" 2>&1 && say "✓ tests/route-budget.py" || { say "✗ tests/route-budget.py:"; cat "$WORK/t"; rc=1; }
+	python3 -IB "$ROOT/tests/stage-table.py" >"$WORK/t" 2>&1 && say "✓ tests/stage-table.py" || { say "✗ tests/stage-table.py:"; cat "$WORK/t"; rc=1; }
+	python3 -IB "$ROOT/tests/gate-matrix.py" >"$WORK/t" 2>&1 && say "✓ tests/gate-matrix.py" || { say "✗ tests/gate-matrix.py:"; cat "$WORK/t"; rc=1; }
+	python3 -IB "$ROOT/tests/run-ledger.py" >"$WORK/t" 2>&1 && say "✓ tests/run-ledger.py" || { say "✗ tests/run-ledger.py:"; cat "$WORK/t"; rc=1; }
+	python3 -IB "$ROOT/tests/contract-gate.py" >"$WORK/t" 2>&1 && say "✓ tests/contract-gate.py" || { say "✗ tests/contract-gate.py:"; cat "$WORK/t"; rc=1; }
+	python3 -IB "$ROOT/tests/fast-path-protocols.py" >"$WORK/t" 2>&1 && say "✓ tests/fast-path-protocols.py" || { say "✗ tests/fast-path-protocols.py:"; cat "$WORK/t"; rc=1; }
+	python3 -IB "$ROOT/tests/cas-hydration.py" >"$WORK/t" 2>&1 && say "✓ tests/cas-hydration.py" || { say "✗ tests/cas-hydration.py:"; cat "$WORK/t"; rc=1; }
+	[ -z "$smoke" ] || cmd_smoke all || rc=1
+	return "$rc"
 }
 
 case "${1:-}" in
-managed-export) shift; python3 -sEB "$ROOT/scripts/managed-export.py" "$@" ;;
-tools) shift; python3 -sEB "$ROOT/scripts/tool-policy.py" "$@" ;;
-install) shift; cmd_install "$@"; gbrain_hint ;;
-refresh) shift; cmd_refresh "$@" ;;
-hydrate) shift; cmd_hydrate "$@" ;;
-migrate-cas) shift; cmd_migrate_cas "$@" ;;
-release) shift; bash "$ROOT/scripts/release.sh" "$ROOT" "$@" ;;
-uninstall) shift; cmd_uninstall "$@" ;;
-install-pi) shift; cmd_install_pi "$@"; gbrain_hint ;;
-install-cursor) shift; cmd_install_cursor "$@"; gbrain_hint ;;
-sync) shift; cmd_sync "$@" ;;
-build) cmd_build ;;
+managed-export) shift; exec python3 -sEB "$ROOT/scripts/managed-export.py" "$@" ;;
+tools) shift; exec python3 -sEB "$ROOT/scripts/tool-policy.py" "$@" ;;
+doctor) shift; exec python3 -sEB "$ROOT/scripts/doctor.py" "$@" ;;
+run) shift; exec python3 -sEB "$ROOT/plugins/flow/skills/route/run_ledger.py" --commands "$ROOT/plugins/flow/skills/route/commands.txt" "$@" ;;
+contract | verify | check-receipt | pre-push) cmd=$1; shift; exec python3 -sEB "$ROOT/plugins/flow/skills/route/contract.py" "$cmd" "$@" ;;
+runs) shift; exec python3 -IB "$ROOT/scripts/runs.py" "$@" ;;
+report) shift; exec python3 -IB "$ROOT/plugins/flow/skills/route/report.py" "$@" ;;
+install) shift; load_mod jstack-build.sh user-install.sh; cmd_install "$@"; gbrain_hint ;;
+refresh) shift; load_mod jstack-build.sh user-install.sh; cmd_refresh "$@" ;;
+hydrate) shift; load_mod user-install.sh; cmd_hydrate "$@" ;;
+migrate-cas) shift; load_mod user-install.sh; cmd_migrate_cas "$@" ;;
+uninstall) shift; load_mod user-install.sh; cmd_uninstall "$@" ;;
+install-pi) shift; load_mod jstack-build.sh user-install.sh; cmd_install_pi "$@"; gbrain_hint ;;
+install-cursor) shift; load_mod jstack-build.sh user-install.sh; cmd_install_cursor "$@"; gbrain_hint ;;
+sync) shift; load_mod jstack-build.sh; cmd_sync "$@" ;;
+build) load_mod jstack-build.sh; cmd_build ;;
 check) shift; cmd_check "$@" ;;
-smoke) shift; cmd_smoke "$@" ;;
-doctor) shift; cmd_doctor "$@" ;;
-run) shift; python3 -sEB "$ROOT/plugins/flow/skills/route/run_ledger.py" --commands "$ROOT/plugins/flow/skills/route/commands.txt" "$@" ;;
-contract) shift; python3 -sEB "$ROOT/plugins/flow/skills/route/contract.py" contract "$@" ;;
-verify) shift; python3 -sEB "$ROOT/plugins/flow/skills/route/contract.py" verify "$@" ;;
-check-receipt) shift; python3 -sEB "$ROOT/plugins/flow/skills/route/contract.py" check-receipt "$@" ;;
-pre-push) shift; python3 -sEB "$ROOT/plugins/flow/skills/route/contract.py" pre-push "$@" ;;
-runs) shift; python3 -IB "$ROOT/scripts/runs.py" "$@" ;;
-report) shift; python3 -IB "$ROOT/plugins/flow/skills/route/report.py" "$@" ;;
-eval) shift; "$ROOT/evals/run.sh" "$@" ;;
+smoke) shift; load_mod jstack-build.sh user-install.sh jstack-smoke.sh; cmd_smoke "$@" ;;
+release) shift; exec bash "$ROOT/scripts/release.sh" "$ROOT" "$@" ;;
+eval) shift; exec "$ROOT/evals/run.sh" "$@" ;;
 "" | -h | --help | help) sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//' ;;
 *) sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//' >&2; exit 2 ;;
 esac

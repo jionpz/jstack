@@ -22,17 +22,18 @@ def bash_exe() -> str:
 
 
 def extract_func(name: str) -> str:
-    lines = JSTACK.read_text(encoding="utf-8").splitlines(keepends=True)
     start = f"{name}() {{"
-    idx = next((i for i, line in enumerate(lines) if line.startswith(start)), None)
-    if idx is None:
-        raise AssertionError(f"jstack 中找不到 {name}")
-    out = [lines[idx]]
-    for line in lines[idx + 1 :]:
-        out.append(line)
-        if line == "}\n" or line == "}":
-            break
-    return "".join(out)
+    for src in (JSTACK, REPO / "scripts/jstack-check.sh"):
+        lines = src.read_text(encoding="utf-8").splitlines(keepends=True)
+        idx = next((i for i, line in enumerate(lines) if line.startswith(start)), None)
+        if idx is not None:
+            out = [lines[idx]]
+            for line in lines[idx + 1 :]:
+                out.append(line)
+                if line == "}\n" or line == "}":
+                    break
+            return "".join(out)
+    raise AssertionError(f"jstack 中找不到 {name}")
 
 
 def estimate_tokens(text: str) -> int:

@@ -144,6 +144,7 @@ class FastPathProtocolTests(unittest.TestCase):
         fake_root = self.base / "fake-repo"
         (fake_root / "scripts").mkdir(parents=True)
         shutil.copy2(COMPILER, fake_root / "scripts/compile-protocols.py")
+        shutil.copy2(REPO / "scripts/_export_common.py", fake_root / "scripts/_export_common.py")
         proto_dir = fake_root / "plugins/flow/protocols"
         shutil.copytree(BUILT_FLOW / "protocols", proto_dir)
 

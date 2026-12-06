@@ -42,23 +42,25 @@ def bash_exe() -> str:
 
 
 def extract_jstack_funcs(names: list[str]) -> str:
-    text = JSTACK.read_text(encoding="utf-8")
-    lines = text.splitlines(keepends=True)
+    sources = [JSTACK, REPO / "scripts/jstack-check.sh", REPO / "scripts/user-install.sh"]
     snippets = []
     for name in names:
         start = f"{name}() {{"
-        idx = None
-        for i, line in enumerate(lines):
-            if line.startswith(start):
-                idx = i
+        chunk = None
+        for src in sources:
+            if not src.is_file():
+                continue
+            lines = src.read_text(encoding="utf-8").splitlines(keepends=True)
+            idx = next((i for i, line in enumerate(lines) if line.startswith(start)), None)
+            if idx is not None:
+                chunk = [lines[idx]]
+                for line in lines[idx + 1 :]:
+                    chunk.append(line)
+                    if line == "}\n" or line == "}":
+                        break
                 break
-        if idx is None:
+        if chunk is None:
             raise AssertionError(f"jstack 中找不到函数 {name}")
-        chunk = [lines[idx]]
-        for line in lines[idx + 1 :]:
-            chunk.append(line)
-            if line == "}\n" or line == "}":
-                break
         snippets.append("".join(chunk))
     return "\n".join(snippets)
 

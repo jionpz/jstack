@@ -206,7 +206,7 @@ class RunsCliTests(unittest.TestCase):
             REPO / "scripts" / "runs.py",
             REPO / "scripts" / "jstack-build.sh",
             REPO / "scripts" / "jstack-smoke.sh",
-            REPO / "scripts" / "jstack-doctor.sh",
+            REPO / "scripts" / "doctor.py",
             REPO / "scripts" / "jstack-check.sh",
         ]
         for path in modules:

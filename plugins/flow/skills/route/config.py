@@ -91,7 +91,7 @@ def validate_repo_config(repo: Path) -> list[str]:
             else:
                 sys.path.insert(0, str(Path(__file__).resolve().parent))
                 import stage_table  # noqa: PLC0415
-                if "execute" not in stage_table.parse_stage_table(target.read_text(encoding="utf-8")): errs.append("阶段表缺少 execute 阶段")
+                if "execute" not in stage_table.parse_stage_table(target.read_text(encoding="utf-8"), require_tool_profile=False): errs.append("阶段表缺少 execute 阶段")
         except Exception as exc: errs.append(str(exc))
     return errs
 def validate_user_config(path: Path | None = None) -> list[str]:

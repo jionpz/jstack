@@ -24,6 +24,7 @@ class ToolPolicyTests(unittest.TestCase):
         route.mkdir(parents=True)
         (root / "scripts").mkdir()
         (root / "scripts/tool-policy.py").write_text(SCRIPT.read_text(encoding="utf-8"), encoding="utf-8")
+        (root / "scripts/_export_common.py").write_text((REPO / "scripts/_export_common.py").read_text(encoding="utf-8"), encoding="utf-8")
         (root / "src/flow/skills/route/stage_table.py").write_text(STAGE_TABLE.read_text(encoding="utf-8"), encoding="utf-8")
         (root / STAGES).write_text((REPO / STAGES).read_text(encoding="utf-8"), encoding="utf-8")
         (root / POLICY).write_text((REPO / POLICY).read_text(encoding="utf-8"), encoding="utf-8")

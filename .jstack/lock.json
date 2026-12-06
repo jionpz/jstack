@@ -4,11 +4,11 @@
   "vendor_mode": "committed",
   "jstack": {
     "version": "2.0.0",
-    "commit": "60a89ae8b837121cd570fe3db3879795bbf1fa1e"
+    "commit": "a9e764b78c34e2377595bfae94a60bd8639a2cd1"
   },
   "vendor": {
-    "tree": "0290e1751b5219d21de1027a9a11f98092599bc7b569084796d38156fd47a0c1",
-    "integrity": "c7e35ab2d2044b4cad8b1730164367e87ca47a76a76a9141e7bbe01ca4d7835b"
+    "tree": "f5004a4affb656935a6d818201a3a4c5b5c532b09dd79f4f8bf42821f5b9c134",
+    "integrity": "53cfff783dc9366f1f55481b8873bd5db57b8948501a770cb71e90eed77191b7"
   },
   "upstream": {
     "pstack": "b7b93c36be9bcc36a74db438e0fd385d660bc559",
@@ -26,7 +26,7 @@
       "version": "1.3.2+jstack.ea62521"
     },
     "flow": {
-      "version": "2.0.0+jstack.1a56fd6"
+      "version": "2.0.0+jstack.87cd987"
     }
   },
   "harnesses": {
