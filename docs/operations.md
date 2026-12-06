@@ -1,0 +1,28 @@
+# CI、Smoke 验证与发布运维
+
+## 离线 CI 与 `./jstack check` 排查
+
+[`.github/workflows/check.yml`](../.github/workflows/check.yml) 在 `macos-15`（含系统 `/bin/bash` 3.2 与 UTF-8 locale）和 `ubuntu-24.04` 上运行 `./jstack check`，检验可离线重复的工程约束：
+
+1. 构建一致性（`upstream/` + `patches/` vs `plugins/`、`pstack-cursor` 转换规则、双端 manifest、Pi package）。
+2. Fast-path 单跳协议（5 份 `<= 900` Tokens）、`stages.md` 跨布局定位、单轨 `tree receipt` 与仓外契约锁、多端 Hook 协议、`managed-export` / `tool-policy`、CAS 水合与 CLI 安全、以及代码/文档体积门禁。
+3. `claude plugin validate` 与 `./jstack eval --selftest`（验证 `evals/tasks` 初始必败、应用参考解必过；`m-route-concurrent-add` 仅在临时测试目录注入屏障验证竞态）。
+
+**诊断顺序**：先确认 Actions 最新非 cancelled/queued 运行；定位第一条 `✗` 并用对应子测试单独复现；本地运行 `./jstack eval --selftest <任务>` 验证单题自检。
+
+## Headless Smoke 与真机首轮验收
+
+- **自动 smoke**：`./jstack smoke [all|claude-code|pi|omp|cursor|codex]`（或 `./jstack check --smoke`）。`all` 要求 `claude-code` 与 `pi` 通过（`JSTACK_SMOKE_TIMEOUT` 默认 600s，`SMOKE_SETTLE_LINE` 处理 Pi subagents 常驻句柄）；`omp`、`cursor`（调用内置 `plugins-loader.cjs`）、`codex` 为尽力而为。
+- **干净克隆首轮手工验收**（需模型与登录态）：用 `./jstack install --scope project --harnesses <h> --repo <tmp>`（测 Pi 委派时加 `--with-pi-recommended`）生成临时仓并提交后克隆到新路径，隔离用户级 JStack 插件/扩展打开新会话，逐项核对：
+  1. **只读调查**：发送「为什么 `lookup` 会返回 None？」，确认从克隆内读取 `route/SKILL.md`、`size=Question`、`path=investigate`、工作区干净。
+  2. **普通问候**：新会话发「你好」，不应加载 `route` 或创建状态记录。
+  3. **门禁实测**：运行 `stage.sh start execute,verify` 后要求直接结束，确认提示注入与 Stop 拦截记录（Cursor 查 Hooks output；Codex 首次需信任 `.codex/hooks.json`）。
+  4. **Pi 委派**：未配子代理包时 `verify` 报告 `blocked`；带 `--with-pi-recommended` 克隆通过 `Agent` 在独立上下文完成真实命令验证。
+  - Cursor IDE / Codex CLI 交互排查：`./jstack install-cursor` 验证 `~/.cursor/plugins/local/{pstack,spec,flow}` 为普通目录（非符号链接）且 `pstack` 含 `is_background: true`；Codex 查看 `~/.codex/config.toml` 中 `[hooks.state]` 信任状态。用 `./jstack runs --repo "$clone" --json` 核对状态记录。
+
+## 正式发布、升级与回滚
+
+1. **发布（仅干净 `main`）**：`./jstack release --check` 跑通完整 `./jstack check --smoke` 后，运行 `./jstack release --publish` 发布 `vX.Y.Z` GitHub Release（`vX.Y.Z` tag 永不移动或覆盖）。
+2. **检查可用更新**：`./jstack doctor --updates --repo <项目>` 只读比对项目 lock 的提交与远端最新稳定 Release（显式联网，`prompt` hook 不联网；限流时自动复用本机 `gh`）。
+3. **升级项目**：从官方 tag 检出（`git checkout --detach vX.Y.Z`），在旧 checkout 或新版本中先运行 `./jstack refresh --dry-run --repo <项目>` 预览，再执行 `./jstack refresh --repo <项目>` 与 `./jstack doctor --repo <项目>` 并提交目标仓 diff。新接入团队项目先按 [ADR-0006](adr/0006-project-level-install.md) 与 CAS 模式初始化（用户级渠道另用原生插件市场更新）。
+4. **回滚项目**：在目标仓库直接 `git revert <升级提交>` 并重跑 `./jstack doctor --repo <项目>`；需要修复 JStack 本身时在 `main` 提交修正并发布新 tag。演练只应在专用临时克隆中进行。

@@ -4,7 +4,7 @@
 
 ## 背景
 
-`ADR-0002` 与 `ADR-0008` 将阶段表 `src/flow/skills/route/stages.md` 与 `tool-policy.json` 定为 jstack 与 Keel 托管导出（`managed-export`）的单一事实源。但在交互式会话中，跨 `flow`、`pstack`、`spec` 多文件跳转读取、9 个项目级入口 skill 的 frontmatter 常驻暴露，以及 `prompt.sh` 每轮重复注入全量命令清单，造成了高额首轮与每轮上下文税，并降低了轻量执行模型（`work model`）在短路径上的路由遵循率（`evals/reports/2026-11-17.md`）。
+`ADR-0002` 与 `ADR-0008` 将阶段表 `src/flow/skills/route/stages.md` 与 `tool-policy.json` 定为 jstack 与 Keel 托管导出（`managed-export`）的单一事实源。但在交互式会话中，跨 `flow`、`pstack`、`spec` 多文件跳转读取、9 个项目级入口 skill 的 frontmatter 常驻暴露，以及 `prompt.sh` 每轮重复注入全量命令清单，造成了高额首轮与每轮上下文税，并降低了轻量执行模型（`work model`）在短路径上的路由遵循率。
 
 若直接废除三插件与阶段表，会同时破坏 Keel 1.0 `managed package` 导出契约与 S/M/L 任务中“作者自测不等于独立验收”的护城河。
 

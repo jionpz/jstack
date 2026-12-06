@@ -8,7 +8,7 @@ Run stage commands with `$STAGE` (the `stage.sh` beside `route`: `.claude/skills
 1. Start: `"$STAGE" start --size Question investigate`.
 2. Strict read-only: NEVER modify tracked files (`src/`, `bin/`, tests, configs), create commits, or open/merge PRs.
 3. Trace the real code paths, tests, `git log`/`blame`, or `gh pr view` state (`path:line` citations). For motivation ("why") questions, check commit history and ADRs (`docs/adr/`).
-4. If diagnostic command execution is helpful and read-only, run it on temp paths (or `"$STAGE" receipt -- <readonly_cmd>` only when `.jstack/config.json` configures checks on a clean worktree) without leaving repo mutations.
+4. If diagnostic command execution is helpful and read-only, run it on temp paths (or `"$STAGE" verify -- <readonly_cmd>` only when `.jstack/config.json` configures checks on a clean worktree) without leaving repo mutations.
 5. Structure the answer cleanly:
    - Explanation: **Overview / Key Concepts / How It Works / Where Things Live (`path:line`) / Gotchas** (omit unused sections).
    - Decision/tradeoff question: concrete recommendation + compact tradeoffs table. If asked "are we sure?", give an honest verdict with evidence and push back if the premise is wrong.

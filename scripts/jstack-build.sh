@@ -252,8 +252,7 @@ EOF
 	if [ "$changed" = 0 ]; then
 		say "上游 $PLUGIN 没有变化（$version @ ${sha:0:7}）"
 	else
-		printf '| %s | %s | %s | `%s` | %s 处文件变化 |\n' "$(date -u +%Y-%m-%d)" "$PLUGIN" "$version" "${sha:0:7}" "$changed" >>"$ROOT/SYNC-LOG.md"
-		say "上游 $PLUGIN 有 $changed 处文件变化（$version @ ${sha:0:7}），已记入 SYNC-LOG.md"
+		say "上游 $PLUGIN 有 $changed 处文件变化（$version @ ${sha:0:7}），已更新 upstream/${PLUGIN}.lock.json"
 	fi
 	mkdir -p "$OUT"
 	rsync -rlpc --delete --exclude node_modules "$cand_build/" "$OUT/"

@@ -1,0 +1,268 @@
+"""Consolidates stage table, 7-layout locate, hook adapters, route budget, fast-path protocols, and core hook protocol matrix."""
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import re
+import runpy
+import shutil
+import subprocess
+import sys
+import unittest
+
+from _harness import CHECK_SH, FLOW_BUILT, FLOW_HOOKS, FLOW_ROUTE, FLOW_SRC, IsolatedEnv, JSTACK, PROJECT_INSTALL, REPO, bash_exe, extract_shell_func, init_git_repo, run_cmd
+
+COMPILER = REPO / "scripts/compile-protocols.py"
+STAGE_TABLE = FLOW_ROUTE / "stage_table.py"
+STAGES_MD = FLOW_ROUTE / "stages.md"
+VENDOR_FLOW = REPO / ".jstack/vendor/plugins/flow"
+MINIMAL_4 = "## Stages\n\n| Stage | Output | Gate | Providers |\n|---|---|---|---|\n| size | One line | None | `flow:route` |\n| execute | Changes | None | `flow:execute` |\n| verify | Evidence | Proof | `flow:verify` |\n"
+ALL_9_STAGES = ["size", "clarify", "plan", "investigate", "execute", "verify", "review", "land", "archive"]
+
+
+def _est_tokens(text: str) -> int:
+    ascii_chars = sum(1 for ch in text if ord(ch) < 128)
+    non_ascii = len(text) - ascii_chars
+    return int(round(ascii_chars / 4.0 + non_ascii * 1.15))
+
+
+class HooksAndProtocolsTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.iso = IsolatedEnv("js-hp-")
+        self.base = self.iso.base
+        self.state_dir = self.iso.state_dir
+        self.env = self.iso.env({"JSTACK_USER_CONFIG": str(self.base / "no-user-cfg.json")})
+
+    def tearDown(self) -> None:
+        self.iso.cleanup()
+
+    def _stage(self, sid: str, *args: str, cwd: Path | None = None, env: dict[str, str] | None = None, inp: str | None = None) -> subprocess.CompletedProcess[str]:
+        e = {**self.env, **(env or {})}
+        if sid:
+            e["CLAUDE_CODE_SESSION_ID"] = sid
+        return run_cmd([bash_exe(), str(FLOW_BUILT / "skills/route/stage.sh"), *args], cwd=cwd, env=e, input=inp)
+
+    def _hook(self, name: str, payload: str, *, cwd: Path | None = None, env: dict[str, str] | None = None, flow: Path = FLOW_BUILT) -> subprocess.CompletedProcess[str]:
+        return run_cmd([bash_exe(), str(flow / "hooks" / f"{name}.sh")], cwd=cwd, env={**self.env, **(env or {})}, input=payload)
+
+    def test_stage_table_and_seven_install_layouts(self) -> None:
+        mod = runpy.run_path(str(STAGE_TABLE))
+        parse, uniq, err_cls = mod["parse_stage_table"], mod["unique_providers"], mod["StageTableError"]
+        self.assertFalse((REPO / "scripts/stage_table.py").exists())
+        full = parse(STAGES_MD.read_text(encoding="utf-8"), require_tool_profile=True, require_tiers=True)
+        self.assertEqual(list(full.keys()), ALL_9_STAGES)
+        self.assertIn("flow:route", uniq(full))
+        with self.assertRaises(err_cls):
+            parse(MINIMAL_4, require_tool_profile=True)
+        self.assertEqual(uniq(parse(MINIMAL_4, require_tool_profile=False)), ["flow:route", "flow:execute", "flow:verify"])
+
+        bad_cases = [
+            "# Title\n| Stage | Output | Gate | Providers |\n|---|---|---|---|\n| execute | x | y | `flow:route` |\n",
+            "## Stages\n\n| Name | Output | Gate | Providers |\n|---|---|---|---|\n| execute | x | y | `flow:route` |\n",
+            "## Stages\n\n| Stage | Output | Gate | Providers |\n|---|---|---|---|\n| execute | x | y |\n",
+            "## Stages\n\n| Stage | Output | Gate | Providers |\n|---|---|---|---|\n| BadName | x | y | `flow:route` |\n",
+            "## Stages\n\n| Stage | Output | Gate | Providers |\n|---|---|---|---|\n| execute | x | y | `flow:route` |\n| execute | a | b | `flow:route` |\n",
+            "## Stages\n\n| Stage | Output | Gate | Providers | Tool profile | Tier |\n|---|---|---|---|---|---|\n| execute | x | y | `flow:route` | `developer` | fast / slow |\n",
+            "## Stages\n\n| Stage | Output | Gate | Providers | Tool profile | Managed ticket |\n|---|---|---|---|---|---|\n| execute | x | y | `flow:route` | `developer` | optional |\n",
+        ]
+        for txt in bad_cases:
+            with self.assertRaises(err_cls):
+                parse(txt, require_tool_profile=False)
+
+        custom = self.base / "custom.md"; custom.write_text(MINIMAL_4)
+        self.assertEqual(run_cmd([sys.executable, "-IB", str(STAGE_TABLE), "validate", str(custom), "--require-stage", "execute"]).returncode, 0)
+        self.assertIn("land", run_cmd([sys.executable, "-IB", str(STAGE_TABLE), "validate", str(custom), "--require-stage", "land"]).stderr)
+        want = run_cmd([sys.executable, "-IB", str(STAGE_TABLE), "providers", str(STAGES_MD)]).stdout.splitlines()
+        self.assertEqual([l.split("\t", 1)[0] for l in run_cmd([sys.executable, "-IB", str(STAGE_TABLE), "rows", str(STAGES_MD)]).stdout.splitlines()], ALL_9_STAGES)
+
+        # 7 install layouts + AGENTS.md count check + missing provider negative case
+        L = (self.base / "layouts"); (L / "empty").mkdir(parents=True)
+        L = L.resolve()
+        for p in ("pstack", "spec", "flow"):
+            v = json.loads((REPO / f"plugins/{p}/.claude-plugin/plugin.json").read_text())["version"]
+            for dst in (L / f"claude/.claude/plugins/cache/jstack/{p}/{v}", L / f"omp/.omp/plugins/cache/plugins/jstack___{p}___{v}", L / f"codex/.codex/plugins/cache/jstack/{p}/{v.split('+', 1)[0]}"):
+                dst.parent.mkdir(parents=True, exist_ok=True); shutil.copytree(REPO / "plugins" / p, dst)
+        for src_p, dst_p in (("pstack-cursor", L / "cursor/.cursor/plugins/local/pstack"), ("spec", L / "cursor/.cursor/plugins/local/spec"), ("flow", L / "cursor/.cursor/plugins/local/flow"),
+                             ("pstack", L / "pi/.pi/agent/npm/node_modules/jstack/plugins/pstack"), ("spec", L / "pi/.pi/agent/npm/node_modules/jstack/plugins/spec"), ("flow", L / "pi/.pi/agent/npm/node_modules/jstack/plugins/flow")):
+            dst_p.parent.mkdir(parents=True, exist_ok=True); shutil.copytree(REPO / "plugins" / src_p, dst_p)
+        shutil.copy2(REPO / "package.json", L / "pi/.pi/agent/npm/node_modules/jstack/package.json")
+        (L / "link/.agents/skills").mkdir(parents=True); (L / "link/.agents/skills/route").symlink_to(REPO / "plugins/flow/skills/route")
+        fv = json.loads((REPO / "plugins/flow/.claude-plugin/plugin.json").read_text())["version"]
+        layouts = [
+            ("local", REPO / "plugins/flow", REPO / "plugins", L / "empty"),
+            ("claude", L / f"claude/.claude/plugins/cache/jstack/flow/{fv}", L / "claude", L / "claude"),
+            ("omp", L / f"omp/.omp/plugins/cache/plugins/jstack___flow___{fv}", L / "omp", L / "omp"),
+            ("cursor", L / "cursor/.cursor/plugins/local/flow", L / "cursor", L / "cursor"),
+            ("pi", L / "pi/.pi/agent/npm/node_modules/jstack/plugins/flow", L / "pi", L / "pi"),
+            ("codex", L / f"codex/.codex/plugins/cache/jstack/flow/{fv.split('+', 1)[0]}", L / "codex", L / "codex"),
+            ("link", L / "link/.agents", REPO / "plugins", L / "link"),
+        ]
+        for name, fdir, tree, home in layouts:
+            res = run_cmd([bash_exe(), str(fdir / "skills/route/locate.sh")], env={**self.env, "HOME": str(home), "JSTACK_STAGES_FILE": ""})
+            self.assertEqual(res.returncode, 0, f"{name}: {res.stderr}")
+            lines = [l.split("\t", 1) for l in res.stdout.splitlines() if "\t" in l]
+            self.assertEqual([x[0] for x in lines], want, name)
+            self.assertTrue(all(Path(x[1]).is_file() and Path(x[1]).resolve().is_relative_to(tree.resolve()) for x in lines), name)
+        m = re.search(r"在 (\d+) 种安装布局下核对", (REPO / "AGENTS.md").read_text())
+        self.assertEqual(int(m.group(1)) if m else -1, len(layouts))
+        bad_stages = self.base / "bad-stages.md"
+        bad_stages.write_text(STAGES_MD.read_text().replace(f"`{want[0]}`", "`spec:no-such-skill`", 1))
+        neg = run_cmd([bash_exe(), str(FLOW_BUILT / "skills/route/locate.sh")], env={**self.env, "HOME": str(L / "empty"), "JSTACK_STAGES_FILE": str(bad_stages)})
+        self.assertNotEqual(neg.returncode, 0); self.assertIn("spec:no-such-skill", neg.stderr)
+
+    def test_route_budget_fast_path_and_project_hook_adapters(self) -> None:
+        # route budget guard & negative over-8192/400 checks
+        skill = FLOW_ROUTE / "SKILL.md"; self.assertLessEqual(skill.stat().st_size, 8192)
+        rb_fn = extract_shell_func([CHECK_SH], "check_route_budget")
+        run_rb = lambda root: run_cmd([bash_exe(), "-c", f'set -eu\nROOT={str(root)!r}\nsay() {{ printf "%s\\n" "$*"; }}\n{rb_fn}\ncheck_route_budget\n'], env=self.env)
+        self.assertIn("route/SKILL.md 体积符合预算", run_rb(REPO).stdout)
+        fr = self.base / "fake-rb"; (fr / "src/flow/skills/route").mkdir(parents=True); (fr / "src/flow/hooks").mkdir(parents=True)
+        for fn in ("commands.txt", "stage.sh"): shutil.copy2(FLOW_ROUTE / fn, fr / "src/flow/skills/route" / fn)
+        shutil.copy2(FLOW_SRC / "hooks/prompt.sh", fr / "src/flow/hooks/prompt.sh")
+        (fr / "src/flow/skills/route/SKILL.md").write_bytes(b"a" * 8193); self.assertNotEqual(run_rb(fr).returncode, 0)
+        (fr / "src/flow/skills/route/SKILL.md").write_text("---\nname: route\ndescription: " + ("x" * 410) + "\n---\n")
+        self.assertNotEqual(run_rb(fr).returncode, 0)
+
+        # commands.txt single source & 5-harness resident token budget <= 350
+        fc = self.base / "flow-c"; shutil.copytree(FLOW_BUILT, fc)
+        tc = self.base / "cmd-repo"; init_git_repo(tc)
+        ce = {**self.env, "JSTACK_SESSION_ID": "cmd-sid", "CLAUDE_PLUGIN_ROOT": str(fc)}
+        run_cmd([bash_exe(), str(fc / "skills/route/stage.sh"), "start", "execute,verify"], cwd=tc, env=ce)
+        with (fc / "skills/route/commands.txt").open("a") as fh: fh.write("core\tsentinel-cmd <arg>\t测试\n")
+        self.assertIn("sentinel-cmd <arg>", run_cmd([bash_exe(), str(fc / "skills/route/stage.sh"), "--help"], cwd=tc, env=ce).stdout)
+        self.assertIn("sentinel-cmd <arg>", self._hook("prompt", '{"session_id":"cmd-sid","hook_event_name":"UserPromptSubmit","prompt":"hi"}', cwd=tc, env=ce, flow=fc).stdout)
+
+        ir = self.base / "inst-budget"; init_git_repo(ir)
+        self.assertEqual(run_cmd([str(JSTACK), "install", "--all", "--scope", "project", "--repo", str(ir)], env=self.env).returncode, 0)
+        be = {**self.env, "JSTACK_SESSION_ID": "res-sid"}
+        run_cmd([bash_exe(), str(ir / ".jstack/vendor/plugins/flow/skills/route/stage.sh"), "start", "execute,verify,review,land,archive"], cwd=ir, env=be)
+        pl = '{"session_id":"res-sid","hook_event_name":"UserPromptSubmit","prompt":"hi"}'
+        first = self._hook("prompt", pl, cwd=ir, env=be, flow=ir / ".jstack/vendor/plugins/flow").stdout
+        steady = self._hook("prompt", pl, cwd=ir, env=be, flow=ir / ".jstack/vendor/plugins/flow").stdout
+        self.assertGreater(len(first.splitlines()), 3); self.assertLessEqual(len(steady.splitlines()), 3)
+        for gpath, sdir in ((ir / ".claude/rules/jstack-route.md", ir / ".claude/skills"), (ir / "AGENTS.md", ir / ".agents/skills")):
+            txt = gpath.read_text() if gpath.name == "jstack-route.md" else re.search(r"<!-- BEGIN jstack:route -->(.*?)<!-- END jstack:route -->", gpath.read_text(), re.S).group(1)
+            fm = re.match(r"\A---\r?\n.*?\r?\n---", (sdir / "route/SKILL.md").read_text(), re.S).group(0)
+            self.assertLessEqual(_est_tokens("\n".join([txt, fm, steady])), 350)
+
+        # fast-path protocols compiler, tiers, guard, XS receipt E2E, managed-export modes
+        cmod = runpy.run_path(str(COMPILER))
+        self.assertEqual(sorted(p.name for p in (FLOW_BUILT / "protocols").glob("*.md")), sorted(f"{n}.md" for n in cmod["PROTOCOL_NAMES"]))
+        texts = {n: (FLOW_BUILT / f"protocols/{n}.md").read_text() for n in cmod["PROTOCOL_NAMES"]}
+        for n, t in texts.items():
+            self.assertEqual(t, (VENDOR_FLOW / f"protocols/{n}.md").read_text())
+            self.assertLessEqual(cmod["check_protocol_text"](n, t), 900)
+        self.assertIn("--size Question investigate", texts["investigate"]); self.assertIn("--size XS", texts["patch"])
+        self.assertIn("2 independent fresh-context verifiers", texts["epic"]); self.assertIn("memory.gbrain=true", texts["epic"])
+        fp_fn = extract_shell_func([CHECK_SH], "check_fast_path_protocols")
+        fp_r = self.base / "fp-r"; (fp_r / "scripts").mkdir(parents=True)
+        for s in ("compile-protocols.py", "_export_common.py"): shutil.copy2(REPO / "scripts" / s, fp_r / "scripts" / s)
+        shutil.copytree(FLOW_BUILT / "protocols", fp_r / "plugins/flow/protocols")
+        run_fp = lambda: run_cmd([bash_exe(), "-c", f'set -eu\nROOT={str(fp_r)!r}\nsay() {{ printf "%s\\n" "$*"; }}\n{fp_fn}\ncheck_fast_path_protocols\n'], env=self.env)
+        self.assertEqual(run_fp().returncode, 0)
+        orig_p = (fp_r / "plugins/flow/protocols/patch.md").read_text()
+        (fp_r / "plugins/flow/protocols/patch.md").write_text(orig_p + "\nRead SKILL.md\n"); self.assertNotEqual(run_fp().returncode, 0)
+        (fp_r / "plugins/flow/protocols/patch.md").write_text("word " * 1900); self.assertNotEqual(run_fp().returncode, 0)
+        (fp_r / "plugins/flow/protocols/patch.md").unlink(); self.assertNotEqual(run_fp().returncode, 0)
+
+        for args, mode in (([], "investigation"), (["--ticket-id", "JT-1", "--size", "S", "--with-stage-tiers"], "ticket"), (["--route", "--with-stage-tiers"], "route")):
+            self.assertEqual(json.loads(run_cmd([sys.executable, "-IB", str(REPO / "scripts/managed-export.py"), "--root", str(REPO), *args], env=self.env).stdout)["mode"], mode)
+
+        # project-hook-adapters: stage-hooks + native Cursor prompt/stop
+        ad = self.base / "repo with spaces"; init_git_repo(ad); (ad / ".claude").mkdir(); (ad / ".cursor").mkdir(); (ad / ".codex").mkdir()
+        self.assertEqual(run_cmd([sys.executable, "-IB", str(PROJECT_INSTALL), "stage-hooks", str(ad)], env=self.env).returncode, 0)
+        ch = json.loads((ad / ".claude/settings.json").read_text())["hooks"]
+        self.assertNotIn("PreToolUse", ch); self.assertTrue(all(h["hooks"][0]["command"].startswith("JSTACK_CURSOR_HOOK_SOURCE=claude-project exec ") for h in ch["UserPromptSubmit"] + ch["Stop"]))
+        cuh = json.loads((ad / ".cursor/hooks.json").read_text())["hooks"]
+        self.assertNotIn("beforeShellExecution", cuh); self.assertEqual(cuh["stop"][0]["loop_limit"], 3)
+        adh = ad / ".jstack/vendor/plugins/flow"; shutil.copytree(FLOW_BUILT / "hooks", adh / "hooks"); shutil.copytree(FLOW_BUILT / "skills", adh / "skills")
+        (self.state_dir / "ad-sid").write_text('{"v":2,"path":["execute","verify"],"stage":"execute"}\n')
+        ae = {**self.env, "JSTACK_REPO": str(ad)}
+        self.assertIn("当前阶段 execute", json.loads(self._hook("prompt", '{"conversation_id":"ad-sid","hook_event_name":"beforeSubmitPrompt","prompt":"hi"}', env=ae, flow=adh).stdout)["additional_context"])
+        self.assertIn("jstack verify", json.loads(self._hook("stop", '{"conversation_id":"ad-sid","hook_event_name":"stop","status":"completed","loop_count":0}', env=ae, flow=adh).stdout)["followup_message"])
+
+    def test_hooks_matrix_sid_precedence_and_injection(self) -> None:
+        # hook manifests + executables + SID precedence + first-turn injection + jq/nojq stop matrix + pending + scratch
+        for f in (FLOW_BUILT / "skills/route/stage.sh", FLOW_BUILT / "hooks/prompt.sh", FLOW_BUILT / "hooks/stop.sh"):
+            self.assertTrue(os.access(f, os.X_OK), f)
+        self.assertIn("./hooks/hooks.cursor.json", (FLOW_BUILT / ".cursor-plugin/plugin.json").read_text())
+
+        no_sid = self._stage("", "start", "execute")
+        self.assertIn("没有会话 id", no_sid.stdout + no_sid.stderr); self.assertEqual(list(self.state_dir.iterdir()), [])
+        for var, val in (("CURSOR_CONVERSATION_ID", "c-sid"), ("PI_SESSION_ID", "p-sid"), ("JSTACK_SESSION_ID", "o-sid"), ("CODEX_SESSION_ID", "x-sid")):
+            self.assertEqual(self._stage("", "start", "execute", env={var: val}).returncode, 0)
+            self.assertTrue((self.state_dir / val).is_file())
+        self.assertEqual(self._stage("", "start", "execute", env={"JSTACK_SESSION_ID": "win-sid", "PI_SESSION_ID": "p-sid", "CLAUDE_CODE_SESSION_ID": "cl-sid"}).returncode, 0)
+        self.assertTrue((self.state_dir / "win-sid").is_file())
+
+        sid = "hk-mat-01"
+        self.assertNotEqual(self._stage(sid, "start", "execute,deploy").returncode, 0); self.assertFalse((self.state_dir / sid).exists())
+        self.assertNotEqual(self._stage(sid, "enter", "execute").returncode, 0)
+        self.assertEqual(self._stage(sid, "start", "clarify,execute,verify,land").returncode, 0)
+        self.assertEqual(self._hook("stop", json.dumps({"session_id": sid, "stop_hook_active": False})).stdout, "")
+        self._stage(sid, "ask", "排序按 due 还是按标题？"); self._stage(sid, "ask", "排序按 due 还是按标题？")
+        self.assertEqual(json.loads((self.state_dir / sid).read_text())["asks"], 1)
+        self._stage(sid, "enter", "execute")
+        self.assertNotEqual(self._stage(sid, "enter", "review").returncode, 0)
+        self.assertNotEqual(self._stage(sid, "evidence", "  ").returncode, 0)
+
+        for mode_env in ({}, {"JSTACK_NO_JQ": "1"}):
+            # Missing/active/other/cursor/codex stop + ask rules + prompt injection
+            out_b = self._hook("stop", json.dumps({"session_id": sid, "stop_hook_active": False, "last_assistant_message": "done"}), env=mode_env).stdout
+            self.assertEqual(json.loads(out_b)["decision"], "block")
+            self.assertEqual(self._hook("stop", json.dumps({"session_id": sid, "stop_hook_active": True}), env=mode_env).stdout, "")
+            self.assertEqual(self._hook("stop", json.dumps({"session_id": "other", "stop_hook_active": False}), env=mode_env).stdout, "")
+            cur_b = json.loads(self._hook("stop", json.dumps({"conversation_id": sid, "hook_event_name": "stop", "status": "completed", "loop_count": 0}), env=mode_env).stdout)
+            self.assertIn("jstack verify", cur_b["followup_message"])
+            self.assertEqual(self._hook("stop", json.dumps({"conversation_id": sid, "hook_event_name": "stop", "status": "aborted", "loop_count": 0}), env=mode_env).stdout, "")
+            self.assertEqual(self._hook("stop", json.dumps({"conversation_id": sid, "hook_event_name": "stop", "status": "completed", "loop_count": 3}), env=mode_env).stdout, "")
+            cdx_b = json.loads(self._hook("stop", json.dumps({"session_id": sid, "turn_id": "t1", "hook_event_name": "Stop", "stop_hook_active": False}), env=mode_env).stdout)
+            self.assertEqual(cdx_b["decision"], "block")
+            self._stage(sid, "ask", "排序按 due 还是按标题？")
+            self.assertEqual(json.loads(self._hook("stop", json.dumps({"session_id": sid, "stop_hook_active": False, "last_assistant_message": "done"}), env=mode_env).stdout)["decision"], "block")
+            self.assertEqual(self._hook("stop", json.dumps({"session_id": sid, "stop_hook_active": False, "last_assistant_message": "排序按 due 还是按标题？"}), env=mode_env).stdout, "")
+            self.assertEqual(self._hook("stop", json.dumps({"conversation_id": sid, "hook_event_name": "stop", "status": "completed", "loop_count": 0}), env=mode_env).stdout, "")
+            p_cl = self._hook("prompt", json.dumps({"session_id": sid, "hook_event_name": "UserPromptSubmit", "prompt": "hi"}), env=mode_env).stdout
+            p_cu = json.loads(self._hook("prompt", json.dumps({"conversation_id": sid, "hook_event_name": "beforeSubmitPrompt", "prompt": "hi"}), env=mode_env).stdout)["additional_context"]
+            p_cx = json.loads(self._hook("prompt", json.dumps({"session_id": sid, "turn_id": "t1", "hook_event_name": "UserPromptSubmit", "prompt": "hi"}), env=mode_env).stdout)["hookSpecificOutput"]["additionalContext"]
+            for ptxt in (p_cl, p_cu, p_cx):
+                self.assertIn("当前阶段 execute", ptxt)
+            # First-turn no-state injection + bad sid rejection
+            fresh = "fresh-receipt-01"
+            for raw, ext_fn in ((json.dumps({"session_id": fresh, "hook_event_name": "UserPromptSubmit", "prompt": "hi"}), lambda s: s),
+                                (json.dumps({"conversation_id": fresh, "hook_event_name": "beforeSubmitPrompt", "prompt": "hi"}), lambda s: json.loads(s)["additional_context"]),
+                                (json.dumps({"session_id": fresh, "turn_id": "t1", "hook_event_name": "UserPromptSubmit", "prompt": "hi"}), lambda s: json.loads(s)["hookSpecificOutput"]["additionalContext"])):
+                txt = ext_fn(self._hook("prompt", raw, env=mode_env).stdout)
+                self.assertIn(f"session={fresh}", txt); self.assertIn("Stop 未由此验证", txt)
+            self.assertFalse((self.state_dir / fresh).exists())
+            self.assertEqual(self._hook("prompt", '{"session_id":"../escape","hook_event_name":"UserPromptSubmit"}', env=mode_env).stdout, "")
+
+        # Prior evidence demotion, pending archive tracking, with-scratch cleanup
+        self._stage(sid, "evidence", "./run-tests", "->", "12 passed\n0 failed")
+        st_j = json.loads((self.state_dir / sid).read_text())
+        self.assertEqual(st_j["evidence"][0]["text"], "./run-tests -> 12 passed 0 failed")
+        self._stage(sid, "enter", "verify"); self._stage(sid, "enter", "execute")
+        self.assertTrue(json.loads((self.state_dir / sid).read_text())["prior"][0]["evidence"])
+        self.assertEqual(self._stage(sid, "start", "investigate") if False else self._stage("inv-01", "start", "investigate").returncode, 0)
+        self.assertEqual(self._hook("stop", '{"session_id":"inv-01","stop_hook_active":false}').stdout, "")
+        self.assertEqual(self._stage("inv-01", "end").returncode, 0)
+
+        pr = self.base / "pend-r"; init_git_repo(pr); other_pr = self.base / "pend-o"; init_git_repo(other_pr)
+        self.assertEqual(self._stage("ps1", "pending", cwd=pr).stdout.strip(), "none")
+        self._stage("ps1", "pending", "https://example.test/o/r/pull/7", "closes #74", cwd=pr)
+        self._stage("ps1", "pending", "https://example.test/o/r/pull/70", "closes #75", cwd=pr)
+        self.assertIn("2 条合并后归档待补", self._stage("ps2", "start", "execute,verify", cwd=pr).stdout)
+        self.assertEqual(self._stage("ps3", "pending", cwd=other_pr).stdout.strip(), "none")
+        self._stage("ps1", "settled", "https://example.test/o/r/pull/7", cwd=pr)
+        self.assertEqual(self._stage("ps2", "pending", cwd=other_pr).stdout.strip(), "https://example.test/o/r/pull/70 closes #75")
+        self._stage("ps1", "settled", "https://example.test/o/r/pull/70", cwd=pr)
+        self.assertNotIn("待补", self._stage("ps4", "start", "execute,verify", cwd=pr).stdout)
+
+        for code in (0, 37):
+            ws = run_cmd([sys.executable, "-IB", str(FLOW_ROUTE / "with-scratch.py"), "--", bash_exe(), "-c", 'printf "%s\\n" "$JSTACK_SCRATCH_DIR"; exit "$1"', "_", str(code)], env=self.env)
+            self.assertEqual(ws.returncode, code); self.assertFalse(Path(ws.stdout.strip()).exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

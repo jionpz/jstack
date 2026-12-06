@@ -80,11 +80,11 @@ An installation that lives inside the repository (vendor tree, project settings,
 _Avoid_: local install, per-repo mode
 
 **vendor tree**:
-`<repo>/.jstack/vendor/`: the complete plugin trees plus marketplace manifest a project-scope install runs from.
+`<repo>/.jstack/vendor/`: the complete plugin trees plus marketplace manifest a project-scope install runs from (by default hydrated read-only from the **CAS store** and excluded via git-common-dir info/exclude).
 _Avoid_: copy, mirror
 
 **lock file**:
-`<repo>/.jstack/lock.json`: the recorded upstream commits, plugin versions, vendor tree hash, and per-harness install records that `./jstack doctor` checks against.
+`<repo>/.jstack/lock.json`: the recorded upstream commits, plugin versions, `entry_mode`, `vendor_mode`, vendor tree hash, and per-harness install records that `./jstack doctor` checks against.
 _Avoid_: manifest
 
 **adapter**:
@@ -112,7 +112,7 @@ An out-of-workspace record that freezes a task's baseline revision, permitted fi
 _Avoid_: workspace contract, prompt boundary
 
 **tree receipt**:
-A verification record bound to the working-tree content digest rather than commit identity, staying valid across commits until tracked or untracked file contents change.
+A single-track verification record bound to the working-tree content digest (`HEAD` + index + working tree) rather than commit identity, enforced by `./jstack verify` and `pre-push` gates until tracked or untracked file contents change.
 _Avoid_: exit-code log, commit receipt
 
 **CAS store**:

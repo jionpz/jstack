@@ -15,7 +15,7 @@ All `stage.sh` subcommands live in [commands.txt](commands.txt) (single source f
 | Cursor | `/<name>` |
 | Codex | `$flow:<name>`, `$pstack:<name>`, `$spec:<name>`, or `/skills` picker |
 
-`Tool profile` in `stages.md` references `tool-policy.json` (used by managed launchers via `./jstack tools`; see `docs/harness/tools.md`). Never claim a profile is enforced unless the session was launched with it.
+`Tool profile` in `stages.md` references `tool-policy.json` (used by managed launchers via `./jstack tools`; see `docs/harness.md`). Never claim a profile is enforced unless the session was launched with it.
 
 ## Harness Gates & Reporting Honesty
 

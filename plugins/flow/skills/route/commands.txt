@@ -4,7 +4,7 @@ extra	start [--size <XS|S|M|L|XL|Question>] [--ticket <引用>] [--repo <任务�
 extra	enter <阶段> [--ticket <引用>]	进入路径上的某个阶段，必要时更新当前 ticket
 extra	size <XS|S|M|L|XL|Question>	更新已启动任务的规模
 core	evidence "<命令> -> <结果>"	记录当前阶段证据（verify 证据不与 execute 混用，archive 也需记录）
-extra	verify [--retry]	执行仓库配置的 verify.command，或等待 Stop 已启动的验证
+extra	verify [--retry] [-- <命令> ...]	执行配置/锁定必检命令与追加检查，签发单轨纯树哈希回执（tree receipt）
 core	review finding <ID> "<发现>"	在 review 阶段记录一条发现
 core	review resolution <ID> fixed|dismissed "<理由>"	记录每条发现的处置结果
 core	review complete "<结论>"	所有发现处理完后记录审查结论（允许零发现）
@@ -23,5 +23,5 @@ core	pending "<PR URL> <还剩什么>"	记录 PR 合并后仍需补做的 archiv
 extra	settled <PR URL>	合并后归档做完，清除对应待补记录
 extra	contract lock|unlock|status|check [...]	管理仓外契约锁与变更范围校验
 extra	pre-push install|uninstall|status [--repo <目录>]	管理 Git pre-push 树哈希回执门禁
-extra	receipt [--repo <目录>] [-- <命令> ...]	执行配置/锁定必检命令与追加检查，签发纯树哈希回执（tree receipt）
+extra	receipt [--repo <目录>] [-- <命令> ...]	stage.sh verify 的兼容别名：执行必检与追加命令，签发纯树哈希回执（tree receipt）
 extra	check-receipt [--repo <目录>] [--pre-push]	核对树哈希回执与工作树或推送提交树

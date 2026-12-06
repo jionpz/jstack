@@ -1,1502 +1,509 @@
 #!/usr/bin/env python3
-"""Event-sourced JSONL ledger and CLI for jstack workflow runs."""
-
+"""Event-sourced JSONL ledger and JSON session state CLI for jstack."""
 from __future__ import annotations
 
-import argparse
-import contextlib
-import fcntl
-import io
-import json
-import os
-import re
-import subprocess
-import sys
-import tempfile
-import time
+import json, os, re, subprocess, sys, time
 from datetime import datetime, timezone
 from pathlib import Path
 
-import contract
-import gate
-import recheck
-import report
-import resume
-import stage_table
-import verify
+_HERE = str(Path(__file__).resolve().parent)
+if _HERE not in sys.path: sys.path.insert(0, _HERE)
+import config, contract, gate, recheck, report, stage_table
 
-
-SAFE_ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
-FINDING_ID_RE = re.compile(r"^[A-Za-z0-9_-]+$")
-HEX_SHA_RE = re.compile(r"^[0-9a-fA-F]{40}$|^[0-9a-fA-F]{64}$")
+FINDING_ID_RE, HEX_SHA_RE = re.compile(r"^[A-Za-z0-9_-]+$"), re.compile(r"^[0-9a-fA-F]{40}$|^[0-9a-fA-F]{64}$")
 PR_URL_RE = re.compile(r"^https://[^/]+/.+/(pull|merge_requests)/[0-9]+")
-VALID_SIZES = ("-", "XS", "S", "M", "L", "XL", "Question")
-MUTABLE_SIZES = ("XS", "S", "M", "L", "XL", "Question")
-STALE_SECONDS = 7 * 86400
-
-SESSION_ENV_ORDER = (
-    "JSTACK_SESSION_ID",
-    "PI_SESSION_ID",
-    "CLAUDE_CODE_SESSION_ID",
-    "CURSOR_CONVERSATION_ID",
-    "CODEX_SESSION_ID",
-)
-
-SUBAGENT_RUN_COMMANDS = {
-    "evidence",
-    "review",
-    "finding",
-    "resolution",
-    "land",
-    "pr",
-    "default",
-    "decision",
-    "ask",
-}
-SUBAGENT_READ_COMMANDS = {"show", "gate", "status", "events"}
-MUTATING_COMMANDS = {
-    "start",
-    "enter",
-    "size",
-    "evidence",
-    "verify",
-    "review",
-    "finding",
-    "resolution",
-    "land",
-    "pr",
-    "default",
-    "decision",
-    "ask",
-    "_clear-ask",
-    "end",
-    "resume",
-    "pending",
-    "settled",
-}
-
+VALID_SIZES, MUTABLE_SIZES, STALE_SECONDS = ("-", "XS", "S", "M", "L", "XL", "Question"), ("XS", "S", "M", "L", "XL", "Question"), 7 * 86400
+SESSION_ENV_ORDER = ("JSTACK_SESSION_ID", "PI_SESSION_ID", "CLAUDE_CODE_SESSION_ID", "CURSOR_CONVERSATION_ID", "CODEX_SESSION_ID")
+SUBAGENT_RUN_COMMANDS = {"evidence", "review", "finding", "resolution", "land", "pr", "default", "decision", "ask"}
+MUTATING_COMMANDS = SUBAGENT_RUN_COMMANDS | {"start", "enter", "size", "verify", "_clear-ask", "end", "resume", "pending", "settled"}
+RECHECK_STAGES = ("verify", "review", "land", "archive")
 
 class LedgerError(Exception):
-    def __init__(self, message: str, code: int = 1) -> None:
-        super().__init__(message)
-        self.code = code
+    def __init__(self, msg: str, code: int = 1) -> None: super().__init__(msg); self.code = code
 
+class UsageError(Exception): pass
 
-class UsageError(Exception):
-    pass
-
-
-def _utc_iso(ts: float | None = None) -> str:
-    dt = datetime.fromtimestamp(ts if ts is not None else time.time(), tz=timezone.utc)
-    return dt.strftime("%Y-%m-%dT%H:%M:%SZ")
-
-
-def _safe_id(value: str) -> bool:
-    return bool(value and value not in (".", "..") and SAFE_ID_RE.fullmatch(value))
-
-
-def _collapse_ws(args: list[str]) -> str:
-    joined = " ".join(args)
-    return re.sub(r"[\r\n]", " ", joined).strip()
-
+_utc_iso = lambda ts=None: datetime.fromtimestamp(time.time() if ts is None else ts, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+_collapse = lambda args: re.sub(r"[\r\n]", " ", " ".join(args)).strip()
+_run_root = lambda sdir: sdir.parent / "runs"
+_write_state = lambda sf, d: config.atomic_write(sf, json.dumps(d, ensure_ascii=False, separators=(",", ":")) + "\n")
+_repo_of = lambda d: Path(str(d.get("repo") or os.getcwd()))
 
 def _posix_cksum(data: bytes) -> int:
-    crc = 0
-    for b in data:
+    crc, n = 0, len(data)
+    for b in [*data]:
         crc ^= b << 24
-        for _ in range(8):
-            crc = ((crc << 1) ^ 0x04C11DB7) & 0xFFFFFFFF if (crc & 0x80000000) else ((crc << 1) & 0xFFFFFFFF)
-    n = len(data)
+        for _ in range(8): crc = ((crc << 1) ^ 0x04C11DB7) & 0xFFFFFFFF if (crc & 0x80000000) else ((crc << 1) & 0xFFFFFFFF)
     while n:
         crc ^= (n & 0xFF) << 24
-        for _ in range(8):
-            crc = ((crc << 1) ^ 0x04C11DB7) & 0xFFFFFFFF if (crc & 0x80000000) else ((crc << 1) & 0xFFFFFFFF)
+        for _ in range(8): crc = ((crc << 1) ^ 0x04C11DB7) & 0xFFFFFFFF if (crc & 0x80000000) else ((crc << 1) & 0xFFFFFFFF)
         n >>= 8
     return (crc ^ 0xFFFFFFFF) & 0xFFFFFFFF
 
-
-def _git(repo: Path | str, *args: str) -> tuple[int, str]:
-    try:
-        proc = subprocess.run(
-            ["git", "-C", str(repo), *args],
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            text=True,
-            check=False,
-        )
-    except OSError:
-        return 1, ""
-    return proc.returncode, proc.stdout.strip()
-
-
-def state_directory() -> Path:
-    raw = os.environ.get("JSTACK_STATE_DIR")
-    if raw:
-        return Path(raw)
-    xdg = os.environ.get("XDG_STATE_HOME") or str(Path.home() / ".local/state")
-    return Path(xdg) / "jstack/sessions"
-
-
-def _run_root(state_dir: Path) -> Path:
-    return state_dir.parent / "runs"
-
-
-def _events_dir(state_dir: Path) -> Path:
-    return _run_root(state_dir) / "events"
-
-
-def _done_dir(state_dir: Path) -> Path:
-    return _run_root(state_dir) / "done"
-
-
-def _active_dir(state_dir: Path) -> Path:
-    return _run_root(state_dir) / "active"
-
-
-def _runs_jsonl(state_dir: Path) -> Path:
-    return state_dir.parent / "runs.jsonl"
-
-
-def _normalize_repo(path_str: str) -> Path:
-    target = Path(path_str)
-    if not target.is_dir():
-        raise LedgerError(f"任务仓库不存在：{path_str}")
-    phys = target.resolve()
-    rc, top = _git(phys, "rev-parse", "--show-toplevel")
-    if rc == 0 and top:
-        return Path(top).resolve()
-    return phys
-
-
-def _find_repo_root(start: str) -> Path | None:
-    cur = Path(start)
-    if not cur.exists():
-        return None
-    while True:
-        if (cur / ".jstack/config.json").is_file() or (cur / ".git").exists():
-            return cur
-        if cur.parent == cur:
-            return None
-        cur = cur.parent
-
-
-def _repo_config_json(repo: Path) -> dict[str, object]:
-    cfg = repo / ".jstack/config.json"
-    if not cfg.is_file():
-        return {}
-    try:
-        loaded = json.loads(cfg.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
-    return loaded if isinstance(loaded, dict) else {}
-
-
-def _stages_path_for(repo: Path | None, default_stages: Path) -> Path:
-    override = os.environ.get("JSTACK_STAGES_FILE")
-    if override:
-        return Path(override)
-    if repo is None:
-        env_repo = os.environ.get("JSTACK_REPO") or os.getcwd()
-        repo = _find_repo_root(env_repo)
-    if repo is not None:
-        cfg = _repo_config_json(repo)
-        sf = cfg.get("stages_file")
-        if isinstance(sf, str) and sf:
-            p = Path(sf)
-            return p if p.is_absolute() else repo / p
-    return default_stages
-
-
-def _pending_file(state_dir: Path, repo: Path | None) -> Path:
+def _pending_file(sdir: Path, repo: Path | None) -> Path:
     base = str(repo) if repo is not None else (os.environ.get("JSTACK_REPO") or os.getcwd())
-    rc, common = _git(base, "rev-parse", "--path-format=absolute", "--git-common-dir")
-    key_input = common if rc == 0 and common else base
-    return state_dir.parent / "pending" / str(_posix_cksum(key_input.encode("utf-8")))
+    rc, common = config.git(base, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    return sdir.parent / "pending" / str(_posix_cksum((common if rc == 0 and common else base).encode("utf-8")))
 
-
-@contextlib.contextmanager
-def _locked(lock_path: Path):
-    lock_path.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(lock_path, os.O_CREAT | os.O_WRONLY, 0o600)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
-            yield
-    except BaseException:
-        raise
-
-
-def _atomic_write(path: Path, text: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(
-        mode="w", encoding="utf-8", dir=path.parent, prefix=f".{path.name}.", delete=False
-    ) as tmp:
-        tmp_path = Path(tmp.name)
-        try:
-            tmp.write(text)
-            tmp.flush()
-        except BaseException:
-            tmp_path.unlink(missing_ok=True)
-            raise
-    os.replace(tmp_path, path)
-
-
-def _read_lines(path: Path) -> list[str]:
-    text = path.read_text(encoding="utf-8", errors="replace")
-    if not text:
-        return []
-    if text.endswith("\n"):
-        text = text[:-1]
-    return text.split("\n")
-
-
-def _first_val(lines: list[str], key: str) -> str:
-    prefix = f"{key} "
-    for line in lines:
-        if line.startswith(prefix):
-            return line[len(prefix) :]
-    return ""
-
-
-def _last_val(lines: list[str], key: str) -> str:
-    prefix = f"{key} "
-    val = ""
-    for line in lines:
-        if line.startswith(prefix):
-            val = line[len(prefix) :]
-    return val
-
-
-def _list_vals(lines: list[str], key: str) -> list[str]:
-    prefix = f"{key} "
-    return [re.sub(r"[\r\n\t]", " ", line[len(prefix) :]) for line in lines if line.startswith(prefix)]
-
+def _normalize_repo(p: str) -> Path:
+    if not Path(p).is_dir(): raise LedgerError(f"任务仓库不存在：{p}")
+    phys = Path(p).resolve(); return config.worktree_root(phys) or phys
 
 def _tree_id(repo: Path) -> str:
-    if not repo.is_dir():
-        return ""
-    rc, inside = _git(repo, "rev-parse", "--is-inside-work-tree")
-    if rc != 0 or inside != "true":
-        return ""
-    try:
-        return verify.tree(repo.resolve(), warn_non_regular=False)
-    except (OSError, subprocess.SubprocessError):
-        return ""
+    if not repo.is_dir() or config.git(repo, "rev-parse", "--is-inside-work-tree") != (0, "true"): return ""
+    try: return contract.tree(repo.resolve(), warn_non_regular=False)
+    except (OSError, contract.ContractError, subprocess.SubprocessError): return ""
 
+def _need_state(sf: Path) -> dict[str, object]:
+    if not sf.is_file(): raise LedgerError("还没有阶段记录，先运行 stage.sh start <阶段>,<阶段>,...")
+    if (d := config.load_state(sf)) is None: raise LedgerError("阶段状态格式损坏")
+    return d
 
-def _record_tree(lines: list[str], stage: str, repo: Path) -> list[str]:
-    sha = _tree_id(repo)
-    if not sha:
-        return lines
-    prefix = f"tree {stage} "
-    filtered = [line for line in lines if not line.startswith(prefix)]
-    filtered.append(f"{prefix}{sha}")
-    return filtered
+def _session_files(sdir: Path):
+    return [e for e in sorted(sdir.iterdir()) if e.is_file() and not e.name.endswith((".lock", ".prompt")) and not e.name.startswith((".", "pending."))] if sdir.is_dir() else []
 
+def _append_event(sdir: Path, run_id: str, sid: str, ev: str, payload: dict[str, object], *, tree_sha: str | None = None, actor: str | None = None) -> None:
+    if not run_id or not config.safe_id(run_id): return
+    ev_dir = _run_root(sdir) / "events"; ev_dir.mkdir(parents=True, exist_ok=True)
+    rec = {"ts": _utc_iso(), "event": ev, "run_id": run_id, "session": sid, "tree": tree_sha or None, **({"actor": actor} if actor else {}), **payload}
+    with config.locked(ev_dir / f"{run_id}.lock"):
+        with (ev_dir / f"{run_id}.jsonl").open("a", encoding="utf-8") as fh: fh.write(json.dumps(rec, ensure_ascii=False, separators=(",", ":")) + "\n"); fh.flush()
 
-def _event_file(state_dir: Path, run_id: str) -> Path:
-    return _events_dir(state_dir) / f"{run_id}.jsonl"
-
-
-def _done_file(state_dir: Path, run_id: str) -> Path:
-    return _done_dir(state_dir) / f"{run_id}.jsonl"
-
-
-def _append_event(
-    state_dir: Path,
-    run_id: str,
-    sid: str,
-    event_name: str,
-    payload: dict[str, object],
-    *,
-    tree_sha: str | None = None,
-    actor: str | None = None,
-) -> None:
-    if not run_id or not _safe_id(run_id):
-        return
-    ev_path = _event_file(state_dir, run_id)
-    ev_path.parent.mkdir(parents=True, exist_ok=True)
-    record: dict[str, object] = {
-        "ts": _utc_iso(),
-        "event": event_name,
-        "run_id": run_id,
-        "session": sid,
-        "tree": tree_sha or None,
-    }
-    if actor:
-        record["actor"] = actor
-    record.update(payload)
-    line = json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "\n"
-    lock_path = _events_dir(state_dir) / f"{run_id}.lock"
-    with _locked(lock_path):
-        with ev_path.open("a", encoding="utf-8") as fh:
-            fh.write(line)
-            fh.flush()
-
-
-def _build_run_record(
-    state_file: Path, status: str, ended: str, report_text: str | None = None
-) -> dict[str, object]:
-    lines = _read_lines(state_file)
-    run_id = _first_val(lines, "run") or "-"
-    started = _first_val(lines, "started") or "-"
-    started_epoch = _first_val(lines, "started_epoch")
-    repo = _first_val(lines, "repo") or "-"
-    ticket = _last_val(lines, "ticket") or "-"
-    ticket_explicit = _first_val(lines, "ticket_explicit") in ("1", "true")
-    size = _first_val(lines, "size") or "-"
-    asks_raw = _first_val(lines, "asks")
-    asks = int(asks_raw) if asks_raw.isdigit() else 0
-    needs_human = asks > 0 or any(line.startswith("ask ") for line in lines)
-    duration: int | None = None
-    if started_epoch.isdigit():
-        duration = int(time.time()) - int(started_epoch)
-
-    head = ""
-    if repo != "-" and Path(repo).is_dir():
-        rc, out = _git(repo, "rev-parse", "HEAD")
-        if rc == 0:
-            head = out
-
-    premium_raw = os.environ.get("JSTACK_PREMIUM_TOKENS", "")
-    premium: int | None = int(premium_raw) if premium_raw.isdigit() else None
-
-    return {
-        "run_id": run_id,
-        "status": status,
-        "started_at": started,
-        "ended_at": ended,
-        "duration_s": duration,
-        "repo": repo,
-        "ticket": ticket,
-        "ticket_explicit": ticket_explicit,
-        "current_ticket": ticket,
-        "tickets": _list_vals(lines, "ticket"),
-        "session": state_file.name,
-        "worktree": repo,
-        "size": size,
-        "path": _first_val(lines, "path"),
-        "stage": _first_val(lines, "stage"),
-        "asks": asks,
-        "needs_human": needs_human,
-        "evidence": _list_vals(lines, "evidence"),
-        "defaults": _list_vals(lines, "default"),
-        "prs": _list_vals(lines, "land pr"),
-        "report": report_text if status == "completed" else None,
-        "base": _first_val(lines, "base") or "-",
-        "head": head or "-",
-        "premium_tokens": premium,
-    }
-
-
-def _write_active_snapshot(state_file: Path, state_dir: Path) -> None:
-    if not _safe_id(state_file.name):
-        return
-    try:
-        row = _build_run_record(state_file, "unfinished", "")
-        active = _active_dir(state_dir) / f"{state_file.name}.json"
-        _atomic_write(active, json.dumps(row, ensure_ascii=False, separators=(",", ":")) + "\n")
-    except OSError:
-        pass
-
-
-def _unlink_session_sidecars(state_dir: Path, sid: str) -> None:
-    for suffix in ("", ".verify.json", ".verify.lock", ".lock", ".prompt"):
-        (state_dir / f"{sid}{suffix}").unlink(missing_ok=True)
-    lock_d = state_dir / f"{sid}.lock.d"
-    if lock_d.is_dir():
-        for child in lock_d.iterdir():
-            child.unlink(missing_ok=True)
-        try:
-            lock_d.rmdir()
-        except OSError:
-            pass
-
-
-def _remove_event_for_run(state_dir: Path, run_id: str) -> None:
-    if run_id and _safe_id(run_id):
-        _event_file(state_dir, run_id).unlink(missing_ok=True)
-        (_events_dir(state_dir) / f"{run_id}.lock").unlink(missing_ok=True)
-
-
-def _cleanup_stale(state_dir: Path) -> None:
-    now = time.time()
-    cutoff = now - STALE_SECONDS
-    cleaned = 0
-    active_dir = _active_dir(state_dir)
-    active_runs: set[str] = set()
-
-    if state_dir.is_dir():
-        for entry in sorted(state_dir.iterdir()):
-            name = entry.name
-            if entry.is_dir() and name.endswith(".lock.d"):
-                try:
-                    if entry.stat().st_mtime < cutoff:
-                        for child in entry.iterdir():
-                            child.unlink(missing_ok=True)
-                        entry.rmdir()
-                except OSError:
-                    pass
-                continue
-            if not entry.is_file():
-                continue
-            if name.endswith((".verify.json", ".verify.lock", ".lock", ".prompt")):
-                try:
-                    if entry.stat().st_mtime < cutoff:
-                        entry.unlink(missing_ok=True)
-                except OSError:
-                    pass
-                continue
-            try:
-                mtime = entry.stat().st_mtime
-            except OSError:
-                continue
-            run_id = _first_val(_read_lines(entry), "run")
-            if mtime < cutoff:
-                _unlink_session_sidecars(state_dir, name)
-                (active_dir / f"{name}.json").unlink(missing_ok=True)
-                _remove_event_for_run(state_dir, run_id)
+def _cleanup_stale(sdir: Path) -> None:
+    cutoff, cleaned, active = time.time() - STALE_SECONDS, 0, set()
+    for e in (sorted(sdir.iterdir()) if sdir.is_dir() else []):
+        try: st = e.stat()
+        except OSError: continue
+        if e.is_dir() and e.name.endswith(".lock.d") and st.st_mtime < cutoff:
+            for c in e.iterdir(): c.unlink(missing_ok=True)
+            try: e.rmdir()
+            except OSError: pass
+        elif e.is_file() and e.name.endswith((".lock", ".prompt")) and st.st_mtime < cutoff: e.unlink(missing_ok=True)
+        elif e.is_file() and not e.name.startswith((".", "pending.")):
+            rid = str((config.load_state(e) or {}).get("run_id") or "")
+            if st.st_mtime < cutoff:
+                for sfx in ("", ".lock", ".prompt"): (sdir / f"{e.name}{sfx}").unlink(missing_ok=True)
+                if (ld := sdir / f"{e.name}.lock.d").is_dir():
+                    for c in ld.iterdir(): c.unlink(missing_ok=True)
+                    try: ld.rmdir()
+                    except OSError: pass
+                if rid and config.safe_id(rid):
+                    (_run_root(sdir) / "events" / f"{rid}.jsonl").unlink(missing_ok=True); (_run_root(sdir) / "events" / f"{rid}.lock").unlink(missing_ok=True)
                 cleaned += 1
-            elif run_id:
-                active_runs.add(run_id)
-
-    if active_dir.is_dir():
-        for active in sorted(active_dir.glob("*.json")):
-            sid = active.stem
-            sess = state_dir / sid
-            stale_active = False
+            elif rid: active.add(rid)
+    ev_dir, done_dir = _run_root(sdir) / "events", _run_root(sdir) / "done"
+    for ev in (sorted(ev_dir.glob("*.jsonl")) if ev_dir.is_dir() else []):
+        if ev.stem not in active:
             try:
-                stale_active = active.stat().st_mtime < cutoff
-            except OSError:
-                stale_active = True
-            if not sess.is_file() or stale_active:
-                run_id = ""
-                try:
-                    data = json.loads(active.read_text(encoding="utf-8"))
-                    if isinstance(data, dict) and isinstance(data.get("run_id"), str):
-                        run_id = data["run_id"]
-                except (OSError, ValueError):
-                    pass
-                active.unlink(missing_ok=True)
-                _unlink_session_sidecars(state_dir, sid)
-                _remove_event_for_run(state_dir, run_id)
-                cleaned += 1
-
-    ev_dir = _events_dir(state_dir)
-    if ev_dir.is_dir():
-        for ev in sorted(ev_dir.glob("*.jsonl")):
-            run_id = ev.stem
-            if run_id in active_runs:
-                continue
-            try:
-                if ev.stat().st_mtime < cutoff or not _done_file(state_dir, run_id).is_file():
-                    _remove_event_for_run(state_dir, run_id)
-            except OSError:
-                pass
-
-    if cleaned:
-        print(f"jstack: 已清理 {cleaned} 条过期或孤儿运行记录")
-
+                if ev.stat().st_mtime < cutoff or not (done_dir / f"{ev.stem}.jsonl").is_file():
+                    ev.unlink(missing_ok=True); (ev_dir / f"{ev.stem}.lock").unlink(missing_ok=True)
+            except OSError: pass
+    if cleaned: print(f"jstack: 已清理 {cleaned} 条过期或孤儿运行记录")
 
 def _print_usage(commands_file: Path, code: int) -> int:
-    out_stream = sys.stdout if code == 0 else sys.stderr
     lines: list[str] = []
     if commands_file.is_file():
-        first = True
         for raw in commands_file.read_text(encoding="utf-8", errors="replace").splitlines():
-            parts = raw.split("\t", 2)
-            if len(parts) < 3 or not parts[0] or parts[0].startswith("#"):
-                continue
-            _, syntax, summary = parts
-            if first:
-                lines.append(f"用法：stage.sh {syntax}")
-                lines.append(f"      {summary}")
-                first = False
-            else:
-                lines.append(f"      stage.sh {syntax}  {summary}")
-    else:
-        lines.append(f"用法：stage.sh <子命令> [...]（缺少 {commands_file}）")
-    for line in lines:
-        print(line, file=out_stream)
-    return code
+            p = raw.split("\t", 2)
+            if len(p) == 3 and p[0] and not p[0].startswith("#"):
+                lines.extend([f"用法：stage.sh {p[1]}", f"      {p[2]}"] if not lines else [f"      stage.sh {p[1]}  {p[2]}"])
+    else: lines.append(f"用法：stage.sh <子命令> [...]（缺少 {commands_file}）")
+    print("\n".join(lines), file=sys.stdout if code == 0 else sys.stderr); return code
 
+def _demote_prior(data: dict[str, object], *, keep_execute: bool = False) -> None:
+    prior = data.setdefault("prior", []); assert isinstance(prior, list)
+    ev = list(data.get("evidence") or []) if isinstance(data.get("evidence"), list) else []
+    kept = [e for e in ev if keep_execute and isinstance(e, dict) and e.get("stage") not in RECHECK_STAGES]
+    old_ev = [e for e in ev if not (keep_execute and isinstance(e, dict) and e.get("stage") not in RECHECK_STAGES)]
+    rev, land, trees = (data.get(k) if isinstance(data.get(k), dict) else {} for k in ("review", "land", "trees"))
+    old_trees = {k: v for k, v in trees.items() if k != "start" and v}
+    if old_ev or rev.get("findings") or rev.get("resolutions") or rev.get("complete") or land.get("commit") or land.get("prs") or old_trees:
+        prior.append({"evidence": old_ev, "review": rev, "land": land, "trees": old_trees})
+    data["evidence"], data["review"], data["land"] = kept, {"findings": {}, "resolutions": {}, "complete": ""}, {"commit": "", "prs": []}
+    data["trees"] = {"start": trees["start"]} if trees.get("start") else {}
 
-def _resolve_session_from_env(explicit_session: str | None) -> str | None:
-    if explicit_session:
-        return explicit_session
-    for name in SESSION_ENV_ORDER:
-        val = os.environ.get(name, "")
-        if val:
-            return val
-    return None
+def _mutate(sf: Path, sdir: Path, actor: str | None, fn) -> int:
+    with config.locked(sf.with_name(sf.name + ".lock")):
+        if (res := fn(d := _need_state(sf))) is None: return 0
+        ev_name, payload, tree_sha, msg = res; _write_state(sf, d)
+        _append_event(sdir, str(d.get("run_id") or ""), sf.name, ev_name, payload, tree_sha=tree_sha, actor=actor)
+        if msg: print(msg)
+    return 0
 
-
-def _find_session_by_run(state_dir: Path, run_id: str) -> Path | None:
-    if not state_dir.is_dir():
-        return None
-    for entry in sorted(state_dir.iterdir()):
-        if not entry.is_file() or entry.name.endswith((".verify.json", ".verify.lock", ".lock")):
-            continue
-        if _first_val(_read_lines(entry), "run") == run_id:
-            return entry
-    return None
-
-
-def _need_state(state_file: Path) -> list[str]:
-    if not state_file.is_file():
-        raise LedgerError("还没有阶段记录，先运行 stage.sh start <阶段>,<阶段>,...")
-    return _read_lines(state_file)
-
-
-def _known_stages(stages_file: Path) -> list[str]:
-    if not stages_file.is_file():
-        raise LedgerError(f"找不到阶段表 {stages_file}")
-    try:
-        rows = stage_table.parse_stage_table(
-            stages_file.read_text(encoding="utf-8"), require_tool_profile=False
-        )
-    except (stage_table.StageTableError, OSError) as err:
-        raise LedgerError(f"阶段表 {stages_file} 解析失败：{err}") from None
-    known = list(rows.keys())
-    if not known:
-        raise LedgerError(f"阶段表 {stages_file} 里没有解析出任何阶段")
-    if "execute" not in known:
-        raise LedgerError(f"阶段表 {stages_file} 缺少 execute 阶段")
-    return known
-
-
-def _cmd_start(
-    args: list[str],
-    state_file: Path,
-    state_dir: Path,
-    default_stages: Path,
-) -> int:
-    size = os.environ.get("JSTACK_SIZE") or "-"
-    ticket = os.environ.get("JSTACK_TICKET") or ""
-    ticket_explicit = 1 if ticket else 0
-    repo_opt = ""
-
-    idx = 0
-    while idx < len(args):
-        tok = args[idx]
-        if tok == "--size":
-            if idx + 1 >= len(args) or not args[idx + 1]:
-                raise UsageError()
-            size = args[idx + 1]
+def _cmd_start(args: list[str], sf: Path, sdir: Path, def_stages: Path) -> int:
+    size, ticket, repo_opt, idx, texp = os.environ.get("JSTACK_SIZE") or "-", os.environ.get("JSTACK_TICKET") or "", "", 0, bool(os.environ.get("JSTACK_TICKET"))
+    while idx < len(args) and args[idx].startswith("-"):
+        if args[idx] in ("--size", "--ticket", "--repo") and idx + 1 < len(args) and args[idx + 1]:
+            if args[idx] == "--size": size = args[idx + 1]
+            elif args[idx] == "--ticket": ticket, texp = args[idx + 1], True
+            else: repo_opt = args[idx + 1]
             idx += 2
-        elif tok == "--ticket":
-            if idx + 1 >= len(args) or not args[idx + 1]:
-                raise UsageError()
-            ticket = args[idx + 1]
-            ticket_explicit = 1
-            idx += 2
-        elif tok == "--repo":
-            if idx + 1 >= len(args) or not args[idx + 1]:
-                raise UsageError()
-            repo_opt = args[idx + 1]
-            idx += 2
-        elif tok.startswith("-"):
-            raise UsageError()
-        else:
-            break
-
-    rest = args[idx:]
-    recheck_size = len(rest) == 2 and rest[1] == "--recheck-size"
-    if not ((len(rest) == 1 or recheck_size) and rest[0]):
-        raise UsageError()
+        else: raise UsageError()
+    rest = args[idx:]; rec_sz = len(rest) == 2 and rest[1] == "--recheck-size"
+    if not ((len(rest) == 1 or rec_sz) and rest[0]): raise UsageError()
     path_str = rest[0]
-    if size not in VALID_SIZES:
-        raise LedgerError(f"未知任务规模：{size}（可用：XS、S、M、L、XL、Question）")
-
-    normalized_opt: Path | None = None
-    if repo_opt:
-        normalized_opt = _normalize_repo(repo_opt)
-
-    with _locked(state_file.with_name(state_file.name + ".lock")):
-        if state_file.is_file():
-            lines = _read_lines(state_file)
-            recorded_repo = _first_val(lines, "repo")
-            if _first_val(lines, "path") == path_str:
-                if normalized_opt is not None and str(normalized_opt) != recorded_repo:
-                    raise LedgerError(f"本会话的任务仓库已记为 {recorded_repo}，不能用 --repo 换成 {normalized_opt}")
-                print("jstack: 此路径已经启动，保留当前阶段与证据")
-                return 0
+    if size not in VALID_SIZES: raise LedgerError(f"未知任务规模：{size}（可用：XS、S、M、L、XL、Question）")
+    norm_opt = _normalize_repo(repo_opt) if repo_opt else None
+    with config.locked(sf.with_name(sf.name + ".lock")):
+        if sf.is_file():
+            ex = config.load_state(sf) or {}; rec_repo = str(ex.get("repo") or "")
+            rec_path = ",".join(str(x) for x in ex.get("path", [])) if isinstance(ex.get("path"), list) else str(ex.get("path") or "")
+            if rec_path == path_str:
+                if norm_opt is not None and str(norm_opt) != rec_repo: raise LedgerError(f"本会话的任务仓库已记为 {rec_repo}，不能用 --repo 换成 {norm_opt}")
+                print("jstack: 此路径已经启动，保留当前阶段与证据"); return 0
             raise LedgerError("本会话已有未结束的阶段记录；先 stage.sh show，完成或处理原任务，不能 start 覆盖")
-
-        raw_repo = str(normalized_opt) if normalized_opt is not None else (os.environ.get("JSTACK_REPO") or os.getcwd())
-        repo = _normalize_repo(raw_repo)
-        stages_file = _stages_path_for(repo, default_stages)
-        pending_path = _pending_file(state_dir, repo)
-        _, branch = _git(repo, "branch", "--show-current")
-        known = _known_stages(stages_file)
-
+        repo = norm_opt if norm_opt is not None else _normalize_repo(os.environ.get("JSTACK_REPO") or os.getcwd())
+        sfile = config.stages_path_for(repo, def_stages)
+        if not sfile.is_file(): raise LedgerError(f"找不到阶段表 {sfile}")
+        try: known = list(stage_table.parse_stage_table(sfile.read_text(encoding="utf-8"), require_tool_profile=False).keys())
+        except (stage_table.StageTableError, OSError) as err: raise LedgerError(f"阶段表 {sfile} 解析失败：{err}") from None
+        if not known: raise LedgerError(f"阶段表 {sfile} 里没有解析出任何阶段")
+        if "execute" not in known: raise LedgerError(f"阶段表 {sfile} 缺少 execute 阶段")
         stages_list = path_str.split(",")
-        bad = [s if s else "（空）" for s in stages_list if s not in known]
-        if bad:
-            raise LedgerError(f"不是 stages.md 里的阶段：{', '.join(bad)}。可用的阶段：{' '.join(known)}")
-
-        baseline = ""
-        if recheck_size:
-            if "review" not in known:
-                raise LedgerError("配置的阶段表里没有可追加的 review")
-            if ",execute,verify,land," not in f",{path_str},":
-                raise LedgerError("--recheck-size 需要 execute,verify,land 连续相邻的短路径")
-            try:
-                buf = io.StringIO()
-                with contextlib.redirect_stdout(buf):
-                    recheck.capture(os.path.realpath(str(repo)))
-                baseline = buf.getvalue().strip()
-            except Exception as err:
-                raise LedgerError(f"无法记录改动范围基线：{err}") from None
-
-        state_dir.mkdir(parents=True, exist_ok=True)
-        _cleanup_stale(state_dir)
-
-        if not ticket and branch:
-            match = re.search(r"[Ii]ssue-([0-9]+)", branch)
-            if match:
-                ticket = f"#{match.group(1)}"
-                ticket_explicit = 1
-        if not ticket:
-            ticket = branch or "-"
-        ticket = re.sub(r"[\r\n]", " ", ticket)
-
-        now = time.time()
-        started = _utc_iso(now)
-        started_epoch = int(now)
-        run_id = f"{datetime.fromtimestamp(now, tz=timezone.utc).strftime('%Y%m%dT%H%M%SZ')}-{state_file.name}"
-        _, base_sha = _git(repo, "rev-parse", "HEAD")
-        verify_repo = _find_repo_root(str(repo)) or repo
-        start_tree = _tree_id(repo)
-        first_stage = stages_list[0]
-
-        lines = [
-            f"path {path_str}",
-            f"stage {first_stage}",
-            f"started {started}",
-            f"started_epoch {started_epoch}",
-            f"run {run_id}",
-            f"repo {repo}",
-            f"ticket {ticket}",
-            f"ticket_explicit {ticket_explicit}",
-            f"size {size}",
-            "asks 0",
-            f"base {base_sha or '-'}",
-        ]
-        if start_tree:
-            lines.append(f"start_tree {start_tree}")
-        if baseline:
-            lines.append(f"scope-baseline {baseline}")
-        if verify_repo != repo:
-            lines.append(f"verify_repo {verify_repo}")
-        if (verify_repo / ".jstack/config.json").is_file():
-            try:
-                if verify.settings(verify_repo) is not None:
-                    lines.append("verify_required yes")
-            except ValueError:
-                lines.append("verify_required yes")
-
-        _atomic_write(state_file, "\n".join(lines) + "\n")
-        state_file.with_name(state_file.name + ".prompt").unlink(missing_ok=True)
-        _append_event(
-            state_dir,
-            run_id,
-            state_file.name,
-            "start",
-            {"size": size, "path": path_str, "stage": first_stage, "repo": str(repo), "ticket": ticket},
-            tree_sha=start_tree,
-        )
-        _write_active_snapshot(state_file, state_dir)
-
-        print(f"jstack: 阶段路径 {path_str.replace(',', ' → ')}，当前阶段 {first_stage}")
-        if pending_path.is_file() and pending_path.stat().st_size > 0:
-            pending_lines = _read_lines(pending_path)
-            print(
-                f"jstack: 本仓库有 {len(pending_lines)} 条合并后归档待补。逐条查 PR 状态："
-                "已合并就按 archive 的“合并后”一段做完并运行 stage.sh settled <PR URL>；没合并就留着，不要自己合并"
-            )
-            for pline in pending_lines:
-                print(f"  {pline}")
+        if bad := [s or "（空）" for s in stages_list if s not in known]: raise LedgerError(f"不是 stages.md 里的阶段：{', '.join(bad)}。可用的阶段：{' '.join(known)}")
+        baseline = None
+        if rec_sz:
+            if "review" not in known: raise LedgerError("配置的阶段表里没有可追加的 review")
+            if ",execute,verify,land," not in f",{path_str},": raise LedgerError("--recheck-size 需要 execute,verify,land 连续相邻的短路径")
+            try: baseline = recheck.capture(os.path.realpath(str(repo)))
+            except Exception as err: raise LedgerError(f"无法记录改动范围基线：{err}") from None
+        sdir.mkdir(parents=True, exist_ok=True); _cleanup_stale(sdir)
+        branch = config.git(repo, "branch", "--show-current")[1]
+        if not ticket and branch and (m := re.search(r"[Ii]ssue-([0-9]+)", branch)): ticket, texp = f"#{m.group(1)}", True
+        ticket = re.sub(r"[\r\n]", " ", ticket or branch or "-"); now = time.time()
+        run_id = f"{datetime.fromtimestamp(now, tz=timezone.utc).strftime('%Y%m%dT%H%M%SZ')}-{sf.name}"
+        vrepo, stree, first, vreq = config.find_repo_root(repo) or repo, _tree_id(repo), stages_list[0], False
+        if (vrepo / ".jstack/config.json").is_file():
+            try: vreq = config.verify_settings(vrepo) is not None
+            except ValueError: vreq = True
+        data: dict[str, object] = {"v": 2, "run_id": run_id, "session": sf.name, "started_at": _utc_iso(now), "started_epoch": int(now), "repo": str(repo), "worktree": str(repo), "verify_repo": str(vrepo) if vrepo != repo else "", "verify_required": vreq, "base": config.git(repo, "rev-parse", "HEAD")[1] or "-", "start_tree": stree, "ticket": ticket, "ticket_explicit": texp, "tickets": [ticket], "size": size, "path": stages_list, "stage": first, "visited": [first], "asks": 0, "ask": [], "evidence": [], "review": {"findings": {}, "resolutions": {}, "complete": ""}, "land": {"commit": "", "prs": []}, "defaults": [], "trees": {"start": stree} if stree else {}, "prior": [], **({"scope_baseline": baseline} if baseline is not None else {})}
+        _write_state(sf, data); sf.with_name(sf.name + ".prompt").unlink(missing_ok=True)
+        _append_event(sdir, run_id, sf.name, "start", {"size": size, "path": path_str, "stage": first, "repo": str(repo), "ticket": ticket}, tree_sha=stree)
+        print(f"jstack: 阶段路径 {path_str.replace(',', ' → ')}，当前阶段 {first}")
+        if (pp := _pending_file(sdir, repo)).is_file() and pp.stat().st_size > 0:
+            pl = [ln for ln in pp.read_text(encoding="utf-8", errors="replace").splitlines() if ln]
+            print(f"jstack: 本仓库有 {len(pl)} 条合并后归档待补。逐条查 PR 状态：已合并就按 archive 的“合并后”一段做完并运行 stage.sh settled <PR URL>；没合并就留着，不要自己合并\n" + "\n".join(f"  {ln}" for ln in pl))
     return 0
 
-
-def _cmd_enter(args: list[str], state_file: Path, state_dir: Path) -> int:
-    if not args or not args[0]:
-        raise UsageError()
-    stage_name = args[0]
-    rest = args[1:]
-    ticket = ""
-    idx = 0
+def _cmd_enter(args: list[str], sf: Path, sdir: Path) -> int:
+    if not args or not args[0]: raise UsageError()
+    sname, rest, ticket, idx = args[0], args[1:], "", 0
     while idx < len(rest):
-        if rest[idx] == "--ticket":
-            if idx + 1 >= len(rest) or not rest[idx + 1]:
-                raise UsageError()
-            ticket = rest[idx + 1]
-            idx += 2
-        else:
-            raise UsageError()
-
-    with _locked(state_file.with_name(state_file.name + ".lock")):
-        lines = _need_state(state_file)
-        run_id = _first_val(lines, "run")
-        path_str = _first_val(lines, "path")
-        repo_str = _first_val(lines, "repo") or os.environ.get("JSTACK_REPO") or os.getcwd()
-        repo = Path(repo_str)
-        baseline = _first_val(lines, "scope-baseline")
-
-        if stage_name in ("verify", "land") and baseline and ",review," not in f",{path_str},":
-            try:
-                buf = io.StringIO()
-                with contextlib.redirect_stdout(buf):
-                    recheck.recheck(os.path.realpath(str(repo)), str(state_file))
-                reason = buf.getvalue().strip()
-            except Exception as err:
-                raise LedgerError(f"未完成范围复核：{err}") from None
+        if rest[idx] == "--ticket" and idx + 1 < len(rest) and rest[idx + 1]: ticket, idx = rest[idx + 1], idx + 2
+        else: raise UsageError()
+    def _fn(d: dict[str, object]):
+        plist = [str(x) for x in (d.get("path") or [])] if isinstance(d.get("path"), list) else []
+        repo = Path(str(d.get("repo") or os.environ.get("JSTACK_REPO") or os.getcwd()))
+        if sname in ("verify", "land") and d.get("scope_baseline") and "review" not in plist:
+            try: reason = recheck.recheck(os.path.realpath(str(repo)), d)
+            except Exception as err: raise LedgerError(f"未完成范围复核：{err}") from None
             if reason:
-                path_str = path_str.replace("verify,land", "verify,review,land", 1)
-                lines = [f"path {path_str}"] + [ln for ln in lines if not ln.startswith("path ")]
-                _atomic_write(state_file, "\n".join(lines) + "\n")
-                print(f"jstack: 范围复核追加 review（{reason}）")
-
-        if f",{stage_name}," not in f",{path_str},":
-            raise LedgerError(f"阶段 {stage_name} 不在路径 {path_str} 上")
-
-        if stage_name == "land" and baseline and ",review," in f",{path_str},":
-            res = gate.evaluate_gate(state_file, mode="wait", fallback_repo=repo)
-            rev_missing = [m for m in res["missing"] if str(m).startswith("review ")]  # type: ignore[index]
-            if rev_missing:
-                _write_active_snapshot(state_file, state_dir)
-                raise LedgerError("\n".join(rev_missing))
-
+                plist = ",".join(plist).replace("verify,land", "verify,review,land", 1).split(",")
+                d["path"] = plist; _write_state(sf, d); print(f"jstack: 范围复核追加 review（{reason}）")
+        if sname not in plist: raise LedgerError(f"阶段 {sname} 不在路径 {','.join(plist)} 上")
+        if sname == "land" and d.get("scope_baseline") and "review" in plist:
+            if rm := [str(m) for m in gate.evaluate_gate(sf, mode="wait", fallback_repo=repo)["missing"] if str(m).startswith("review ")]: raise LedgerError("\n".join(rm))  # type: ignore[attr-defined]
+        tk = ""
         if ticket:
-            ticket = re.sub(r"[\r\n]", " ", ticket)
-            updated: list[str] = []
-            explicit_done = False
-            for line in lines:
-                if line == f"ticket {ticket}":
-                    continue
-                if line.startswith("ticket_explicit "):
-                    if not explicit_done:
-                        updated.append("ticket_explicit 1")
-                        explicit_done = True
-                    continue
-                updated.append(line)
-            if not explicit_done:
-                updated.append("ticket_explicit 1")
-            updated.append(f"ticket {ticket}")
-            lines = updated
+            tk = re.sub(r"[\r\n]", " ", ticket)
+            tks = [str(t) for t in (d.get("tickets") or [])] if isinstance(d.get("tickets"), list) else []
+            if tk not in tks: tks.append(tk)
+            d["tickets"], d["ticket"], d["ticket_explicit"] = tks, tk, True
+        if sname == "execute": _demote_prior(d)
+        d["ask"], d["stage"] = [], sname; d.setdefault("visited", []).append(sname)  # type: ignore[union-attr]
+        sf.with_name(sf.name + ".prompt").unlink(missing_ok=True)
+        return "enter", {"stage": sname, "path": ",".join(plist), **({"ticket": tk} if tk else {})}, _tree_id(repo), f"jstack: 当前阶段 {sname}"
+    return _mutate(sf, sdir, None, _fn)
 
-        next_lines: list[str] = []
-        for line in lines:
-            if line.startswith("stage "):
-                next_lines.append(f"stage {stage_name}")
-            elif line.startswith("ask "):
-                continue
-            elif stage_name == "execute" and line.startswith(("evidence ", "review ", "land ", "tree ")):
-                next_lines.append(f"prior {line}")
-            else:
-                next_lines.append(line)
-        next_lines.append(f"visited {stage_name}")
+def _cmd_size(args: list[str], sf: Path, sdir: Path) -> int:
+    if len(args) != 1 or not args[0]: raise UsageError()
+    if args[0] not in MUTABLE_SIZES: raise LedgerError(f"未知任务规模：{args[0]}（可用：XS、S、M、L、XL、Question）")
+    return _mutate(sf, sdir, None, lambda d: (d.__setitem__("size", args[0]), "size", {"size": args[0]}, _tree_id(_repo_of(d)), f"jstack: 任务规模 {args[0]}")[1:])
 
-        _atomic_write(state_file, "\n".join(next_lines) + "\n")
-        state_file.with_name(state_file.name + ".prompt").unlink(missing_ok=True)
-        _append_event(
-            state_dir,
-            run_id,
-            state_file.name,
-            "enter",
-            {"stage": stage_name, "path": path_str, **({"ticket": ticket} if ticket else {})},
-            tree_sha=_tree_id(repo),
-        )
-        _write_active_snapshot(state_file, state_dir)
-        print(f"jstack: 当前阶段 {stage_name}")
-    return 0
+def _cmd_evidence(args: list[str], sf: Path, sdir: Path, actor: str | None) -> int:
+    if not (text := _collapse(args)): raise LedgerError('证据不能为空，写成 "<命令> -> <结果>"')
+    def _fn(d):
+        st, sha = str(d.get("stage") or ""), _tree_id(_repo_of(d))
+        d.setdefault("evidence", []).append({"stage": st, "text": text})
+        if st == "verify" and sha: d.setdefault("trees", {})["verify"] = sha
+        return "evidence", {"stage": st, "text": text}, sha, f"jstack: 已记录 {st} 阶段证据：{text}"
+    return _mutate(sf, sdir, actor, _fn)
 
+def _cmd_verify(args: list[str], sf: Path) -> int:
+    mode, extra, idx = "wait", [], 0
+    while idx < len(args):
+        if args[idx] == "--retry": mode, idx = "retry", idx + 1
+        elif args[idx] == "--":
+            if raw := args[idx + 1 :]:
+                import shlex  # noqa: PLC0415
+                extra = [raw[0] if len(raw) == 1 else shlex.join(raw)]
+            break
+        else: raise UsageError()
+    d = _need_state(sf)
+    if not isinstance(d.get("path"), list) or "verify" not in d["path"]: raise LedgerError("当前路径不含 verify")
+    vrepo = str(d.get("verify_repo") or d.get("repo") or "")
+    rdir = Path(vrepo) if vrepo else (config.find_repo_root() or Path.cwd())
+    if not rdir.is_dir(): raise LedgerError(f"无法找到任务启动时的验证仓库：{rdir}")
+    resolved, vreq = rdir.resolve(), bool(d.get("verify_required"))
+    try: has_cfg = config.verify_settings(resolved) is not None
+    except ValueError: has_cfg = True
+    if has_cfg and not vreq:
+        with config.locked(sf.with_name(sf.name + ".lock")):
+            if (cur := config.load_state(sf)) and not cur.get("verify_required"): cur["verify_required"] = True; _write_state(sf, cur)
+        vreq = True
+    try: rc, msg, _ = contract.run_verify(resolved, extra_commands=extra, sessions_dir=sf.parent.resolve(), mode=mode, verify_required=vreq)
+    except (AttributeError, OSError, ValueError, contract.ContractError, subprocess.SubprocessError) as err: raise LedgerError(f"无法完成配置的验证命令：{err}") from None
+    if rc == 0: print(msg or "jstack: 配置的验证命令通过"); return 0
+    if rc == contract.NO_COMMAND: raise LedgerError("仓库没有配置 verify.command")
+    raise LedgerError(msg.strip() or "配置的验证命令未能完成")
 
-def _cmd_size(args: list[str], state_file: Path, state_dir: Path) -> int:
-    if len(args) != 1 or not args[0]:
-        raise UsageError()
-    new_size = args[0]
-    if new_size not in MUTABLE_SIZES:
-        raise LedgerError(f"未知任务规模：{new_size}（可用：XS、S、M、L、XL、Question）")
-    with _locked(state_file.with_name(state_file.name + ".lock")):
-        lines = _need_state(state_file)
-        run_id = _first_val(lines, "run")
-        repo = Path(_first_val(lines, "repo") or os.getcwd())
-        updated: list[str] = []
-        done = False
-        for line in lines:
-            if line.startswith("size "):
-                if not done:
-                    updated.append(f"size {new_size}")
-                    done = True
-                continue
-            updated.append(line)
-        if not done:
-            updated.append(f"size {new_size}")
-        _atomic_write(state_file, "\n".join(updated) + "\n")
-        _append_event(state_dir, run_id, state_file.name, "size", {"size": new_size}, tree_sha=_tree_id(repo))
-        _write_active_snapshot(state_file, state_dir)
-        print(f"jstack: 任务规模 {new_size}")
-    return 0
-
-
-def _cmd_evidence(args: list[str], state_file: Path, state_dir: Path, actor: str | None) -> int:
-    text = _collapse_ws(args)
-    if not text:
-        raise LedgerError('证据不能为空，写成 "<命令> -> <结果>"')
-    with _locked(state_file.with_name(state_file.name + ".lock")):
-        lines = _need_state(state_file)
-        stage = _first_val(lines, "stage")
-        run_id = _first_val(lines, "run")
-        repo = Path(_first_val(lines, "repo") or os.getcwd())
-        lines.append(f"evidence {stage} {text}")
-        sha = _tree_id(repo)
-        if stage == "verify" and sha:
-            lines = [ln for ln in lines if not ln.startswith("tree verify ")] + [f"tree verify {sha}"]
-        _atomic_write(state_file, "\n".join(lines) + "\n")
-        _append_event(
-            state_dir,
-            run_id,
-            state_file.name,
-            "evidence",
-            {"stage": stage, "text": text},
-            tree_sha=sha,
-            actor=actor,
-        )
-        _write_active_snapshot(state_file, state_dir)
-        print(f"jstack: 已记录 {stage} 阶段证据：{text}")
-    return 0
-
-
-def _cmd_verify(args: list[str], state_file: Path) -> int:
-    if not args:
-        mode = "wait"
-    elif args == ["--retry"]:
-        mode = "retry"
-    else:
-        raise UsageError()
-    lines = _need_state(state_file)
-    path_str = _first_val(lines, "path")
-    if ",verify," not in f",{path_str},":
-        raise LedgerError("当前路径不含 verify")
-    verify_repo_str = _first_val(lines, "verify_repo") or _first_val(lines, "repo")
-    repo_dir = Path(verify_repo_str) if verify_repo_str else (_find_repo_root(os.environ.get("JSTACK_REPO") or os.getcwd()) or Path.cwd())
-    if not repo_dir.is_dir():
-        raise LedgerError(f"无法找到任务启动时的验证仓库：{repo_dir}")
-    buf = io.StringIO()
-    try:
-        with contextlib.redirect_stdout(buf):
-            rc = verify.verify(repo_dir.resolve(), state_file.resolve(), mode)
-    except (AttributeError, OSError, ValueError, subprocess.SubprocessError) as err:
-        raise LedgerError(f"无法完成配置的验证命令：{err}") from None
-    if rc == 0:
-        print("jstack: 配置的验证命令通过")
-        return 0
-    if rc == verify.NO_COMMAND:
-        raise LedgerError("仓库没有配置 verify.command")
-    raise LedgerError(buf.getvalue().strip() or "配置的验证命令未能完成")
-
-
-def _cmd_review(args: list[str], state_file: Path, state_dir: Path, actor: str | None) -> int:
-    if len(args) < 2:
-        raise UsageError()
+def _cmd_review(args: list[str], sf: Path, sdir: Path, actor: str | None) -> int:
+    if len(args) < 2: raise UsageError()
     kind, rest = args[0], args[1:]
-    with _locked(state_file.with_name(state_file.name + ".lock")):
-        lines = _need_state(state_file)
-        if _first_val(lines, "stage") != "review":
-            raise LedgerError("先 enter review 再记录审查")
-        run_id = _first_val(lines, "run")
-        repo = Path(_first_val(lines, "repo") or os.getcwd())
-        finding_id = ""
-        action = ""
+    def _fn(d):
+        if d.get("stage") != "review": raise LedgerError("先 enter review 再记录审查")
+        rev = d.setdefault("review", {"findings": {}, "resolutions": {}, "complete": ""})
+        finds, resos, r, fid, act = rev.setdefault("findings", {}), rev.setdefault("resolutions", {}), rest, "", ""
         if kind in ("finding", "resolution"):
-            if len(rest) < 2:
-                raise UsageError()
-            finding_id, rest = rest[0], rest[1:]
-            if not FINDING_ID_RE.fullmatch(finding_id):
-                raise LedgerError("review finding ID 只能包含字母、数字、下划线和短横线")
-            exists = any(ln.startswith(f"review finding {finding_id} ") for ln in lines)
-            if kind == "finding":
-                if exists:
-                    raise LedgerError(f"review finding ID 已存在：{finding_id}")
-            else:
-                if not exists:
-                    raise LedgerError(f"review finding 不存在：{finding_id}")
-                if not rest:
-                    raise UsageError()
-                action, rest = rest[0], rest[1:]
-                if action not in ("fixed", "dismissed"):
-                    raise LedgerError("review resolution 必须是 fixed 或 dismissed")
-        elif kind != "complete":
-            raise UsageError()
+            if len(r) < 2: raise UsageError()
+            fid, r = r[0], r[1:]
+            if not FINDING_ID_RE.fullmatch(fid): raise LedgerError("review finding ID 只能包含字母、数字、下划线和短横线")
+            if kind == "finding" and fid in finds: raise LedgerError(f"review finding ID 已存在：{fid}")
+            if kind == "resolution":
+                if fid not in finds: raise LedgerError(f"review finding 不存在：{fid}")
+                if not r: raise UsageError()
+                act, r = r[0], r[1:]
+                if act not in ("fixed", "dismissed"): raise LedgerError("review resolution 必须是 fixed 或 dismissed")
+        elif kind != "complete": raise UsageError()
+        if not (text := _collapse(r)): raise LedgerError("review 结论或处置原因不能为空")
+        if kind == "finding": finds[fid], entry, ev, pay = text, f"review finding {fid} {text}", "finding", {"id": fid, "text": text}
+        elif kind == "resolution": resos[fid], entry, ev, pay = {"action": act, "text": text}, f"review resolution {fid} {act} {text}", "resolution", {"id": fid, "action": act, "text": text}
+        else: rev["complete"], entry, ev, pay = text, f"review complete {text}", "review_complete", {"text": text}
+        if kind == "complete" and (sha := _tree_id(_repo_of(d))): d.setdefault("trees", {})["review"] = sha
+        else: sha = _tree_id(_repo_of(d)) if kind != "complete" else ""
+        return ev, pay, sha, f"jstack: 已记录 {entry}"
+    return _mutate(sf, sdir, actor, _fn)
 
-        text = _collapse_ws(rest)
-        if not text:
-            raise LedgerError("review 结论或处置原因不能为空")
-
-        if kind == "finding":
-            entry = f"review finding {finding_id} {text}"
-            ev_name, payload = "finding", {"id": finding_id, "text": text}
-        elif kind == "resolution":
-            entry = f"review resolution {finding_id} {action} {text}"
-            ev_name, payload = "resolution", {"id": finding_id, "action": action, "text": text}
-        else:
-            entry = f"review complete {text}"
-            ev_name, payload = "review_complete", {"text": text}
-
-        lines.append(entry)
-        sha = _tree_id(repo)
-        if kind == "complete" and sha:
-            lines = [ln for ln in lines if not ln.startswith("tree review ")] + [f"tree review {sha}"]
-        _atomic_write(state_file, "\n".join(lines) + "\n")
-        _append_event(state_dir, run_id, state_file.name, ev_name, payload, tree_sha=sha, actor=actor)
-        _write_active_snapshot(state_file, state_dir)
-        print(f"jstack: 已记录 {entry}")
-    return 0
-
-
-def _cmd_land(args: list[str], state_file: Path, state_dir: Path, actor: str | None) -> int:
-    if len(args) != 2:
-        raise UsageError()
-    kind, value = args
-    with _locked(state_file.with_name(state_file.name + ".lock")):
-        lines = _need_state(state_file)
-        if _first_val(lines, "stage") != "land":
-            raise LedgerError("先 enter land 再记录落地凭据")
-        run_id = _first_val(lines, "run")
-        repo = Path(_first_val(lines, "repo") or os.environ.get("JSTACK_REPO") or os.getcwd())
+def _cmd_land(args: list[str], sf: Path, sdir: Path, actor: str | None) -> int:
+    if len(args) != 2: raise UsageError()
+    kind, val = args
+    def _fn(d):
+        if d.get("stage") != "land": raise LedgerError("先 enter land 再记录落地凭据")
+        repo, land = Path(str(d.get("repo") or os.environ.get("JSTACK_REPO") or os.getcwd())), d.setdefault("land", {"commit": "", "prs": []})
         if kind == "commit":
-            if not value or not re.fullmatch(r"[0-9a-fA-F]+", value):
-                raise LedgerError("commit 必须是十六进制 SHA")
-            if not HEX_SHA_RE.fullmatch(value):
-                raise LedgerError("commit 要写完整的提交 SHA（40 或 64 位十六进制），用 git rev-parse HEAD 取")
-            cat_rc, obj_type = _git(repo, "cat-file", "-t", value)
-            if cat_rc != 0:
-                raise LedgerError(f"commit {value} 在任务仓库 {repo} 里不存在，先用 git log 核对")
-            if obj_type != "commit":
-                raise LedgerError(f"commit 必须是提交对象，{value} 是 {obj_type}")
-            lower = value.lower()
-            rev_rc, resolved = _git(repo, "rev-parse", "--verify", lower)
-            if rev_rc != 0 or resolved != lower:
-                raise LedgerError("commit 要写完整的提交 SHA，用 git rev-parse HEAD 取")
-            anc_rc, _ = _git(repo, "merge-base", "--is-ancestor", lower, "HEAD")
-            if anc_rc != 0:
-                raise LedgerError(f"commit {value} 不在当前 HEAD 的历史里，无法作为本次落地凭据")
-            ev_name, payload = "commit", {"commit": value}
+            if not val or not re.fullmatch(r"[0-9a-fA-F]+", val): raise LedgerError("commit 必须是十六进制 SHA")
+            if not HEX_SHA_RE.fullmatch(val): raise LedgerError("commit 要写完整的提交 SHA（40 或 64 位十六进制），用 git rev-parse HEAD 取")
+            rc, obj = config.git(repo, "cat-file", "-t", val)
+            if rc != 0: raise LedgerError(f"commit {val} 在任务仓库 {repo} 里不存在，先用 git log 核对")
+            if obj != "commit": raise LedgerError(f"commit 必须是提交对象，{val} 是 {obj}")
+            lower = val.lower()
+            if config.git(repo, "rev-parse", "--verify", lower) != (0, lower): raise LedgerError("commit 要写完整的提交 SHA，用 git rev-parse HEAD 取")
+            if config.git(repo, "merge-base", "--is-ancestor", lower, "HEAD")[0] != 0: raise LedgerError(f"commit {val} 不在当前 HEAD 的历史里，无法作为本次落地凭据")
+            land["commit"], ev, pay = val, "commit", {"commit": val}
         elif kind == "pr":
-            if not PR_URL_RE.match(value):
-                raise LedgerError("PR URL 应指向 pull 或 merge_requests")
-            land_commit = _last_val(lines, "land commit")
-            if not land_commit:
-                raise LedgerError("先记录 land commit 再记录 PR URL")
-            head_rc, head_sha = _git(repo, "rev-parse", "HEAD")
-            if head_rc != 0 or not head_sha:
-                raise LedgerError("无法读取当前 HEAD")
-            if head_sha != land_commit.lower():
-                raise LedgerError(
-                    f"当前 HEAD {head_sha} 与 land commit {land_commit} 不一致；先提交并重记 land commit，或恢复到该提交"
-                )
-            num = value.rsplit("/", 1)[-1]
-            pr_ref = f"refs/pull/{num}/head" if "/pull/" in value else f"refs/merge-requests/{num}/head"
-            rem_rc, remotes_raw = _git(repo, "remote")
-            remotes = [r for r in remotes_raw.splitlines() if r]
-            if rem_rc != 0 or not remotes:
-                raise LedgerError("仓库没有 remote，无法核实 PR head")
-            remote = "origin" if "origin" in remotes else remotes[0]
-            env = dict(os.environ, GIT_TERMINAL_PROMPT="0")
-            try:
-                ls = subprocess.run(
-                    ["git", "-C", str(repo), "ls-remote", remote, pr_ref],
-                    env=env,
-                    stdin=subprocess.DEVNULL,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.DEVNULL,
-                    text=True,
-                    check=False,
-                )
-            except OSError:
-                ls = None
-            pr_head = ls.stdout.splitlines()[0].split()[0] if ls and ls.returncode == 0 and ls.stdout.strip() else ""
-            if not pr_head:
+            if not PR_URL_RE.match(val): raise LedgerError("PR URL 应指向 pull 或 merge_requests")
+            if not (lc := str(land.get("commit") or "")): raise LedgerError("先记录 land commit 再记录 PR URL")
+            hrc, hsha = config.git(repo, "rev-parse", "HEAD")
+            if hrc != 0 or not hsha: raise LedgerError("无法读取当前 HEAD")
+            if hsha != lc.lower(): raise LedgerError(f"当前 HEAD {hsha} 与 land commit {lc} 不一致；先提交并重记 land commit，或恢复到该提交")
+            num, (rem_rc, rem_raw) = val.rsplit("/", 1)[-1], config.git(repo, "remote")
+            remotes, pr_ref = rem_raw.splitlines(), (f"refs/pull/{num}/head" if "/pull/" in val else f"refs/merge-requests/{num}/head")
+            if rem_rc != 0 or not remotes: raise LedgerError("仓库没有 remote，无法核实 PR head")
+            try: ls = subprocess.run(["git", "-C", str(repo), "ls-remote", "origin" if "origin" in remotes else remotes[0], pr_ref], env=dict(os.environ, GIT_TERMINAL_PROMPT="0"), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, check=False)
+            except OSError: ls = None
+            if not (pr_head := ls.stdout.splitlines()[0].split()[0] if ls and ls.returncode == 0 and ls.stdout.strip() else ""):
                 raise LedgerError(f"无法读取 {pr_ref}：PR 不存在、没有权限或网络不可用；核实后再记录")
-            if pr_head != land_commit.lower():
-                raise LedgerError(
-                    f"PR head {pr_head} 与 land commit {land_commit} 不一致；先推送并确认 PR 指向当前提交"
-                )
-            ev_name, payload = "pr", {"url": value}
-        else:
-            raise UsageError()
+            if pr_head != lc.lower(): raise LedgerError(f"PR head {pr_head} 与 land commit {lc} 不一致；先推送并确认 PR 指向当前提交")
+            land.setdefault("prs", []).append(val); ev, pay = "pr", {"url": val}
+        else: raise UsageError()
+        return ev, pay, _tree_id(repo), f"jstack: 已记录 land {kind}：{val}"
+    return _mutate(sf, sdir, actor, _fn)
 
-        lines.append(f"land {kind} {value}")
-        _atomic_write(state_file, "\n".join(lines) + "\n")
-        _append_event(state_dir, run_id, state_file.name, ev_name, payload, tree_sha=_tree_id(repo), actor=actor)
-        _write_active_snapshot(state_file, state_dir)
-        print(f"jstack: 已记录 land {kind}：{value}")
-    return 0
+def _cmd_default(args: list[str], sf: Path, sdir: Path, actor: str | None) -> int:
+    if not (text := _collapse(args)): raise LedgerError('默认决定不能为空，写成 "<决定> -> <理由>"')
+    return _mutate(sf, sdir, actor, lambda d: (d.setdefault("defaults", []).append(text), "decision", {"text": text}, _tree_id(_repo_of(d)), f"jstack: 已记录默认决定：{text}")[1:])
 
+def _cmd_ask(args: list[str], sf: Path, sdir: Path, actor: str | None) -> int:
+    if not args: raise UsageError()
+    text = _collapse(args)
+    if "?" not in text and "？" not in text: raise LedgerError("ask 必须包含一条具体问句（? 或 ？）")
+    if not re.search(r"\w", text): raise LedgerError("ask 必须包含一条具体问句，不能只有标点")
+    def _fn(d):
+        asks = d.setdefault("ask", [])
+        if text not in asks: asks.append(text); d["asks"] = int(d.get("asks") or 0) + 1; return "ask", {"question": text}, _tree_id(_repo_of(d)), f"jstack: 已排队问题：{text}"
+        print(f"jstack: 已排队问题：{text}"); return None
+    return _mutate(sf, sdir, actor, _fn)
 
-def _cmd_default(args: list[str], state_file: Path, state_dir: Path, actor: str | None) -> int:
-    text = _collapse_ws(args)
-    if not text:
-        raise LedgerError('默认决定不能为空，写成 "<决定> -> <理由>"')
-    with _locked(state_file.with_name(state_file.name + ".lock")):
-        lines = _need_state(state_file)
-        run_id = _first_val(lines, "run")
-        repo = Path(_first_val(lines, "repo") or os.getcwd())
-        lines.append(f"default {text}")
-        _atomic_write(state_file, "\n".join(lines) + "\n")
-        _append_event(
-            state_dir, run_id, state_file.name, "decision", {"text": text}, tree_sha=_tree_id(repo), actor=actor
-        )
-        _write_active_snapshot(state_file, state_dir)
-        print(f"jstack: 已记录默认决定：{text}")
-    return 0
+def _cmd_clear_ask(sf: Path, sdir: Path) -> int:
+    return 0 if not sf.is_file() else _mutate(sf, sdir, None, lambda d: None if not d.get("ask") else (d.__setitem__("ask", []), "clear_ask", {}, _tree_id(_repo_of(d)), "")[1:])
 
-
-def _cmd_ask(args: list[str], state_file: Path, state_dir: Path, actor: str | None) -> int:
-    if not args:
-        raise UsageError()
-    with _locked(state_file.with_name(state_file.name + ".lock")):
-        lines = _need_state(state_file)
-        text = _collapse_ws(args)
-        if "?" not in text and "？" not in text:
-            raise LedgerError("ask 必须包含一条具体问句（? 或 ？）")
-        if not re.search(r"\w", text):
-            raise LedgerError("ask 必须包含一条具体问句，不能只有标点")
-        run_id = _first_val(lines, "run")
-        repo = Path(_first_val(lines, "repo") or os.getcwd())
-        if f"ask {text}" not in lines:
-            asks_raw = _first_val(lines, "asks")
-            asks = (int(asks_raw) if asks_raw.isdigit() else 0) + 1
-            updated: list[str] = []
-            done = False
-            for line in lines:
-                if line.startswith("asks "):
-                    if not done:
-                        updated.append(f"asks {asks}")
-                        done = True
-                    continue
-                updated.append(line)
-            if not done:
-                updated.append(f"asks {asks}")
-            updated.append(f"ask {text}")
-            _atomic_write(state_file, "\n".join(updated) + "\n")
-            _append_event(
-                state_dir, run_id, state_file.name, "ask", {"question": text}, tree_sha=_tree_id(repo), actor=actor
-            )
-            _write_active_snapshot(state_file, state_dir)
-        print(f"jstack: 已排队问题：{text}")
-    return 0
-
-
-def _cmd_clear_ask(state_file: Path, state_dir: Path) -> int:
-    if not state_file.is_file():
-        return 0
-    with _locked(state_file.with_name(state_file.name + ".lock")):
-        if not state_file.is_file():
-            return 0
-        lines = _read_lines(state_file)
-        kept = [ln for ln in lines if not ln.startswith("ask ")]
-        if len(kept) == len(lines):
-            return 0
-        run_id = _first_val(lines, "run")
-        repo = Path(_first_val(lines, "repo") or os.getcwd())
-        _atomic_write(state_file, "\n".join(kept) + "\n")
-        _append_event(state_dir, run_id, state_file.name, "clear_ask", {}, tree_sha=_tree_id(repo))
-        _write_active_snapshot(state_file, state_dir)
-    return 0
-
-
-def _cmd_end(args: list[str], state_file: Path, state_dir: Path) -> int:
-    report_file = ""
-    idx = 0
+def _cmd_end(args: list[str], sf: Path, sdir: Path) -> int:
+    report_file, idx = "", 0
     while idx < len(args):
-        if args[idx] == "--report-file":
-            if idx + 1 >= len(args) or not args[idx + 1]:
-                raise UsageError()
-            report_file = args[idx + 1]
-            idx += 2
-        else:
-            raise UsageError()
-
-    lock_path = state_file.with_name(state_file.name + ".lock")
-    run_id = "-"
-    has_report = False
-    with _locked(lock_path):
-        lines = _need_state(state_file)
-        fallback_repo = Path(os.environ.get("JSTACK_REPO") or os.getcwd())
-        res = gate.evaluate_gate(state_file, mode="wait", fallback_repo=fallback_repo)
-        if not res["ok"]:
-            missing_text = "\n".join(str(m) for m in res["missing"])  # type: ignore[index]
-            raise LedgerError(f"阶段未完成，不能清除记录：{missing_text}")
-
-        report_text: str | None = None
-        if report_file == "-":
-            report_text = sys.stdin.read()
-            if not report_text:
-                raise LedgerError("运行摘要不能为空")
-            has_report = True
-        elif report_file:
-            rp = Path(report_file)
-            if not rp.is_file():
-                raise LedgerError(f"运行摘要文件不存在：{report_file}")
-            report_text = rp.read_text(encoding="utf-8", errors="replace")
-            if not report_text:
-                raise LedgerError("运行摘要不能为空")
-            has_report = True
-
-        run_id = _first_val(lines, "run") or "-"
-        repo = Path(_first_val(lines, "repo") or os.getcwd())
-        sha = _tree_id(repo)
-        _append_event(state_dir, run_id, state_file.name, "end", {"has_report": has_report}, tree_sha=sha)
-
-        row = _build_run_record(state_file, "completed", _utc_iso(), report_text)
-        runs_log = _runs_jsonl(state_dir)
-        runs_log.parent.mkdir(parents=True, exist_ok=True)
-        with _locked(runs_log.with_suffix(".jsonl.lock")):
-            with runs_log.open("a", encoding="utf-8") as fh:
-                fh.write(json.dumps(row, ensure_ascii=False, separators=(",", ":")) + "\n")
-                fh.flush()
-
-        ev = _event_file(state_dir, run_id)
-        if ev.is_file():
-            done = _done_file(state_dir, run_id)
-            done.parent.mkdir(parents=True, exist_ok=True)
-            os.replace(ev, done)
-            (_events_dir(state_dir) / f"{run_id}.lock").unlink(missing_ok=True)
-
-        (_active_dir(state_dir) / f"{state_file.name}.json").unlink(missing_ok=True)
-        for suffix in ("", ".verify.json", ".verify.lock", ".prompt"):
-            state_file.with_name(state_file.name + suffix).unlink(missing_ok=True)
-    lock_path.unlink(missing_ok=True)
-
-    print(f"jstack: 已清除阶段记录（run {run_id}）")
+        if args[idx] == "--report-file" and idx + 1 < len(args) and args[idx + 1]: report_file, idx = args[idx + 1], idx + 2
+        else: raise UsageError()
+    lock_path, run_id, has_report = sf.with_name(sf.name + ".lock"), "-", False
+    with config.locked(lock_path):
+        d = _need_state(sf)
+        res = gate.evaluate_gate(sf, mode="wait", fallback_repo=Path(os.environ.get("JSTACK_REPO") or os.getcwd()))
+        if not res["ok"]: raise LedgerError("阶段未完成，不能清除记录：" + "\n".join(str(m) for m in res["missing"]))  # type: ignore[index]
+        report_text = (sys.stdin.read() if report_file == "-" else (Path(report_file).read_text(encoding="utf-8", errors="replace") if Path(report_file).is_file() else None)) if report_file else None
+        if report_file and report_text is None: raise LedgerError(f"运行摘要文件不存在：{report_file}")
+        if report_file and not report_text: raise LedgerError("运行摘要不能为空")
+        has_report, run_id = bool(report_file), str(d.get("run_id") or "-")
+        _append_event(sdir, run_id, sf.name, "end", {"has_report": has_report}, tree_sha=_tree_id(_repo_of(d)))
+        row = config.build_run_record(d, sf.name, "completed", _utc_iso(), report_text)
+        runs_log = sdir.parent / "runs.jsonl"; runs_log.parent.mkdir(parents=True, exist_ok=True)
+        with config.locked(runs_log.with_suffix(".jsonl.lock")):
+            with runs_log.open("a", encoding="utf-8") as fh: fh.write(json.dumps(row, ensure_ascii=False, separators=(",", ":")) + "\n"); fh.flush()
+        ev, done = _run_root(sdir) / "events" / f"{run_id}.jsonl", _run_root(sdir) / "done" / f"{run_id}.jsonl"
+        if ev.is_file(): done.parent.mkdir(parents=True, exist_ok=True); os.replace(ev, done); (_run_root(sdir) / "events" / f"{run_id}.lock").unlink(missing_ok=True)
+        for sfx in ("", ".lock", ".prompt"): sf.with_name(sf.name + sfx).unlink(missing_ok=True)
+    lock_path.unlink(missing_ok=True); print(f"jstack: 已清除阶段记录（run {run_id}）")
     if has_report:
-        try:
-            report.publish(state_dir, run_id)
-        except (OSError, ValueError, subprocess.SubprocessError) as err:
-            print(f"jstack: 发布失败：{err}", file=sys.stderr)
-            raise LedgerError(f"本地记录已保存；运行 ./jstack report {run_id} 重试发布") from None
+        try: report.publish(sdir, run_id)
+        except (OSError, ValueError, subprocess.SubprocessError) as err: print(f"jstack: 发布失败：{err}", file=sys.stderr); raise LedgerError(f"本地记录已保存；运行 ./jstack report {run_id} 重试发布") from None
     return 0
 
-
-def _cmd_show(args: list[str], state_file: Path) -> int:
-    if args:
-        raise UsageError()
-    if not state_file.is_file():
-        print("none")
-        return 0
-    for line in _read_lines(state_file):
-        if not line.startswith("scope-baseline "):
-            print(line)
-    receipt = state_file.with_name(state_file.name + ".verify.json")
-    if receipt.is_file() and receipt.stat().st_size > 0:
-        print(f"verify receipt {receipt.read_text(encoding='utf-8', errors='replace').rstrip()}")
-    return 0
-
-
-def _cmd_gate(args: list[str], state_file: Path) -> int:
-    as_json = False
-    for tok in args:
-        if tok == "--json":
-            as_json = True
-        else:
-            raise UsageError()
-    _need_state(state_file)
-    fallback = Path(os.environ.get("JSTACK_REPO") or os.getcwd())
-    res = gate.evaluate_gate(state_file, mode="wait", fallback_repo=fallback)
-    if as_json:
-        print(json.dumps(res, ensure_ascii=False))
-    elif res["missing"]:
-        for m in res["missing"]:  # type: ignore[attr-defined]
-            print(m)
+def _cmd_show_or_status(cmd: str, args: list[str], sf: Path) -> int:
+    if cmd == "show":
+        if args: raise UsageError()
+        if not sf.is_file(): print("none"); return 0
+        d = _need_state(sf); rev, land = (d.get(k) if isinstance(d.get(k), dict) else {} for k in ("review", "land"))
+        out = [f"{k} {','.join(str(x) for x in v) if k == 'path' and isinstance(v, list) else v}" for k in ("path", "stage", "started_at", "run_id", "repo", "ticket", "size", "asks", "base") if (v := d.get(k)) is not None]
+        out += [f"evidence {e.get('stage')} {e.get('text')}" for e in (d.get("evidence") or []) if isinstance(e, dict)] + [f"review finding {fid} {txt}" for fid, txt in (rev.get("findings") or {}).items()] + [f"review resolution {fid} {r.get('action')} {r.get('text')}" for fid, r in (rev.get("resolutions") or {}).items() if isinstance(r, dict)]
+        if rev.get("complete"): out.append(f"review complete {rev['complete']}")
+        if land.get("commit"): out.append(f"land commit {land['commit']}")
+        out += [f"land pr {pr}" for pr in (land.get("prs") or [])] + [f"default {df}" for df in (d.get("defaults") or [])] + [f"ask {q}" for q in (d.get("ask") or [])]
+        if (rstr := str(d.get("verify_repo") or d.get("repo") or "")) and Path(rstr).is_dir():
+            try:
+                rd = contract.receipt_directory(contract.resolve_worktree_root(rstr), sf.parent)
+                if (rf := rd / "latest.json" if (rd / "latest.json").is_file() else (rd / "last-fail.json")).is_file() and rf.stat().st_size > 0:
+                    out.append(f"verify receipt {rf.read_text(encoding='utf-8', errors='replace').rstrip()}")
+            except (OSError, contract.ContractError): pass
+        print("\n".join(out)); return 0
+    if any(tok != "--json" for tok in args): raise UsageError()
+    as_json = "--json" in args
+    if cmd == "status" and not sf.is_file(): print(json.dumps({"active": False}, ensure_ascii=False) if as_json else "none"); return 0
+    d = _need_state(sf); res = gate.evaluate_gate(sf, mode="wait", fallback_repo=Path(os.environ.get("JSTACK_REPO") or os.getcwd()))
+    if cmd == "gate":
+        print(json.dumps(res, ensure_ascii=False) if as_json else ("\n".join(str(m) for m in res["missing"]) if res["missing"] else "jstack: 门禁已满足"))  # type: ignore[attr-defined]
+        return 0 if res["ok"] else 1
+    pay = {"active": True, "run_id": d.get("run_id"), "session": sf.name, "repo": d.get("repo"), "size": d.get("size"), "stage": res["stage"], "path": res["path"], "ok": res["ok"], "missing": res["missing"], "paused": res["paused"], "asks": res["asks"]}
+    if as_json: print(json.dumps(pay, ensure_ascii=False))
     else:
-        print("jstack: 门禁已满足")
-    return 0 if res["ok"] else 1
-
-
-def _cmd_status(args: list[str], state_file: Path) -> int:
-    as_json = False
-    for tok in args:
-        if tok == "--json":
-            as_json = True
-        else:
-            raise UsageError()
-    if not state_file.is_file():
-        if as_json:
-            print(json.dumps({"active": False}, ensure_ascii=False))
-        else:
-            print("none")
-        return 0
-    lines = _read_lines(state_file)
-    fallback = Path(os.environ.get("JSTACK_REPO") or os.getcwd())
-    res = gate.evaluate_gate(state_file, mode="wait", fallback_repo=fallback)
-    payload = {
-        "active": True,
-        "run_id": _first_val(lines, "run"),
-        "session": state_file.name,
-        "repo": _first_val(lines, "repo"),
-        "size": _first_val(lines, "size"),
-        "stage": res["stage"],
-        "path": res["path"],
-        "ok": res["ok"],
-        "missing": res["missing"],
-        "paused": res["paused"],
-        "asks": res["asks"],
-    }
-    if as_json:
-        print(json.dumps(payload, ensure_ascii=False))
-    else:
-        arrow = " → ".join(res["path"]) if isinstance(res["path"], list) else ""
-        print(f"run: {payload['run_id']} ({payload['session']})")
-        print(f"stage: {payload['stage']} ({arrow})")
-        print(f"gate: {'ok' if payload['ok'] else len(payload['missing'])} missing")
-        for m in res["missing"]:  # type: ignore[attr-defined]
-            print(f"  - {m}")
-        for q in res["asks"]:  # type: ignore[attr-defined]
-            print(f"ask: {q}")
+        print(f"run: {pay['run_id']} ({pay['session']})\nstage: {pay['stage']} ({' → '.join(res['path']) if isinstance(res['path'], list) else ''})\ngate: {'ok' if pay['ok'] else len(pay['missing'])} missing")  # type: ignore[arg-type]
+        for m in res["missing"]: print(f"  - {m}")  # type: ignore[attr-defined]
+        for q in res["asks"]: print(f"ask: {q}")  # type: ignore[attr-defined]
     return 0
 
-
-def _cmd_events(args: list[str], state_dir: Path, run_opt: str, state_file: Path | None) -> int:
-    target_run = run_opt
-    idx = 0
+def _cmd_events(args: list[str], sdir: Path, run_opt: str, sf: Path | None) -> int:
+    trun, idx = run_opt, 0
     while idx < len(args):
-        if args[idx] == "--run":
-            if idx + 1 >= len(args) or not args[idx + 1]:
-                raise UsageError()
-            target_run = args[idx + 1]
-            idx += 2
-        else:
-            raise UsageError()
-    if not target_run and state_file is not None and state_file.is_file():
-        target_run = _first_val(_read_lines(state_file), "run")
-    if not target_run or not _safe_id(target_run):
-        raise LedgerError("需要有效的 --run <run-id> 或活动会话")
-    for cand in (_event_file(state_dir, target_run), _done_file(state_dir, target_run)):
-        if cand.is_file():
-            sys.stdout.write(cand.read_text(encoding="utf-8"))
-            return 0
-    raise LedgerError(f"找不到运行事件日志：{target_run}")
+        if args[idx] == "--run" and idx + 1 < len(args) and args[idx + 1]: trun, idx = args[idx + 1], idx + 2
+        else: raise UsageError()
+    if not trun and sf and sf.is_file(): trun = str((config.load_state(sf) or {}).get("run_id") or "")
+    if not trun or not config.safe_id(trun): raise LedgerError("需要有效的 --run <run-id> 或活动会话")
+    for sub in ("events", "done"):
+        if (cand := _run_root(sdir) / sub / f"{trun}.jsonl").is_file(): sys.stdout.write(cand.read_text(encoding="utf-8")); return 0
+    raise LedgerError(f"找不到运行事件日志：{trun}")
 
-
-def _cmd_resume(args: list[str], state_file: Path, state_dir: Path) -> int:
-    repo_opt = ""
-    rest = list(args)
+def _cmd_resume(args: list[str], sf: Path, sdir: Path) -> int:
+    rest, repo_opt = list(args), ""
     if rest and rest[0] == "--repo":
-        if len(rest) < 2 or not rest[1]:
-            raise UsageError()
-        repo_opt = str(_normalize_repo(rest[1]))
-        rest = rest[2:]
+        if len(rest) < 2 or not rest[1]: raise UsageError()
+        repo_opt, rest = str(_normalize_repo(rest[1])), rest[2:]
     repo_val = repo_opt or os.environ.get("JSTACK_REPO") or os.getcwd()
     try:
         if len(rest) == 2 and rest[0] == "--ticket" and rest[1]:
-            resume.find(state_dir, repo_val, rest[1])
+            rows = [r for p in _session_files(sdir) if (d := config.load_state(p)) and (r := config.build_run_record(d, p.name, "unfinished", ""))["run_id"] != "-" and r["worktree"] and rest[1] in (r["tickets"] or [r["ticket"]]) and config.same_repository(r["repo"], repo_val)]  # type: ignore[operator]
+            for r in sorted(rows, key=lambda x: str(x.get("started_at") or "")): print(json.dumps(r, ensure_ascii=False, separators=(",", ":")))
             return 0
         if len(rest) == 5 and rest[0] and rest[1] == "--from-session" and rest[2] and rest[3] == "--ticket" and rest[4]:
-            old_sid = rest[2]
-            if not _safe_id(old_sid):
-                raise LedgerError("旧会话 ID 不能用作文件名")
-            run_id, ticket = rest[0], rest[4]
-            with _locked(state_file.with_name(state_file.name + ".lock")):
-                resume.take_over(state_dir, run_id, old_sid, ticket, state_file.name, repo_val)
-                lines = _read_lines(state_file)
-                new_stage = _first_val(lines, "stage")
-                repo = Path(_first_val(lines, "repo") or repo_val)
-                _append_event(
-                    state_dir,
-                    run_id,
-                    state_file.name,
-                    "resume",
-                    {"from_session": old_sid, "ticket": ticket, "stage": new_stage},
-                    tree_sha=_tree_id(repo),
-                )
-                _write_active_snapshot(state_file, state_dir)
+            run_id, old_sid, tk = rest[0], rest[2], rest[4]
+            if not config.safe_id(old_sid): raise LedgerError("旧会话 ID 不能用作文件名")
+            with config.locked(sf.with_name(sf.name + ".lock")):
+                sdir.mkdir(mode=0o700, parents=True, exist_ok=True)
+                with config.locked(sdir / ".locks/resume"):
+                    src, dst = sdir / old_sid, sf
+                    if src == dst: raise ValueError("续跑需要新的会话")
+                    if not src.is_file() or dst.exists(): raise ValueError("原会话已无阶段记录，或新会话已有任务")
+                    if not (d := config.load_state(src)): raise ValueError("原会话的运行快照已损坏")
+                    plist, stage = [str(x) for x in (d.get("path") or [])] if isinstance(d.get("path"), list) else [], str(d.get("stage") or "")
+                    if not plist or not stage: raise ValueError("阶段记录缺少 path/stage")
+                    if d.get("run_id") != run_id: raise ValueError("运行 ID 与原会话不符")
+                    if not config.same_repository(d.get("repo"), repo_val): raise ValueError("请在原运行的仓库续跑")
+                    cwt, rwt = config.worktree_root(repo_val), Path(str(d.get("worktree") or d.get("repo") or "")).expanduser()
+                    if not cwt or not rwt.is_absolute() or rwt.resolve() != cwt: raise ValueError("请在原运行的 Git 工作树续跑")
+                    if str(d.get("ticket") or "") != tk: raise ValueError("当前 ticket 与原运行不符")
+                    if not d.get("verify_required"):
+                        try:
+                            rd = contract.receipt_directory(contract.resolve_worktree_root(repo_val), sdir)
+                            if (rd / "latest.json").is_file() or (rd / "last-fail.json").is_file(): d["verify_required"] = True
+                        except contract.ContractError: pass
+                    ns = next((s for s in plist if s in RECHECK_STAGES[: RECHECK_STAGES.index(stage) + 1]), stage) if stage in RECHECK_STAGES else stage
+                    _demote_prior(d, keep_execute=True); d["stage"], d["session"] = ns, sf.name; d.setdefault("visited", []).append(ns)  # type: ignore[union-attr]
+                    _write_state(src, d); os.replace(src, dst)
+                    for p in (src, dst): p.with_name(p.name + ".prompt").unlink(missing_ok=True)
+                    _append_event(sdir, run_id, sf.name, "resume", {"from_session": old_sid, "ticket": tk, "stage": ns}, tree_sha=_tree_id(Path(str(d.get("repo") or repo_val))))
+                    print(f"jstack: 已在 {tk} 的 {ns} 阶段续跑 {run_id}")
             return 0
-    except (OSError, ValueError, subprocess.SubprocessError) as err:
-        raise LedgerError(f"续跑失败：{err}") from None
+    except (OSError, ValueError, subprocess.SubprocessError) as err: raise LedgerError(f"续跑失败：{err}") from None
     raise UsageError()
 
-
-def _cmd_pending(args: list[str], state_dir: Path, state_file: Path | None) -> int:
-    repo: Path | None = None
-    if state_file is not None and state_file.is_file():
-        r = _first_val(_read_lines(state_file), "repo")
-        if r:
-            repo = Path(r)
-    pending_path = _pending_file(state_dir, repo)
-    if not args:
-        if pending_path.is_file() and pending_path.stat().st_size > 0:
-            sys.stdout.write(pending_path.read_text(encoding="utf-8", errors="replace"))
-        else:
-            print("none")
-        return 0
-
-    text = _collapse_ws(args)
-    if not text:
-        raise LedgerError('待补不能为空，写成 "<PR URL> <还剩什么>"')
+def _cmd_pending(args: list[str], sdir: Path, sf: Path | None, settled: bool) -> int:
+    repo = Path(str((config.load_state(sf) or {}).get("repo") or "")) if sf and sf.is_file() else None
+    pp = _pending_file(sdir, repo if repo and str(repo) else None)
+    if settled:
+        if len(args) != 1 or not args[0]: raise UsageError()
+        with config.locked(pp.with_suffix(".lock")):
+            lines = pp.read_text(encoding="utf-8", errors="replace").splitlines() if pp.is_file() else []
+            if not any(ln.split(" ", 1)[0] == args[0] for ln in lines): raise LedgerError(f"待补清单里没有 {args[0]}")
+            if kept := [ln for ln in lines if ln and ln.split(" ", 1)[0] != args[0]]: config.atomic_write(pp, "\n".join(kept) + "\n")
+            else: pp.unlink(missing_ok=True)
+        print(f"jstack: 已清掉待补：{args[0]}"); return 0
+    if not args: sys.stdout.write(pp.read_text(encoding="utf-8", errors="replace") if pp.is_file() and pp.stat().st_size > 0 else "none\n"); return 0
+    if not (text := _collapse(args)): raise LedgerError('待补不能为空，写成 "<PR URL> <还剩什么>"')
     url = text.split(" ", 1)[0]
-    with _locked(pending_path.with_suffix(".lock")):
-        existing = _read_lines(pending_path) if pending_path.is_file() else []
-        kept = [ln for ln in existing if ln.split(" ", 1)[0] != url]
-        kept.append(text)
-        _atomic_write(pending_path, "\n".join(kept) + "\n")
-    print(f"jstack: 已记录合并后归档待补：{text}")
-    return 0
-
-
-def _cmd_settled(args: list[str], state_dir: Path, state_file: Path | None) -> int:
-    if len(args) != 1 or not args[0]:
-        raise UsageError()
-    url = args[0]
-    repo: Path | None = None
-    if state_file is not None and state_file.is_file():
-        r = _first_val(_read_lines(state_file), "repo")
-        if r:
-            repo = Path(r)
-    pending_path = _pending_file(state_dir, repo)
-    with _locked(pending_path.with_suffix(".lock")):
-        if not pending_path.is_file() or pending_path.stat().st_size == 0:
-            raise LedgerError(f"待补清单里没有 {url}")
-        existing = _read_lines(pending_path)
-        if not any(ln.split(" ", 1)[0] == url for ln in existing):
-            raise LedgerError(f"待补清单里没有 {url}")
-        kept = [ln for ln in existing if ln.split(" ", 1)[0] != url]
-        if kept:
-            _atomic_write(pending_path, "\n".join(kept) + "\n")
-        else:
-            pending_path.unlink(missing_ok=True)
-    print(f"jstack: 已清掉待补：{url}")
-    return 0
-
+    with config.locked(pp.with_suffix(".lock")):
+        lines = pp.read_text(encoding="utf-8", errors="replace").splitlines() if pp.is_file() else []
+        config.atomic_write(pp, "\n".join([ln for ln in lines if ln and ln.split(" ", 1)[0] != url] + [text]) + "\n")
+    print(f"jstack: 已记录合并后归档待补：{text}"); return 0
 
 def main(argv: list[str] | None = None) -> int:
-    here = Path(__file__).resolve().parent
-    commands_file = here / "commands.txt"
-    default_stages = here / "stages.md"
-    raw = list(sys.argv[1:] if argv is None else argv)
-
-    explicit_session: str | None = None
-    explicit_run = ""
+    here = Path(__file__).resolve().parent; cfile, dstages, raw = here / "commands.txt", here / "stages.md", list(sys.argv[1:] if argv is None else argv)
+    ex_sid, ex_run = None, ""
     while raw and raw[0] in ("--commands", "--session", "--run"):
-        flag = raw.pop(0)
-        if not raw:
-            return _print_usage(commands_file, 2)
+        fl = raw.pop(0)
+        if not raw: return _print_usage(cfile, 2)
         val = raw.pop(0)
-        if flag == "--commands":
-            commands_file = Path(val)
-        elif flag == "--session":
-            explicit_session = val
-        elif flag == "--run":
-            explicit_run = val
-
-    if not raw:
-        cmd = ""
-        rest: list[str] = []
-    else:
-        cmd, rest = raw[0], raw[1:]
-
-    if cmd in ("-h", "--help", "help"):
-        return _print_usage(commands_file, 2 if rest else 0)
-
-    state_dir = state_directory()
-    actor = os.environ.get("JSTACK_SUBAGENT_ID") or None
-
+        if fl == "--commands": cfile = Path(val)
+        elif fl == "--session": ex_sid = val
+        else: ex_run = val
+    cmd, rest = (raw[0], raw[1:]) if raw else ("", [])
+    if cmd in ("-h", "--help", "help"): return _print_usage(cfile, 2 if rest else 0)
+    sdir, actor = config.state_directory(), os.environ.get("JSTACK_SUBAGENT_ID") or None
     try:
         if cmd in ("contract", "pre-push", "receipt", "check-receipt"):
-            if not explicit_run and not os.environ.get("JSTACK_REPO"):
-                sid = _resolve_session_from_env(explicit_session)
-                if sid and _safe_id(sid):
-                    cand = state_dir / sid
-                    if cand.is_file():
-                        recorded_repo = _first_val(_read_lines(cand), "repo")
-                        if recorded_repo:
-                            os.environ["JSTACK_REPO"] = recorded_repo
-            contract_cmd = "verify" if cmd == "receipt" else cmd
-            return contract.main([contract_cmd, *rest])
-
-        if cmd == "events" and (explicit_run or "--run" in rest):
-            return _cmd_events(rest, state_dir, explicit_run, None)
-
-        state_file: Path | None = None
-        if explicit_run:
-            if not _safe_id(explicit_run):
-                raise LedgerError(f"运行 ID 不能用作文件名：{explicit_run}")
-            state_file = _find_session_by_run(state_dir, explicit_run)
-            if state_file is None:
-                raise LedgerError(f"找不到活动运行：{explicit_run}")
-            if actor and cmd in MUTATING_COMMANDS and cmd not in SUBAGENT_RUN_COMMANDS:
-                raise LedgerError("子代理不能执行该生命周期命令；请交给主会话")
+            if not ex_run and not os.environ.get("JSTACK_REPO"):
+                sid = ex_sid or next((os.environ[k] for k in SESSION_ENV_ORDER if os.environ.get(k)), None)
+                if sid and config.safe_id(sid) and (d := config.load_state(sdir / sid)) and d.get("repo"): os.environ["JSTACK_REPO"] = str(d["repo"])
+            return contract.main(["verify" if cmd == "receipt" else cmd, *rest])
+        if cmd == "events" and (ex_run or "--run" in rest): return _cmd_events(rest, sdir, ex_run, None)
+        if ex_run:
+            if not config.safe_id(ex_run): raise LedgerError(f"运行 ID 不能用作文件名：{ex_run}")
+            if (sf := next((p for p in _session_files(sdir) if (config.load_state(p) or {}).get("run_id") == ex_run), None)) is None: raise LedgerError(f"找不到活动运行：{ex_run}")
+            if actor and cmd in MUTATING_COMMANDS and cmd not in SUBAGENT_RUN_COMMANDS: raise LedgerError("子代理不能执行该生命周期命令；请交给主会话")
         else:
-            sid = _resolve_session_from_env(explicit_session)
-            if not sid:
-                print("jstack: 这个 harness 没有会话 id，阶段门禁不生效")
-                return 0
-            if not _safe_id(sid):
-                print(f"jstack: 会话 id {sid} 不能用作文件名，阶段门禁不生效")
-                return 0
-            state_file = state_dir / sid
-            if actor and cmd in MUTATING_COMMANDS:
-                raise LedgerError("子代理不能修改主会话阶段记录；请将结果交给主会话")
-
-        assert state_file is not None
-        if cmd != "start" and state_file.is_file() and not os.environ.get("JSTACK_REPO"):
-            recorded_repo = _first_val(_read_lines(state_file), "repo")
-            if recorded_repo:
-                os.environ["JSTACK_REPO"] = recorded_repo
-
-        if cmd == "start":
-            return _cmd_start(rest, state_file, state_dir, default_stages)
-        if cmd == "enter":
-            return _cmd_enter(rest, state_file, state_dir)
-        if cmd == "size":
-            return _cmd_size(rest, state_file, state_dir)
-        if cmd == "evidence":
-            return _cmd_evidence(rest, state_file, state_dir, actor)
-        if cmd == "verify":
-            return _cmd_verify(rest, state_file)
-        if cmd == "review":
-            return _cmd_review(rest, state_file, state_dir, actor)
-        if cmd == "finding":
-            return _cmd_review(["finding", *rest], state_file, state_dir, actor)
-        if cmd == "resolution":
-            return _cmd_review(["resolution", *rest], state_file, state_dir, actor)
-        if cmd == "land":
-            return _cmd_land(rest, state_file, state_dir, actor)
-        if cmd == "pr":
-            return _cmd_land(["pr", *rest], state_file, state_dir, actor)
-        if cmd in ("default", "decision"):
-            return _cmd_default(rest, state_file, state_dir, actor)
-        if cmd == "ask":
-            return _cmd_ask(rest, state_file, state_dir, actor)
-        if cmd == "_clear-ask":
-            return _cmd_clear_ask(state_file, state_dir)
-        if cmd == "end":
-            return _cmd_end(rest, state_file, state_dir)
-        if cmd == "show":
-            return _cmd_show(rest, state_file)
-        if cmd == "gate":
-            return _cmd_gate(rest, state_file)
-        if cmd == "status":
-            return _cmd_status(rest, state_file)
-        if cmd == "events":
-            return _cmd_events(rest, state_dir, explicit_run, state_file)
-        if cmd == "resume":
-            return _cmd_resume(rest, state_file, state_dir)
-        if cmd == "pending":
-            return _cmd_pending(rest, state_dir, state_file)
-        if cmd == "settled":
-            return _cmd_settled(rest, state_dir, state_file)
-        return _print_usage(commands_file, 2)
-    except UsageError:
-        return _print_usage(commands_file, 2)
-
+            if not (sid := ex_sid or next((os.environ[k] for k in SESSION_ENV_ORDER if os.environ.get(k)), None)): print("jstack: 这个 harness 没有会话 id，阶段门禁不生效"); return 0
+            if not config.safe_id(sid): print(f"jstack: 会话 id {sid} 不能用作文件名，阶段门禁不生效"); return 0
+            sf = sdir / sid
+            if actor and cmd in MUTATING_COMMANDS: raise LedgerError("子代理不能修改主会话阶段记录；请将结果交给主会话")
+        if cmd != "start" and sf.is_file() and not os.environ.get("JSTACK_REPO") and (d := config.load_state(sf)) and d.get("repo"): os.environ["JSTACK_REPO"] = str(d["repo"])
+        dispatch = {"start": lambda: _cmd_start(rest, sf, sdir, dstages), "enter": lambda: _cmd_enter(rest, sf, sdir), "size": lambda: _cmd_size(rest, sf, sdir), "evidence": lambda: _cmd_evidence(rest, sf, sdir, actor), "verify": lambda: _cmd_verify(rest, sf), "review": lambda: _cmd_review(rest, sf, sdir, actor), "finding": lambda: _cmd_review(["finding", *rest], sf, sdir, actor), "resolution": lambda: _cmd_review(["resolution", *rest], sf, sdir, actor), "land": lambda: _cmd_land(rest, sf, sdir, actor), "pr": lambda: _cmd_land(["pr", *rest], sf, sdir, actor), "default": lambda: _cmd_default(rest, sf, sdir, actor), "decision": lambda: _cmd_default(rest, sf, sdir, actor), "ask": lambda: _cmd_ask(rest, sf, sdir, actor), "_clear-ask": lambda: _cmd_clear_ask(sf, sdir), "end": lambda: _cmd_end(rest, sf, sdir), "show": lambda: _cmd_show_or_status("show", rest, sf), "gate": lambda: _cmd_show_or_status("gate", rest, sf), "status": lambda: _cmd_show_or_status("status", rest, sf), "events": lambda: _cmd_events(rest, sdir, ex_run, sf), "resume": lambda: _cmd_resume(rest, sf, sdir), "pending": lambda: _cmd_pending(rest, sdir, sf, settled=False), "settled": lambda: _cmd_pending(rest, sdir, sf, settled=True)}
+        return dispatch[cmd]() if cmd in dispatch else _print_usage(cfile, 2)
+    except UsageError: return _print_usage(cfile, 2)
 
 if __name__ == "__main__":
-    try:
-        raise SystemExit(main())
-    except LedgerError as error:
-        print(f"jstack: {error}", file=sys.stderr)
-        raise SystemExit(error.code)
+    try: raise SystemExit(main())
+    except LedgerError as error: print(f"jstack: {error}", file=sys.stderr); raise SystemExit(error.code)
