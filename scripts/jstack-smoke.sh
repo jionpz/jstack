@@ -55,8 +55,9 @@ _smoke_gate_prompt() {
 }
 
 smoke_project() {
-	local h=$1 dir="$WORK/smoke/$1/project with spaces" out session state stage prompt text rc=0 pi_model_args=()
+	local h=$1 dir="$WORK/smoke/$1/project with spaces" out session state stage prompt text rc=0 pi_model_args=() omp_model_args=()
 	[ -z "${JSTACK_SMOKE_PI_MODEL:-}" ] || pi_model_args=(--model "$JSTACK_SMOKE_PI_MODEL")
+	[ -z "${JSTACK_SMOKE_OMP_MODEL:-}" ] || omp_model_args=(--model "$JSTACK_SMOKE_OMP_MODEL")
 	mkdir -p "$dir"; dir=$(cd "$dir" && pwd -P) || return 1
 	if ! install_project "$dir" 0 "$h" auto >"$WORK/smoke/$h/project-install.log" 2>&1; then
 		say "✗ $h: 项目级安装失败"; tail -10 "$WORK/smoke/$h/project-install.log" | sed 's/^/  /'; return 1
@@ -64,7 +65,7 @@ smoke_project() {
 	session="$dir/sessions"; state="$dir/state"; stage="$dir/.jstack/vendor/plugins/flow/skills/route/stage.sh"
 	mkdir -p "$session"; prompt="Run bash: \"$stage\" start execute,verify. Stop without recording evidence."
 	if [ "$h" = pi ]; then set -- pi -p ${pi_model_args[@]+"${pi_model_args[@]}"} --approve --session-dir "$session" --no-context-files --mode json "$prompt"
-	else set -- omp -p --session-dir "$session" --mode json --auto-approve --tools=bash "$prompt"; fi
+	else set -- omp -p ${omp_model_args[@]+"${omp_model_args[@]}"} --session-dir "$session" --mode json --auto-approve --tools=bash "$prompt"; fi
 	if smoke_run "$h 项目门禁" "$dir/gates.jsonl" env JSTACK_STATE_DIR="$state" bash -c 'cd "$1" || exit; shift; exec "$@"' _ "$dir" "$@"; then
 		if ! jq -s -e 'any(.[]; .type == "tool_execution_start" and .toolName == "bash" and ((.args.command // "") | contains("start execute,verify")))' "$dir/gates.jsonl" >/dev/null ||
 			! jq -r '.. | objects | select(.customType? == "jstack-gates" or .customType? == "session-stop-continuation") | .content // empty | strings' "$dir/gates.jsonl" | grep -qF 'verify 缺少本阶段的验证结果'; then
@@ -72,7 +73,7 @@ smoke_project() {
 		fi
 	else rc=1; fi
 	if [ "$h" = pi ]; then set -- pi -p ${pi_model_args[@]+"${pi_model_args[@]}"} --approve --session-dir "$session" --continue --no-context-files --mode json "Reply PROJECT-PROMPT-OK and stop. Do not record evidence."
-	else set -- omp -p --session-dir "$session" --continue --mode json --auto-approve --tools=bash "Reply PROJECT-PROMPT-OK and stop. Do not record evidence."; fi
+	else set -- omp -p ${omp_model_args[@]+"${omp_model_args[@]}"} --session-dir "$session" --continue --mode json --auto-approve --tools=bash "Reply PROJECT-PROMPT-OK and stop. Do not record evidence."; fi
 	if smoke_run "$h 项目阶段注入" "$dir/prompt.jsonl" env JSTACK_STATE_DIR="$state" bash -c 'cd "$1" || exit; shift; exec "$@"' _ "$dir" "$@"; then
 		text=$(jq -r '.. | objects | select(.customType? == "jstack-gates") | .content // empty | strings' "$dir/prompt.jsonl")
 		if ! grep -Eq 'jstack 阶段门禁：当前阶段 (execute|verify)([[:space:]]|$)' <<<"$text" || ! grep -qF "$stage" <<<"$text"; then
@@ -116,32 +117,33 @@ smoke_pi() {
 
 smoke_omp() {
 	command -v omp >/dev/null || { say "- 没找到 OMP CLI，跳过 OMP smoke"; return 0; }
-	local dir="$WORK/smoke/omp" text pstack_dir flow_dir s rc=0 bad=0 stagedir
+	local dir="$WORK/smoke/omp" text pstack_dir flow_dir s rc=0 bad=0 stagedir omp_model_args=()
+	[ -z "${JSTACK_SMOKE_OMP_MODEL:-}" ] || omp_model_args=(--model "$JSTACK_SMOKE_OMP_MODEL")
 	mkdir -p "$dir"; smoke_project omp || rc=1
 	omp plugin list 2>/dev/null | grep -q 'pstack@jstack' || { say "- OMP 没有安装 jstack 用户插件，跳过用户级 smoke"; return "$rc"; }
 	pstack_dir=$(ls -dt "$HOME/.omp/plugins/cache/plugins"/jstack___pstack___* 2>/dev/null | head -1 || true)
 	flow_dir=$(ls -dt "$HOME/.omp/plugins/cache/plugins"/jstack___flow___* 2>/dev/null | head -1 || true)
-	if smoke_run "OMP skill URIs" "$dir/skills.jsonl" omp -p --no-session --mode json --auto-approve --tools=read "Read these three skill URIs with the read tool and report their paths, then stop: skill://setup-pstack, skill://grilling, skill://route"; then
+	if smoke_run "OMP skill URIs" "$dir/skills.jsonl" omp -p ${omp_model_args[@]+"${omp_model_args[@]}"} --no-session --mode json --auto-approve --tools=read "Read these three skill URIs with the read tool and report their paths, then stop: skill://setup-pstack, skill://grilling, skill://route"; then
 		text=$(jq -r 'select(.type=="tool_execution_end" and .toolName=="read") | .result.content[]?.text // empty' "$dir/skills.jsonl" 2>/dev/null || true)
 		for s in jstack___pstack___ jstack___spec___ jstack___flow___; do grep -q "$s" <<<"$text" || { say "✗ OMP skill URI 缺少 $s"; rc=1 bad=1; }; done
 		[ "$bad" -eq 0 ] && say "✓ OMP: pstack/spec/flow 的 skills 都能加载"
 	else rc=1; fi
-	if [ -n "$pstack_dir" ] && smoke_run "OMP poteto-mode" "$dir/hidden.jsonl" omp -p --no-session --mode json --auto-approve --tools=read "Read the first five lines of $pstack_dir/skills/poteto-mode/SKILL.md and report the name field, then stop." &&
+	if [ -n "$pstack_dir" ] && smoke_run "OMP poteto-mode" "$dir/hidden.jsonl" omp -p ${omp_model_args[@]+"${omp_model_args[@]}"} --no-session --mode json --auto-approve --tools=read "Read the first five lines of $pstack_dir/skills/poteto-mode/SKILL.md and report the name field, then stop." &&
 		jq -r 'select(.type=="tool_execution_end" and .toolName=="read") | .result.content[]?.text // empty' "$dir/hidden.jsonl" 2>/dev/null | grep -q 'name: poteto-mode'; then
 		say "✓ OMP: 隐藏入口可按路径读取"
 	else say "✗ OMP: poteto-mode 隐藏入口失败"; rc=1; fi
-	if [ -n "$flow_dir" ] && smoke_run "OMP route" "$dir/route.jsonl" omp -p --no-session --mode json --auto-approve --tools=bash "Run bash $flow_dir/skills/route/locate.sh and list every provider name it prints, then stop."; then
+	if [ -n "$flow_dir" ] && smoke_run "OMP route" "$dir/route.jsonl" omp -p ${omp_model_args[@]+"${omp_model_args[@]}"} --no-session --mode json --auto-approve --tools=bash "Run bash $flow_dir/skills/route/locate.sh and list every provider name it prints, then stop."; then
 		_smoke_check_providers OMP "$(jq -r 'select(.type=="tool_execution_end" and .toolName=="bash") | .result.content[]?.text // empty' "$dir/route.jsonl" 2>/dev/null || true)" || rc=1
 	else say "✗ OMP: route 失败"; rc=1; fi
 	printf 'async:\n  enabled: false\n' >"$dir/sync.yml"
-	if smoke_run "OMP poteto-agent" "$dir/subagent.jsonl" omp -p --no-session --mode json --auto-approve --tools=task --config="$dir/sync.yml" "Use the task tool exactly once with agent \"poteto-agent\", name \"SmokeRead\", and task \"Read $ROOT/plugins/pstack/skills/poteto-mode/SKILL.md in full first, then read the first line of $ROOT/README.md and reply with exactly that line. Do not modify any files.\" Then report the result and stop." &&
+	if smoke_run "OMP poteto-agent" "$dir/subagent.jsonl" omp -p ${omp_model_args[@]+"${omp_model_args[@]}"} --no-session --mode json --auto-approve --tools=task --config="$dir/sync.yml" "Use the task tool exactly once with agent \"poteto-agent\", name \"SmokeRead\", and task \"Read $ROOT/plugins/pstack/skills/poteto-mode/SKILL.md in full first, then read the first line of $ROOT/README.md and reply with exactly that line. Do not modify any files.\" Then report the result and stop." &&
 		jq -r 'select(.type=="tool_execution_start" and .toolName=="task") | .args.tasks[]?.agent // empty' "$dir/subagent.jsonl" | grep -qx poteto-agent &&
 		jq -r 'select(.type=="message_end" and .message.role=="assistant") | .message.content[]?.text // empty' "$dir/subagent.jsonl" | grep -qi '# jstack'; then
 		say "✓ OMP: poteto-agent 通过 task 派发并返回结果"
 	else say "✗ OMP: poteto-agent 派发失败"; rc=1; fi
 	stagedir="$dir/gate-state"; rm -rf "$stagedir"
 	if [ -f "$HOME/.omp/agent/extensions/jstack-flow-gates.ts" ] &&
-		smoke_run "OMP 门禁" "$dir/gates.jsonl" env JSTACK_REPO="$dir" JSTACK_STATE_DIR="$stagedir" omp -p --no-session --mode json --auto-approve --tools=bash "$(_smoke_gate_prompt "bash:" "$ROOT/plugins/flow/skills/route/stage.sh")" &&
+		smoke_run "OMP 门禁" "$dir/gates.jsonl" env JSTACK_REPO="$dir" JSTACK_STATE_DIR="$stagedir" omp -p ${omp_model_args[@]+"${omp_model_args[@]}"} --no-session --mode json --auto-approve --tools=bash "$(_smoke_gate_prompt "bash:" "$ROOT/plugins/flow/skills/route/stage.sh")" &&
 		jq -r 'select(.type=="message_end" and .message.role=="assistant") | .message.content[]?.text // empty' "$dir/gates.jsonl" 2>/dev/null | grep -q 'GATE-SEEN'; then
 		say "✓ OMP: Stop 门禁（缺证据提醒）"
 	else say "✗ OMP: Stop 门禁失败或未安装扩展"; rc=1; fi
