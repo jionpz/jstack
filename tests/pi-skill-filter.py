@@ -12,7 +12,7 @@ import unittest
 
 
 REPO = Path(__file__).resolve().parent.parent
-SCRIPT = REPO / "scripts/pi-skill-filter.py"
+SCRIPT = REPO / "scripts/project-install.py"
 
 
 class PiSkillFilterTests(unittest.TestCase):
@@ -54,6 +54,7 @@ class PiSkillFilterTests(unittest.TestCase):
                 sys.executable,
                 "-I",
                 str(SCRIPT),
+                "pi-skill-filter",
                 "--settings",
                 str(self.settings),
                 "--agents",

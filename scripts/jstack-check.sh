@@ -207,7 +207,7 @@ MD
 
 # doctor 的验收：临时 HOME 构造 Claude / Pi / OMP / Cursor / vendor / lock，核对输出与漂移。
 check_doctor() {
-	local h="$WORK/doctor-home" r="$WORK/doctor-repo" bin="$WORK/doctor-bin" out rc=0 tree pv fv sv
+	local h="$WORK/doctor-home" r="$WORK/doctor-repo" bin="$WORK/doctor-bin" out rc=0 tree integ pv fv sv
 	pv=$(built_plugin_version pi pstack)
 	fv=$(built_plugin_version omp flow)
 	sv=$(built_plugin_version cursor spec)
@@ -224,8 +224,16 @@ check_doctor() {
 	printf '{"version":"%s"}\n' "$sv" >"$h/.codex/plugins/cache/jstack/spec/0.9.0/.claude-plugin/plugin.json"
 	printf '{"version":"9.9.9"}\n' >"$r/.jstack/vendor/plugins/pstack/.claude-plugin/plugin.json"
 	printf '{"version":"1.0.0"}\n' >"$r/.jstack/vendor/plugins/flow/.claude-plugin/plugin.json"
-	tree=$(tree_hash "$r/.jstack/vendor")
-	printf '{"version":1,"vendor":{"tree":"%s"},"plugins":{"pstack":{"version":"9.9.9"},"flow":{"version":"1.0.0"}}}\n' "$tree" >"$r/.jstack/lock.json"
+	read -r tree integ < <(python3 -I - "$ROOT/scripts/project-install.py" "$r/.jstack/vendor" <<'PY'
+import importlib.util, sys
+from pathlib import Path
+spec = importlib.util.spec_from_file_location("pi_mod", sys.argv[1])
+mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
+integ, _, tree = mod.vendor_snapshot(Path(sys.argv[2]))
+print(tree, integ)
+PY
+)
+	printf '{"version":2,"vendor_mode":"committed","vendor":{"tree":"%s","integrity":"%s"},"plugins":{"pstack":{"version":"9.9.9"},"flow":{"version":"1.0.0"}},"harnesses":{},"managed":{},"recommended":{"pi":{}}}\n' "$tree" "$integ" >"$r/.jstack/lock.json"
 	cat >"$bin/claude" <<EOF
 #!/usr/bin/env bash
 printf '%s\n' '[{"id":"pstack@jstack","version":"9.9.9","scope":"user","installPath":"/fake/user/pstack","readFromFolder":"/fake/src/pstack","folderVersion":"9.9.9"},{"id":"flow@jstack","version":"1.0.0","scope":"project","installPath":"/fake/proj/flow","readFromFolder":"/fake/src/flow","folderVersion":"1.0.0","projectPath":"$r"}]'
@@ -266,7 +274,7 @@ PY
 	fi
 
 	# 篡改 lock：版本漂移要失败；--no-fail 只警告。
-	printf '{"version":1,"vendor":{"tree":"%s"},"plugins":{"pstack":{"version":"9.9.9"},"flow":{"version":"0.0.0"}}}\n' "$tree" >"$r/.jstack/lock.json"
+	printf '{"version":2,"vendor_mode":"committed","vendor":{"tree":"%s","integrity":"%s"},"plugins":{"pstack":{"version":"9.9.9"},"flow":{"version":"0.0.0"}},"harnesses":{},"managed":{},"recommended":{"pi":{}}}\n' "$tree" "$integ" >"$r/.jstack/lock.json"
 	if PATH="$bin:$PATH" HOME="$h" CODEX_HOME="$h/.codex" PI_AGENT_DIR="$h/.pi/agent" OMP_PLUGINS_DIR="$h/.omp/plugins" CURSOR_PLUGINS_DIR="$h/.cursor/plugins" "$ROOT/jstack" doctor --repo "$r" >/dev/null 2>&1; then
 		say "✗ lock 版本被篡改后 doctor 没有失败"
 		rc=1
@@ -309,7 +317,7 @@ PY
 	rm -f "$h/.omp/agent/extensions/jstack-flow-gates.ts"
 
 	# 源目录版本漂移（本地 marketplace 的记录落后）也要失败。
-	printf '{"version":1,"vendor":{"tree":"%s"},"plugins":{"pstack":{"version":"9.9.9"},"flow":{"version":"1.0.0"}}}\n' "$tree" >"$r/.jstack/lock.json"
+	printf '{"version":2,"vendor_mode":"committed","vendor":{"tree":"%s","integrity":"%s"},"plugins":{"pstack":{"version":"9.9.9"},"flow":{"version":"1.0.0"}},"harnesses":{},"managed":{},"recommended":{"pi":{}}}\n' "$tree" "$integ" >"$r/.jstack/lock.json"
 	cat >"$bin/claude" <<EOF
 #!/usr/bin/env bash
 printf '%s\n' '[{"id":"pstack@jstack","version":"9.9.9","scope":"user","installPath":"/fake/user/pstack","readFromFolder":"/fake/src/pstack","folderVersion":"9.9.10"},{"id":"flow@jstack","version":"1.0.0","scope":"project","installPath":"/fake/proj/flow","readFromFolder":"/fake/src/flow","folderVersion":"1.0.0","projectPath":"$r"}]'
@@ -1036,22 +1044,27 @@ check_project_lifecycle() (
 	printf '%s\n' "$fixture" >"$r/.codex/hooks.json"
 	"$cli" install --scope project --harnesses codex --repo "$r" || return
 	cp "$r/.jstack/lock.json" "$WORK/project-lifecycle.lock"
-	jq '.version = 1 | del(.managed, .vendor.integrity) | .harnesses.codex.records -= ["AGENTS.md"]' \
-		"$WORK/project-lifecycle.lock" >"$r/.jstack/lock.json" || return
-	rm "$r/AGENTS.md" || return
+	jq '.version = 1' "$WORK/project-lifecycle.lock" >"$r/.jstack/lock.json" || return
+	if "$cli" doctor --repo "$r" >"$WORK/project-lifecycle.log" 2>&1 ||
+		! grep -q 'v1 lock' "$WORK/project-lifecycle.log"; then
+		say "✗ doctor 没有拒绝过时的 v1 lock"
+		return 1
+	fi
+	if "$cli" uninstall --scope project --repo "$r" >"$WORK/project-lifecycle.log" 2>&1 ||
+		! grep -q 'v1 lock' "$WORK/project-lifecycle.log"; then
+		say "✗ uninstall 接受了过时的 v1 lock"
+		return 1
+	fi
+	cp "$WORK/project-lifecycle.lock" "$r/.jstack/lock.json"
 	cp "$r/.codex/hooks.json" "$WORK/project-lifecycle.hooks"
 	jq '.hooks.Stop[0].hooks[0].command = "\"/another clone/.jstack/vendor/plugins/flow\"/hooks/stop.sh"' \
 		"$WORK/project-lifecycle.hooks" >"$r/.codex/hooks.json"
 	if "$cli" doctor --repo "$r" >"$WORK/project-lifecycle.log" 2>&1 ||
 		! grep -q '其他 clone' "$WORK/project-lifecycle.log"; then
-		say "✗ doctor 没有发现 v1 锁中的异地 Codex 门禁"
+		say "✗ doctor 没有发现异地 Codex 门禁"
 		return 1
 	fi
-	if "$cli" uninstall --scope project --repo "$r" >"$WORK/project-lifecycle.log" 2>&1; then
-		say "✗ uninstall 接受了无所有权证明的 v1 lock"
-		return 1
-	fi
-	"$cli" install --scope project --harnesses codex --repo "$r" || return
+	cp "$WORK/project-lifecycle.hooks" "$r/.codex/hooks.json"
 	"$cli" doctor --repo "$r" >/dev/null || return
 	"$cli" uninstall --scope project --repo "$r" || return
 	jq -e '.hooks.Stop == [] and .user and (.hooks.UserPromptSubmit | length) == 1' "$r/.codex/hooks.json" >/dev/null || return

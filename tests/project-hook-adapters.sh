@@ -9,16 +9,7 @@ git -C "$REPO" init -q
 
 die() { printf '✗ %s\n' "$*" >&2; exit 1; }
 say() { printf '✓ %s\n' "$*"; }
-awk '
-  /^install_claude_hooks\(\) \{|^install_cursor_hooks\(\) \{|^install_codex_hooks\(\) \{/ { copy=1 }
-  copy { print }
-  copy && /^}/ { copy=0 }
-' "$ROOT/jstack" >"$T/hook-functions.sh"
-source "$T/hook-functions.sh"
-
-install_claude_hooks "$REPO" 0
-install_cursor_hooks "$REPO" 0
-install_codex_hooks "$REPO" 0
+python3 -I -B "$ROOT/scripts/project-install.py" stage-hooks "$REPO"
 jq -e '
   def imported: select(.type == "command" and .timeout == 10 and (.command | startswith("JSTACK_CURSOR_HOOK_SOURCE=claude-project exec ")));
   ([.hooks.UserPromptSubmit[].hooks[] | imported] | length == 1) and

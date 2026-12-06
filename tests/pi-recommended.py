@@ -10,7 +10,7 @@ import unittest
 
 
 REPO = Path(__file__).resolve().parent.parent
-SCRIPT = REPO / "scripts/pi-recommended.py"
+SCRIPT = REPO / "scripts/project-install.py"
 SOURCE = "npm:@tintinweb/pi-subagents@0.23.2"
 
 FAKE_PI = r'''#!/usr/bin/env python3
@@ -116,7 +116,7 @@ class PiRecommendedTests(unittest.TestCase):
         if env:
             merged.update(env)
         return subprocess.run(
-            [sys.executable, "-B", str(SCRIPT), *args],
+            [sys.executable, "-B", str(SCRIPT), "pi-recommended", *args],
             text=True,
             capture_output=True,
             check=False,

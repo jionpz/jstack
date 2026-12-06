@@ -15,7 +15,6 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 JSTACK = REPO / "jstack"
-PI_RECOMMENDED = REPO / "scripts/pi-recommended.py"
 PROJECT_INSTALL = REPO / "scripts/project-install.py"
 
 
@@ -97,7 +96,8 @@ class CliSafetyTests(unittest.TestCase):
             [
                 sys.executable,
                 "-IB",
-                str(PI_RECOMMENDED),
+                str(PROJECT_INSTALL),
+                "pi-recommended",
                 "--scope",
                 "project",
                 "--repo",
@@ -380,9 +380,7 @@ else:
             encoding="utf-8",
         )
 
-        funcs = extract_jstack_funcs(["install_codex_agents"])
-        script = f"set -eu\ndie() {{ echo \"$*\" >&2; exit 1; }}\n{funcs}\ninstall_codex_agents \"$1\" \"$2\" 0\n"
-        res = run_cmd([bash_exe(), "-c", script, "_", str(repo), str(vendor)])
+        res = run_cmd([sys.executable, "-IB", str(PROJECT_INSTALL), "stage-codex-agents", str(repo), str(vendor)])
         self.assertEqual(res.returncode, 0, res.stderr)
 
         for name, expected_desc, expected_body in (
@@ -489,7 +487,7 @@ except mod.TerminatedError:
         fake_root = self.base / "pi-root"
         (fake_root / "scripts").mkdir(parents=True)
         shutil.copy2(REPO / "package.json", fake_root / "package.json")
-        shutil.copy2(REPO / "scripts/pi-skill-filter.py", fake_root / "scripts/pi-skill-filter.py")
+        shutil.copy2(REPO / "scripts/project-install.py", fake_root / "scripts/project-install.py")
         shutil.copytree(REPO / "plugins/pstack/agents", fake_root / "plugins/pstack/agents")
 
         fake_home = self.base / "home"
@@ -524,6 +522,43 @@ except mod.TerminatedError:
         self.assertFalse((REPO / "tests/retire-trellis.py").exists())
         res = run_cmd([str(JSTACK), "retire", "trellis"])
         self.assertEqual(res.returncode, 2)
+
+    def test_t4_zero_rsync_jq_project_lifecycle_and_must_stop_warning(self) -> None:
+        repo = self.base / "repo-no-rsync-jq"
+        repo.mkdir()
+        for cmd in (
+            ["git", "-C", str(repo), "init", "-q", "-b", "main"],
+            ["git", "-C", str(repo), "config", "user.name", "tester"],
+            ["git", "-C", str(repo), "config", "user.email", "tester@example.invalid"],
+            ["git", "-C", str(repo), "commit", "--allow-empty", "-qm", "init"],
+        ):
+            self.assertEqual(run_cmd(cmd).returncode, 0)
+
+        # Build a clean PATH containing git/bash/python3/standard coreutils, excluding rsync and jq.
+        clean_bin = self.base / "clean-bin"
+        clean_bin.mkdir()
+        for tool in ("git", "bash", "sh", "python3", "dirname", "awk", "sed", "grep", "cat", "rm", "mkdir", "cp", "mv", "printf", "env", "tr", "wc", "mktemp", "uname", "date"):
+            found = shutil.which(tool)
+            if found:
+                (clean_bin / tool).symlink_to(found)
+        env = {
+            "PATH": str(clean_bin),
+            "HOME": str(self.base / "home-clean"),
+            "JSTACK_CAS_DIR": str(self.base / "cas-clean"),
+        }
+        (self.base / "home-clean").mkdir()
+
+        self.assertEqual(run_cmd([str(JSTACK), "install", "--all", "--scope", "project", "--repo", str(repo)], env=env).returncode, 0)
+        self.assertEqual(run_cmd([str(JSTACK), "refresh", "--repo", str(repo)], env=env).returncode, 0)
+        (repo / ".jstack/config.json").write_text('{"must_stop_enabled": true}\n', encoding="utf-8")
+        doc = run_cmd([str(JSTACK), "doctor", "--repo", str(repo)], env={"HOME": env["HOME"], "JSTACK_CAS_DIR": env["JSTACK_CAS_DIR"]})
+        self.assertEqual(doc.returncode, 0, doc.stderr)
+        self.assertIn("must_stop_enabled", doc.stderr)
+        self.assertIn("docs/harness/permissions.md", doc.stderr)
+        (repo / ".jstack/config.json").unlink()
+        shutil.rmtree(repo / ".jstack/vendor")
+        self.assertEqual(run_cmd([str(JSTACK), "hydrate", "--repo", str(repo)], env=env).returncode, 0)
+        self.assertEqual(run_cmd([str(JSTACK), "uninstall", "--scope", "project", "--repo", str(repo)], env=env).returncode, 0)
 
 
 if __name__ == "__main__":
