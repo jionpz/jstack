@@ -556,7 +556,7 @@ except mod.TerminatedError:
         doc = run_cmd([str(JSTACK), "doctor", "--repo", str(repo)], env={"HOME": env["HOME"], "JSTACK_CAS_DIR": env["JSTACK_CAS_DIR"]})
         self.assertEqual(doc.returncode, 0, doc.stderr)
         self.assertIn("must_stop_enabled", doc.stderr)
-        self.assertIn("docs/harness/permissions.md", doc.stderr)
+        self.assertIn("docs/harness.md", doc.stderr)
         (repo / ".jstack/config.json").unlink()
         shutil.rmtree(repo / ".jstack/vendor")
         self.assertEqual(run_cmd([str(JSTACK), "hydrate", "--repo", str(repo)], env=env).returncode, 0)

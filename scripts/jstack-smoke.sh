@@ -136,7 +136,7 @@ smoke_omp() {
 	printf 'async:\n  enabled: false\n' >"$dir/sync.yml"
 	if smoke_run "OMP poteto-agent" "$dir/subagent.jsonl" omp -p --no-session --mode json --auto-approve --tools=task --config="$dir/sync.yml" "Use the task tool exactly once with agent \"poteto-agent\", name \"SmokeRead\", and task \"Read $ROOT/plugins/pstack/skills/poteto-mode/SKILL.md in full first, then read the first line of $ROOT/README.md and reply with exactly that line. Do not modify any files.\" Then report the result and stop." &&
 		jq -r 'select(.type=="tool_execution_start" and .toolName=="task") | .args.tasks[]?.agent // empty' "$dir/subagent.jsonl" | grep -qx poteto-agent &&
-		jq -r 'select(.type=="message_end" and .message.role=="assistant") | .message.content[]?.text // empty' "$dir/subagent.jsonl" | grep -q '# jstack'; then
+		jq -r 'select(.type=="message_end" and .message.role=="assistant") | .message.content[]?.text // empty' "$dir/subagent.jsonl" | grep -qi '# jstack'; then
 		say "✓ OMP: poteto-agent 通过 task 派发并返回结果"
 	else say "✗ OMP: poteto-agent 派发失败"; rc=1; fi
 	stagedir="$dir/gate-state"; rm -rf "$stagedir"

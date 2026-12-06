@@ -24,6 +24,6 @@ jstack 不是"打包上游的 marketplace"，而是用户长期维护的整条 A
 
 ## 发布支持分级
 
-2026-11-13 确认 Claude Code 和 Pi 为一等支持。发布前，两者都必须通过真实 smoke。OMP、Cursor 和 Codex 为尽力而为支持，保留安装和运行检查，并在[门禁能力矩阵](../harness/gates.md)记录降级。`./jstack check --smoke` 和 `./jstack smoke all` 均报告所有 harness 的 smoke 结果，其中一等 harness 缺失或失败会使命令失败。单独运行指定 harness 的 smoke 时，该 harness 必须可用并通过。
+2026-11-13 确认 Claude Code 和 Pi 为一等支持。发布前，两者都必须通过真实 smoke。OMP、Cursor 和 Codex 为尽力而为支持，保留安装和运行检查，并在[门禁能力矩阵](../harness.md)记录降级。`./jstack check --smoke` 和 `./jstack smoke all` 均报告所有 harness 的 smoke 结果，其中一等 harness 缺失或失败会使命令失败。单独运行指定 harness 的 smoke 时，该 harness 必须可用并通过。
 
-正式版本通过 GitHub Release 发布。版本来自候选提交的 `package.json`。发布前，官方 `main` 上的同一提交必须同时通过静态 CI 和上述真实 smoke。发布 tag 与提交绑定，修复通过新版本交付。源码 checkout 与现有安装器共同分发 CLI 和插件，参见[发布指南](../releasing.md)。
+正式版本通过 GitHub Release 发布。版本来自候选提交的 `package.json`。发布前，官方 `main` 上的同一提交必须同时通过静态 CI 和上述真实 smoke。发布 tag 与提交绑定，修复通过新版本交付。源码 checkout 与现有安装器共同分发 CLI 和插件，参见[运维与发布指南](../operations.md)。

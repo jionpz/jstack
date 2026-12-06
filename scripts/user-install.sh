@@ -87,7 +87,7 @@ install_claude_user() {
 }
 
 gbrain_hint() {
-	say "可选的 gbrain 项目记忆：见 $ROOT/README.md 的「接入 gbrain 项目记忆」。"
+	say "可选的 gbrain 项目记忆：见 $ROOT/docs/agents/jstack-config.md 的「接入 gbrain 项目记忆」。"
 	if command -v gbrain >/dev/null; then say "本机已有 gbrain CLI。本地 Claude Code / Codex 接线可用 gbrain doctor --only harness_wiring 检查。"; else say "PATH 中未找到 gbrain CLI。已接远程 MCP 的用户可直接在会话里验证页面读写。"; fi
 }
 

@@ -211,7 +211,7 @@ def main(argv: list[str] | None = None) -> int:
         if old_models: print(f"! 这些文件由旧版 jstack models 生成，已不再更新，可手动清理：{', '.join(old_models)}", file=sys.stderr)
         cfg = _read_json(repo / ".jstack/config.json") if repo is not None else None
         if isinstance(cfg, dict) and ("must_stop" in cfg or "must_stop_enabled" in cfg):
-            print("! 仓库配置里的 must-stop 已停用（#138）：删掉 must_stop / must_stop_enabled，命令权限交给 harness 与资源侧；接线见 docs/harness/permissions.md", file=sys.stderr)
+            print("! 仓库配置里的 must-stop 已停用（#138）：删掉 must_stop / must_stop_enabled，命令权限交给 harness 与资源侧；接线见 docs/harness.md", file=sys.stderr)
     if repo is not None and (msg := _adr_watermark(repo, cfg_mod)): print(msg, file=sys.stderr)
 
     if args.json:

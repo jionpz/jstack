@@ -10,4 +10,4 @@ jstack originally shipped only Claude Code plugins. Adding Pi, OMP, and Cursor f
 - The adapter document carries sections for Claude Code, Pi, and OMP; Cursor native pstack does not read it.
 - spec and flow ship both `.claude-plugin/plugin.json` and `.cursor-plugin/plugin.json` from one build; the two versions are rewritten together so the shared skills cannot drift by harness.
 - Cursor installation is local/UI-driven, not CLI-only.
-- `./jstack smoke` covers each installed harness headlessly; Cursor's interactive UI checks stay manual in `docs/testing/cursor.md`.
+- `./jstack smoke` covers each installed harness headlessly; Cursor's interactive UI checks stay manual in `docs/operations.md`.
