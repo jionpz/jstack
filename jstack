@@ -67,114 +67,25 @@ project_install_tool() { python3 -I -B "$ROOT/scripts/project-install.py" "$@"; 
 repo_config_errors() { python3 -IB "$ROOT/src/flow/skills/route/config.py" validate-repo "$1"; }
 user_config_errors() { python3 -IB "$ROOT/src/flow/skills/route/config.py" validate-user ${1:+"$1"}; }
 
-check_tests_wired() {
-	[ -d "$ROOT/tests" ] || { say "✗ 找不到 $ROOT/tests，无法核对测试接线"; return 1; }
-	python3 -I - "$ROOT" <<'PY'
-import pathlib, re, sys
-root, rc = pathlib.Path(sys.argv[1]), 0
-jpath = root / "jstack"
-func, started, depth = [], False, 0
-for line in jpath.read_text(encoding="utf-8", errors="replace").splitlines():
-    if not started:
-        if line == "cmd_check() {": started, depth = True, 1; func.append(line)
-        continue
-    func.append(line); sq = dq = esc = 0
-    for ch in line:
-        if esc: esc = 0
-        elif ch == "\\": esc = 1
-        elif ch == '"' and not sq: dq ^= 1
-        elif ch == "'" and not dq: sq ^= 1
-        elif not sq and not dq: depth += (1 if ch == "{" else (-1 if ch == "}" else 0))
-    if depth <= 0: break
-if not func: print(f"✗ 在 {jpath} 里找不到 cmd_check 函数，无法核对测试接线"); sys.exit(1)
-nested = re.compile(r"^\s*(?:function\s+[A-Za-z_]\w*\s*\{|[A-Za-z_]\w*\s*\(\)\s*\{)(?:\s*#.*)?$")
-kw = {"if", "then", "elif", "else", "while", "until", "do", "!", "{", "command", "builtin", "exec", "time"}
-runner_re = re.compile(r"^(?:.*/)?(?:bash|sh|node|python(?:\d(?:\.\d{1,2})?)?)$")
-def strip_comment(ln, track_esc=False):
-    sq = dq = esc = 0; prev = " "; out = []
-    for ch in ln:
-        if track_esc and esc: esc = 0
-        elif track_esc and ch == "\\": esc = 1
-        elif ch == '"' and not sq: dq ^= 1
-        elif ch == "'" and not dq: sq ^= 1
-        elif ch == "#" and not sq and not dq and prev in " \t;|&()<>": break
-        out.append(ch); prev = ch
-    return "".join(out)
-body, d = [], 0
-for idx, line in enumerate(func[1:], 1):
-    if d > 0:
-        sq = dq = esc = 0; prev = " "; part = strip_comment(line, True)
-        for ch in part:
-            if esc: esc = 0
-            elif ch == "\\": esc = 1
-            elif ch == '"' and not sq: dq ^= 1
-            elif ch == "'" and not dq: sq ^= 1
-            elif not sq and not dq: d += (1 if ch == "{" else (-1 if ch == "}" else 0))
-        d = max(0, d); continue
-    if nested.match(line): d = 1; continue
-    out = strip_comment(line)
-    if "tests/" in out: body.append(out)
-for f in sorted(p for p in (root / "tests").rglob("*") if p.is_file() and p.suffix in (".sh", ".py")):
-    rel, found = f.relative_to(root).as_posix(), False
-    for line in body:
-        runner = False
-        for raw_tok in line.split():
-            tok = raw_tok.replace('"', "").replace("'", "")
-            if tok in kw: continue
-            if "-" not in tok and runner_re.match(tok): runner = True
-            break
-        if not runner: continue
-        probe = re.sub(r"[;|&()<>\t]", " ", line.replace('"', "").replace("'", ""))
-        if f" $ROOT/{rel} " in f" {probe} ": found = True; break
-    if not found: print(f"✗ {rel} 没有被 ./jstack check 执行"); rc = 1
-if not rc: print("✓ tests/ 下的测试文件全部接入 ./jstack check")
-sys.exit(rc)
-PY
-}
-
 cmd_check() {
-	local rc=0 smoke= failed= p hooks_rc
+	local rc=0 smoke= failed= p bash_bin=/bin/bash
 	while [ $# -gt 0 ]; do case $1 in --smoke) smoke=1; shift ;; *) die "未知参数：$1（可用 --smoke）" ;; esac; done
 	load_mod jstack-build.sh user-install.sh jstack-check.sh jstack-smoke.sh
-	check_static_artifacts || rc=1; check_shell_locale || rc=1; check_locate || rc=1; check_repo_config || rc=1
-	check_doctor || rc=1; check_omp_user || rc=1; check_install_project || rc=1; check_project_refresh || rc=1
-	bash "$ROOT/tests/project-clone.sh" >"$WORK/t" 2>&1 && say "✓ tests/project-clone.sh" || { say "✗ tests/project-clone.sh:"; cat "$WORK/t"; rc=1; }
-	bash "$ROOT/tests/project-hook-adapters.sh" >"$WORK/t" 2>&1 && say "✓ tests/project-hook-adapters.sh" || { say "✗ tests/project-hook-adapters.sh:"; cat "$WORK/t"; rc=1; }
-	check_codex_manifest || rc=1
-	python3 -B "$ROOT/tests/managed-export.py" >"$WORK/t" 2>&1 && say "✓ tests/managed-export.py" || { say "✗ tests/managed-export.py:"; cat "$WORK/t"; rc=1; }
-	python3 -IB "$ROOT/tests/pi-skill-filter.py" >"$WORK/t" 2>&1 && say "✓ tests/pi-skill-filter.py" || { say "✗ tests/pi-skill-filter.py:"; cat "$WORK/t"; rc=1; }
-	python3 -IB "$ROOT/tests/tool-policy.py" >"$WORK/t" 2>&1 && say "✓ tests/tool-policy.py" || { say "✗ tests/tool-policy.py:"; cat "$WORK/t"; rc=1; }
-	python3 -IB "$ROOT/tests/pi-recommended.py" >"$WORK/t" 2>&1 && say "✓ tests/pi-recommended.py" || { say "✗ tests/pi-recommended.py:"; cat "$WORK/t"; rc=1; }
-	hooks_rc=0
-	if [ -x /bin/bash ]; then
-		/bin/bash "$ROOT/tests/flow-hooks.sh" >"$WORK/t" 2>&1 || hooks_rc=$?
-	else
-		bash "$ROOT/tests/flow-hooks.sh" >"$WORK/t" 2>&1 || hooks_rc=$?
-	fi
-	if [ "$hooks_rc" -eq 0 ]; then say "✓ tests/flow-hooks.sh（$(grep -c '^✓' "$WORK/t") 项）"; else say "✗ tests/flow-hooks.sh:"; grep -v '^✓' "$WORK/t" | sed 's/^/  /'; rc=1; fi
-	bash "$ROOT/tests/eval-pi.sh" >"$WORK/t" 2>&1 && say "✓ tests/eval-pi.sh" || { say "✗ tests/eval-pi.sh:"; cat "$WORK/t"; rc=1; }
-	bash "$ROOT/tests/check-tests-wired.sh" >"$WORK/t" 2>&1 && say "✓ tests/check-tests-wired.sh" || { say "✗ tests/check-tests-wired.sh:"; cat "$WORK/t"; rc=1; }
-	check_route_budget || rc=1; check_fast_path_protocols || rc=1; check_dogfood_vendor || rc=1; check_tests_wired || rc=1
-	python3 -IB "$ROOT/tests/updates.py" >"$WORK/t" 2>&1 && say "✓ tests/updates.py" || { cat "$WORK/t"; rc=1; }
-	bash "$ROOT/tests/release.sh" >"$WORK/t" 2>&1 && say "✓ tests/release.sh" || { cat "$WORK/t"; rc=1; }
-	python3 -IB "$ROOT/tests/flow-reports.py" >"$WORK/t" 2>&1 && say "✓ tests/flow-reports.py" || { say "✗ tests/flow-reports.py:"; cat "$WORK/t"; rc=1; }
-	bash "$ROOT/tests/flow-resume.sh" >"$WORK/t" 2>&1 && say "✓ tests/flow-resume.sh" || { say "✗ tests/flow-resume.sh:"; cat "$WORK/t"; rc=1; }
-	python3 -IB "$ROOT/tests/archive-memory-adr.py" >"$WORK/t" 2>&1 && say "✓ tests/archive-memory-adr.py" || { say "✗ tests/archive-memory-adr.py:"; cat "$WORK/t"; rc=1; }
+	[ -x "$bash_bin" ] || bash_bin=bash
+	check_static_artifacts || rc=1
+	check_route_budget || rc=1
+	check_fast_path_protocols || rc=1
+	check_dogfood_vendor || rc=1
+	check_repo_size_budget || rc=1
+	python3 -I -B -m unittest discover -s "$ROOT/tests" -p 'test_*.py' >"$WORK/t" 2>&1 &&
+		say "✓ tests/ unittest 通过" || { say "✗ tests/ unittest:"; cat "$WORK/t"; rc=1; }
+	"$bash_bin" "$ROOT/tests/bash32-compat.sh" >"$WORK/t" 2>&1 &&
+		say "✓ tests/bash32-compat.sh" || { say "✗ tests/bash32-compat.sh:"; cat "$WORK/t"; rc=1; }
 	if command -v claude >/dev/null; then
 		claude plugin validate "$ROOT" >"$WORK/v" 2>&1 || failed=1; for p in $PLUGINS; do claude plugin validate "$ROOT/plugins/$p" >>"$WORK/v" 2>&1 || failed=1; done
 		[ -z "$failed" ] && say "✓ claude plugin validate 通过" || { say "✗ claude plugin validate:"; sed 's/^/  /' "$WORK/v"; rc=1; }
 	fi
 	if [ -d "$ROOT/evals" ]; then "$ROOT/evals/run.sh" --selftest >"$WORK/t" 2>&1 && say "✓ evals --selftest（$(grep -c '^✓' "$WORK/t")）" || { say "✗ evals --selftest:"; grep -v '^✓' "$WORK/t"; rc=1; }; fi
-	python3 -IB "$ROOT/tests/cli-safety.py" >"$WORK/t" 2>&1 && say "✓ tests/cli-safety.py" || { say "✗ tests/cli-safety.py:"; cat "$WORK/t"; rc=1; }
-	python3 -IB "$ROOT/tests/runs-cli.py" >"$WORK/t" 2>&1 && say "✓ tests/runs-cli.py" || { say "✗ tests/runs-cli.py:"; cat "$WORK/t"; rc=1; }
-	python3 -IB "$ROOT/tests/runtime-robustness.py" >"$WORK/t" 2>&1 && say "✓ tests/runtime-robustness.py" || { say "✗ tests/runtime-robustness.py:"; cat "$WORK/t"; rc=1; }
-	python3 -IB "$ROOT/tests/route-budget.py" >"$WORK/t" 2>&1 && say "✓ tests/route-budget.py" || { say "✗ tests/route-budget.py:"; cat "$WORK/t"; rc=1; }
-	python3 -IB "$ROOT/tests/stage-table.py" >"$WORK/t" 2>&1 && say "✓ tests/stage-table.py" || { say "✗ tests/stage-table.py:"; cat "$WORK/t"; rc=1; }
-	python3 -IB "$ROOT/tests/gate-matrix.py" >"$WORK/t" 2>&1 && say "✓ tests/gate-matrix.py" || { say "✗ tests/gate-matrix.py:"; cat "$WORK/t"; rc=1; }
-	python3 -IB "$ROOT/tests/run-ledger.py" >"$WORK/t" 2>&1 && say "✓ tests/run-ledger.py" || { say "✗ tests/run-ledger.py:"; cat "$WORK/t"; rc=1; }
-	python3 -IB "$ROOT/tests/contract-gate.py" >"$WORK/t" 2>&1 && say "✓ tests/contract-gate.py" || { say "✗ tests/contract-gate.py:"; cat "$WORK/t"; rc=1; }
-	python3 -IB "$ROOT/tests/fast-path-protocols.py" >"$WORK/t" 2>&1 && say "✓ tests/fast-path-protocols.py" || { say "✗ tests/fast-path-protocols.py:"; cat "$WORK/t"; rc=1; }
-	python3 -IB "$ROOT/tests/cas-hydration.py" >"$WORK/t" 2>&1 && say "✓ tests/cas-hydration.py" || { say "✗ tests/cas-hydration.py:"; cat "$WORK/t"; rc=1; }
 	[ -z "$smoke" ] || cmd_smoke all || rc=1
 	return "$rc"
 }

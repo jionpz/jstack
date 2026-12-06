@@ -1,0 +1,433 @@
+"""Consolidates CAS/hydration, clone, project install/lifecycle/refresh, Pi, and OMP user tests."""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import unittest
+
+from _harness import IsolatedEnv, JSTACK, PROJECT_INSTALL, REPO, USER_INSTALL_SH, bash_exe, extract_shell_func, init_git_repo, run_cmd
+
+PLUGINS = ("pstack", "spec", "flow")
+PI_REC = "npm:@tintinweb/pi-subagents@0.23.2"
+ROUTE_BEGIN = b"<!-- BEGIN jstack:route -->"
+ROUTE_END = b"<!-- END jstack:route -->"
+FAKE_PI = r'''#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+sp = Path(os.environ["FAKE_PI_STATE"])
+st = json.loads(sp.read_text(encoding="utf-8")) if sp.exists() else {"user": None, "project": None, "installs": []}
+st.setdefault("installs", [])
+if sys.argv[1] == "list":
+    for sc, lb in (("user", "User packages:"), ("project", "Project packages:")):
+        src, ver = st.get(f"{sc}_source"), st.get(sc)
+        if src or ver:
+            print(lb); print(f"  {src or f'npm:@tintinweb/pi-subagents@{ver}'}"); print("    /fake/pkg")
+    sys.exit(0)
+if sys.argv[1] == "install":
+    src = next((a for a in sys.argv[2:] if a.startswith("npm:")), None)
+    sc = "project" if any(a in ("-l", "--local") for a in sys.argv[2:]) else "user"
+    if os.environ.get("FAKE_PI_FAIL_INSTALL") == "1": sys.exit("fake fail")
+    if os.environ.get("npm_config_ignore_scripts") != "true": sys.exit(2)
+    st[sc] = "0.23.2"; st["installs"].append({"source": src, "scope": sc, "cwd": os.getcwd(), "args": sys.argv[2:], "ignore_scripts": os.environ.get("npm_config_ignore_scripts")})
+    sp.write_text(json.dumps(st), encoding="utf-8")
+    p = (Path.cwd() / ".pi/settings.json") if sc == "project" else (Path(os.environ["HOME"]) / ".pi/agent/settings.json")
+    p.parent.mkdir(parents=True, exist_ok=True); d = json.loads(p.read_text()) if p.exists() else {}
+    pkgs = d.get("packages", []); (pkgs.append(src) if src not in pkgs else None); d["packages"] = pkgs
+    p.write_text(json.dumps(d, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"); sys.exit(0)
+sys.exit(3)
+'''
+
+
+def _chmod_writable_tree(root: Path) -> None:
+    if not root.exists():
+        return
+    for dp, _, _ in os.walk(root):
+        try:
+            Path(dp).chmod(0o755)
+        except OSError:
+            pass
+
+
+def _copy_checkout(dest: Path) -> None:
+    shutil.copytree(REPO, dest, symlinks=True, ignore=lambda _s, ns: {n for n in (".git", ".jstack", ".agents", ".claude", ".codex", ".cursor", ".omp", ".pi", "__pycache__") if n in ns})
+
+
+def _tree_hash(path: Path) -> str:
+    buf = bytearray()
+    if path.is_dir():
+        files = []
+        for p in path.rglob("*"):
+            if p.is_file() and not p.is_symlink():
+                rel = p.relative_to(path).as_posix()
+                parts = Path(rel).parts[:-1]
+                if p.name != ".DS_Store" and "node_modules" not in parts and "__pycache__" not in parts and not p.name.endswith(".pyc"):
+                    files.append((rel, p))
+        for rel, p in sorted(files, key=lambda x: os.fsencode(x[0])):
+            d = hashlib.sha256(p.read_bytes()).hexdigest().encode()
+            buf.extend(d + b"  ./" + os.fsencode(rel) + b"\n")
+    return hashlib.sha256(buf).hexdigest()
+
+
+class InstallAndCasTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.iso = IsolatedEnv("js-cas-")
+        self.env = self.iso.env()
+        self.bins = {p: self.iso.write_shim(p, '#!/bin/sh\nif [ "${0##*/} ${1:-} ${2:-}" = "claude plugin list" ]; then printf "[]\\n"; exit 0; fi\nprintf "%s\\n" "$0 $*" >>"$HOME/calls"\nexit 97\n') for p in ("claude", "pi", "omp", "cursor", "codex", "gbrain")}
+
+    def tearDown(self) -> None:
+        _chmod_writable_tree(self.iso.base)
+        self.iso.cleanup()
+
+    def _run_js(self, *args: str, cli: Path = JSTACK, cwd: Path | None = None, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+        return run_cmd([str(cli), *args], cwd=cwd, env=env or self.env)
+
+    def test_cas_hydration_worktree_and_migrate(self) -> None:
+        src_a, src_b = self.iso.base / "js-a", self.iso.base / "js-b"
+        _copy_checkout(src_a)
+        app = self.iso.base / "app-cas"; init_git_repo(app)
+        res = self._run_js("install", "--all", "--scope", "project", "--repo", str(app), cli=src_a / "jstack")
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr); self.assertIn("vendor 模式 cas", res.stdout)
+        lock = json.loads((app / ".jstack/lock.json").read_text())
+        self.assertEqual(lock["vendor_mode"], "cas"); tree = lock["vendor"]["tree"]
+        sk, hk = "plugins/flow/skills/route/SKILL.md", "plugins/flow/hooks/stop.sh"
+        v_sk, c_sk = app / ".jstack/vendor" / sk, self.iso.cas_dir / tree / sk
+        self.assertEqual(v_sk.stat().st_ino, c_sk.stat().st_ino)
+        self.assertEqual(stat.S_IMODE(v_sk.stat().st_mode), 0o444)
+        self.assertEqual(stat.S_IMODE((app / ".jstack/vendor" / hk).stat().st_mode), 0o555)
+        self.assertFalse((app / ".gitignore").exists())
+        self.assertIn("/.jstack/vendor/", (app / ".git/info/exclude").read_text())
+        run_cmd(["git", "-C", str(app), "add", "-A"], env=self.env)
+        self.assertEqual(run_cmd(["git", "-C", str(app), "ls-files", ".jstack/vendor"], env=self.env).stdout.strip(), "")
+        run_cmd(["git", "-C", str(app), "commit", "-qm", "cas"], env=self.env)
+
+        _copy_checkout(src_b)
+        (src_b / "plugins/flow/protocols/note.txt").write_text("v2\n")
+        mf = src_b / "plugins/flow/.claude-plugin/plugin.json"
+        md = json.loads(mf.read_text()); md["version"] = "0.1.2+jstack.upgrade"; mf.write_text(json.dumps(md) + "\n")
+        self.assertEqual(self._run_js("refresh", "--repo", str(app), cli=src_b / "jstack").returncode, 0)
+        self.assertEqual([l.strip() for l in run_cmd(["git", "-C", str(app), "status", "--short"], env=self.env).stdout.splitlines()], ["M .jstack/lock.json"])
+        self.assertTrue((app / ".jstack/vendor/plugins/flow/protocols/note.txt").is_file())
+        self.assertEqual(self._run_js("doctor", "--repo", str(app), cli=src_b / "jstack").returncode, 0)
+
+        # committed <-> cas switch + worktree cross-mount fallback + doctor corruption detection
+        mode_r = self.iso.base / "app-mode"; init_git_repo(mode_r)
+        self.assertEqual(self._run_js("install", "--scope", "project", "--vendor-mode", "committed", "--repo", str(mode_r)).returncode, 0)
+        self.assertEqual(json.loads((mode_r / ".jstack/lock.json").read_text())["vendor_mode"], "committed")
+        ms = mode_r / ".jstack/vendor" / sk; self.assertTrue(bool(ms.stat().st_mode & stat.S_IWUSR))
+        run_cmd(["git", "-C", str(mode_r), "add", "-A"], env=self.env)
+        self.assertIn(f".jstack/vendor/{sk}", run_cmd(["git", "-C", str(mode_r), "ls-files", ".jstack/vendor"], env=self.env).stdout)
+        self.assertEqual(self._run_js("refresh", "--vendor-mode", "cas", "--repo", str(mode_r)).returncode, 0)
+        self.assertEqual(stat.S_IMODE(ms.stat().st_mode), 0o444)
+        self.assertEqual(self._run_js("refresh", "--vendor-mode", "committed", "--dry-run", "--repo", str(mode_r)).returncode, 0)
+        self.assertEqual(self._run_js("refresh", "--vendor-mode", "committed", "--repo", str(mode_r)).returncode, 0)
+        self.assertTrue(bool(ms.stat().st_mode & stat.S_IWUSR))
+        self.assertNotIn("/.jstack/vendor/", (mode_r / ".git/info/exclude").read_text())
+
+        wt = self.iso.base / "app-wt"; self.assertEqual(run_cmd(["git", "-C", str(app), "worktree", "add", "-qb", "feat/x", str(wt)], env=self.env).returncode, 0)
+        self.assertFalse((wt / ".jstack/vendor").exists())
+        _chmod_writable_tree(self.iso.cas_dir); shutil.rmtree(self.iso.cas_dir)
+        cenv = {**self.env, "JSTACK_CAS_FORCE_COPY": "1"}
+        hyd = self._run_js("hydrate", "--repo", str(wt), env=cenv)
+        self.assertEqual(hyd.returncode, 0, hyd.stderr); self.assertIn("copy", hyd.stdout)
+        self.assertEqual((wt / ".jstack/vendor" / sk).stat().st_nlink, 1)
+        self.assertEqual(self._run_js("doctor", "--repo", str(wt), env=cenv).returncode, 0)
+        self.assertEqual(run_cmd(["git", "-C", str(wt), "status", "--porcelain"], env=cenv).stdout.strip(), "")
+
+        # Doctor detects writable file, missing exclude, tracked vendor under cas, and corrupt/missing CAS cache
+        doc_r = self.iso.base / "app-doc"; init_git_repo(doc_r)
+        self.assertEqual(self._run_js("install", "--scope", "project", "--repo", str(doc_r)).returncode, 0)
+        v_doc_sk = doc_r / ".jstack/vendor" / sk
+        v_doc_sk.chmod(0o644)
+        bw = self._run_js("doctor", "--repo", str(doc_r)); self.assertNotEqual(bw.returncode, 0); self.assertIn("只读", bw.stderr); v_doc_sk.chmod(0o444)
+        (doc_r / ".git/info/exclude").write_text("# empty\n")
+        bx = self._run_js("doctor", "--repo", str(doc_r)); self.assertNotEqual(bx.returncode, 0); self.assertIn("info/exclude", bx.stderr)
+        self.assertEqual(self._run_js("hydrate", "--repo", str(doc_r)).returncode, 0)
+        run_cmd(["git", "-C", str(doc_r), "add", "-f", f".jstack/vendor/{sk}"], env=self.env)
+        bt = self._run_js("doctor", "--repo", str(doc_r)); self.assertNotEqual(bt.returncode, 0); self.assertIn("migrate-cas", bt.stderr)
+        run_cmd(["git", "-C", str(doc_r), "rm", "-rq", "--cached", ".jstack/vendor"], env=self.env)
+        doc_tree = json.loads((doc_r / ".jstack/lock.json").read_text())["vendor"]["tree"]
+        _chmod_writable_tree(self.iso.cas_dir / doc_tree); shutil.rmtree(self.iso.cas_dir / doc_tree)
+        bc = self._run_js("doctor", "--repo", str(doc_r)); self.assertNotEqual(bc.returncode, 0); self.assertIn("CAS 缓存缺失", bc.stderr)
+        self.assertEqual(self._run_js("hydrate", "--repo", str(doc_r)).returncode, 0)
+        self.assertEqual(self._run_js("doctor", "--repo", str(doc_r)).returncode, 0)
+
+        mig_r = self.iso.base / "app-mig"; init_git_repo(mig_r)
+        self.assertEqual(self._run_js("install", "--all", "--scope", "project", "--vendor-mode", "committed", "--repo", str(mig_r)).returncode, 0)
+        run_cmd(["git", "-C", str(mig_r), "add", "-A"], env=self.env); run_cmd(["git", "-C", str(mig_r), "commit", "-qm", "c"], env=self.env)
+        self.assertGreater(len(run_cmd(["git", "-C", str(mig_r), "ls-files", ".jstack/vendor"], env=self.env).stdout.splitlines()), 50)
+        self.assertIn("--dry-run", self._run_js("migrate-cas", "--dry-run", "--repo", str(mig_r)).stdout)
+        self.assertEqual(json.loads((mig_r / ".jstack/lock.json").read_text())["vendor_mode"], "committed")
+        self.assertEqual(self._run_js("migrate-cas", "--repo", str(mig_r)).returncode, 0)
+        self.assertEqual(run_cmd(["git", "-C", str(mig_r), "ls-files", ".jstack/vendor"], env=self.env).stdout.strip(), "")
+        self.assertEqual(json.loads((mig_r / ".jstack/lock.json").read_text())["vendor_mode"], "cas")
+        self.assertEqual(stat.S_IMODE((mig_r / ".jstack/vendor" / sk).stat().st_mode), 0o444)
+        self.assertEqual(self._run_js("doctor", "--repo", str(mig_r)).returncode, 0)
+
+    def test_clone_guidance_and_bom_preservation(self) -> None:
+        src = self.iso.base / "source checkout"; init_git_repo(src)
+        (src / ".jstack").mkdir(); (src / ".jstack/config.json").write_text('{"must_stop_enabled":true}\n')
+        (src / "AGENTS.override.md").write_text("# Codex override\n\nKeep.\n")
+        inst = self._run_js("install", "--all", "--scope", "project", "--repo", str(src))
+        self.assertEqual(inst.returncode, 0, inst.stderr)
+        self.assertIn("接入 gbrain 项目记忆", inst.stdout); self.assertIn("gbrain doctor --only harness_wiring", inst.stdout)
+        self.assertFalse((self.iso.home / "calls").exists())
+        doc = self._run_js("doctor", "--repo", str(src))
+        for res in (inst, doc):
+            self.assertEqual(res.returncode, 0); self.assertIn("agents.override.md", res.stderr.casefold())
+            self.assertIn(".jstack/vendor/plugins/flow/skills/route/SKILL.md", res.stderr)
+
+        other = self.iso.base / "override-cases"; other.mkdir()
+        for h, ov in (("pi", "# Local"), ("codex", " \r\n")):
+            (other / "AGENTS.override.md").write_text(ov)
+            self.assertNotIn("AGENTS.override.md", self._run_js("install", "--scope", "project", "--harnesses", h, "--repo", str(other)).stderr)
+        (other / "AGENTS.override.md").unlink(); (other / "AGENTS.override.md").symlink_to("instructions.md")
+        for content, expect in ((None, False), (" \n", False), ("Use mine", True)):
+            if content is not None: (other / "instructions.md").write_text(content)
+            self.assertEqual("AGENTS.override.md" in self._run_js("doctor", "--repo", str(other)).stderr, expect)
+
+        run_cmd(["git", "-C", str(src), "add", "-A"], env=self.env); run_cmd(["git", "-C", str(src), "commit", "-qm", "c"], env=self.env)
+        clone = self.iso.base / "clean clone with spaces"
+        self.assertEqual(run_cmd(["git", "clone", "-q", str(src), str(clone)], env=self.env).returncode, 0)
+        clone = clone.resolve(); shutil.move(src, self.iso.base / "moved-aside")
+        self.assertFalse((clone / ".jstack/vendor").exists())
+        cold = self._run_js("doctor", "--repo", str(clone)); self.assertNotEqual(cold.returncode, 0); self.assertIn("jstack hydrate", cold.stderr)
+        self.assertEqual(self._run_js("hydrate", "--repo", str(clone)).returncode, 0)
+        self.assertEqual(self._run_js("doctor", "--repo", str(clone)).returncode, 0)
+        self.assertEqual(run_cmd(["git", "-C", str(clone), "status", "--porcelain"], env=self.env).stdout.strip(), "")
+        self.assertEqual({p.name for p in (clone / ".agents/skills").iterdir()}, {"route"})
+        loc = run_cmd([bash_exe(), str(clone / ".agents/skills/route/locate.sh")], cwd=clone, env=self.env)
+        self.assertEqual(loc.returncode, 0, loc.stderr)
+        self.assertTrue(all(Path(l.split("\t", 1)[1]).resolve().is_relative_to(clone) for l in loc.stdout.splitlines() if "\t" in l))
+
+        agents = clone / "AGENTS.md"; rule = clone / ".claude/rules/jstack-route.md"
+        ab, rb = agents.read_bytes(), rule.read_bytes()
+        s, e = ab.find(ROUTE_BEGIN), ab.find(ROUTE_END)
+        sg = ab[s + len(ROUTE_BEGIN):e].strip(b"\r\n")
+        self.assertEqual(sg, rb.strip(b"\r\n")); self.assertFalse((clone / "CLAUDE.md").exists())
+        self.assertIn(b".jstack/vendor/plugins/flow/skills/route/SKILL.md", sg)
+        self.assertIsNone(re.search(rb"(?<![A-Za-z0-9_./])/(?:flow:[a-z-]+|skill:[a-z-]+|route|skills)(?![A-Za-z0-9_./:-])", sg))
+        pi_s = clone / ".pi/settings.json"
+        self.assertNotIn("npm:@tintinweb/pi-subagents", pi_s.read_text() if pi_s.is_file() else "")
+        for h in ("pi", "omp"):
+            ext = clone / f".{h}/extensions/jstack-flow-gates.ts"
+            tgt = next(l.split('"', 2)[1] for l in ext.read_text().splitlines() if l.startswith("export { default } from "))
+            self.assertTrue((ext.parent / tgt).resolve().is_relative_to(clone / ".jstack/vendor"))
+
+        # AGENTS.md preservation (CRLF, modified-block rejection, BOM+frontmatter, EOF ---/..., preface/suffix)
+        user_txt = b"# Repo\r\n\r\nKeep."
+        exp = ab.replace(b"\n", b"\r\n") + user_txt; agents.write_bytes(exp)
+        self.assertEqual(self._run_js("refresh", "--repo", str(clone)).returncode, 0); self.assertEqual(agents.read_bytes(), exp)
+        sg_exp = exp[exp.find(ROUTE_BEGIN) + len(ROUTE_BEGIN):exp.find(ROUTE_END)].strip(b"\r\n")
+        mod = exp.replace(sg_exp, b"Edited", 1); agents.write_bytes(mod)
+        for act in (("refresh", "--dry-run"), ("doctor",), ("uninstall", "--scope", "project")):
+            r = self._run_js(*act, "--repo", str(clone)); self.assertNotEqual(r.returncode, 0); self.assertIn("JStack 区块已改动", r.stderr)
+        agents.write_bytes(exp)
+        self.assertEqual(self._run_js("uninstall", "--scope", "project", "--harnesses", "claude-code,codex", "--repo", str(clone)).returncode, 0)
+        self.assertFalse(rule.exists()); self.assertEqual(agents.read_bytes(), exp)
+        self.assertEqual(self._run_js("uninstall", "--scope", "project", "--repo", str(clone)).returncode, 0); self.assertEqual(agents.read_bytes(), user_txt)
+
+        hdr = b"\xef\xbb\xbf---\r\ndescription: Local\r\n---\r\n"
+        for sample in (hdr + b"\r\n# Title" + b"\r\n\r\nKeep." * 50, hdr + b"\r\n# Title", b"---\ndescription: l\n---", b"---\ndescription: l\n..."):
+            agents.write_bytes(sample)
+            self.assertEqual(self._run_js("install", "--scope", "project", "--harnesses", "codex", "--repo", str(clone)).returncode, 0)
+            self.assertIn(ROUTE_BEGIN, agents.read_bytes())
+            self.assertEqual(self._run_js("uninstall", "--scope", "project", "--repo", str(clone)).returncode, 0)
+            self.assertEqual(agents.read_bytes(), sample)
+        pos = hdr + b"\r\n# Title\r\n\r\nBody.\r\n"; agents.write_bytes(pos)
+        self._run_js("install", "--scope", "project", "--harnesses", "codex", "--repo", str(clone))
+        ins = agents.read_bytes(); ba = ins.find(ROUTE_BEGIN)
+        exp2 = ins[:ba] + b"Preface.\r\n\r\n" + ins[ba:] + b"Suffix.\r\n"; agents.write_bytes(exp2)
+        self.assertEqual(self._run_js("refresh", "--repo", str(clone)).returncode, 0); self.assertEqual(agents.read_bytes(), exp2)
+
+    def test_project_install_doctor_refresh_and_guards(self) -> None:
+        r = self.iso.base / "proj-repo"; init_git_repo(r)
+        self.assertEqual(self._run_js("install", "--all", "--scope", "project", "--repo", str(r), "--dry-run").returncode, 0)
+        self.assertFalse((r / ".jstack").exists())
+        self.assertEqual(self._run_js("install", "--all", "--scope", "project", "--repo", str(r)).returncode, 0)
+        self.assertFalse((r / ".pi/settings.json").exists()); self.assertFalse((r / ".cursor/skills").exists())
+        lock = json.loads((r / ".jstack/lock.json").read_text())
+        self.assertEqual((lock["entry_mode"], lock["vendor_mode"]), ("minimal", "cas"))
+        self.assertEqual(sorted(lock["harnesses"].keys()), ["claude-code", "codex", "cursor", "omp", "pi"])
+        self.assertEqual(lock["vendor"]["tree"], _tree_hash(r / ".jstack/vendor"))
+        for p in PLUGINS:
+            pv = json.loads((REPO / f"plugins/{p}/.claude-plugin/plugin.json").read_text())["version"]
+            self.assertEqual(lock["plugins"][p]["version"], pv)
+        for d in (".claude/skills", ".agents/skills"):
+            self.assertEqual([e.name for e in (r / d).iterdir()], ["route"]); self.assertTrue((r / d / "route").is_symlink())
+        # Stale .cursor/skills cleanup + user symlink preserved
+        (r / ".cursor/skills").mkdir(parents=True)
+        (r / ".cursor/skills/route").symlink_to("../../.jstack/vendor/plugins/flow/skills/route")
+        (r / ".cursor/skills/keep").symlink_to("../../somewhere/else")
+        cleanup = self._run_js("install", "--all", "--scope", "project", "--repo", str(r))
+        self.assertEqual(cleanup.returncode, 0); self.assertFalse((r / ".cursor/skills/route").is_symlink())
+        self.assertTrue((r / ".cursor/skills/keep").is_symlink()); self.assertIn(".cursor/skills", cleanup.stdout + cleanup.stderr)
+        (r / ".cursor/skills/keep").unlink(); (r / ".cursor/skills").rmdir()
+
+        snap = lambda: (_tree_hash(r / ".pi"), _tree_hash(r / ".omp"), _tree_hash(r / ".agents/agents"), (r / ".claude/settings.json").read_text(), (r / ".cursor/hooks.json").read_text(), (r / ".codex/hooks.json").read_text(), (r / ".jstack/lock.json").read_text())
+        before = snap(); self._run_js("install", "--all", "--scope", "project", "--repo", str(r)); self.assertEqual(snap(), before)
+
+        doc_json = json.loads(self._run_js("doctor", "--repo", str(r), "--json").stdout)
+        v_rows = [row for row in doc_json if row["harness"] == "vendor"]
+        self.assertTrue(len(v_rows) == 3 and all(row["lock"] == "ok" for row in v_rows))
+
+        # Tampering / missing / user collisions + gitignore remediation
+        for p_str in (".agents/skills/route", ".cursor/hooks.json", ".codex/hooks.json", ".pi/extensions/jstack-flow-gates.ts", ".claude/settings.json"):
+            tgt = r / p_str; tgt.unlink()
+            self.assertNotEqual(self._run_js("doctor", "--repo", str(r)).returncode, 0)
+            self.assertEqual(self._run_js("install", "--all", "--scope", "project", "--repo", str(r)).returncode, 0)
+        ext = r / ".pi/extensions/jstack-flow-gates.ts"; saved = ext.read_text()
+        ext.write_text(saved.replace("../../.jstack", "/wrong/.jstack"))
+        self.assertNotEqual(self._run_js("doctor", "--repo", str(r)).returncode, 0)
+        self.assertNotEqual(self._run_js("install", "--all", "--scope", "project", "--repo", str(r)).returncode, 0)
+        ext.write_text("user owned\n")
+        self.assertNotEqual(self._run_js("install", "--all", "--scope", "project", "--repo", str(r)).returncode, 0)
+        self.assertEqual(ext.read_text(), "user owned\n"); ext.write_text(saved)
+
+        (r / ".gitignore").write_text("research/\n/.jstack/\n/.pi/\n.omp/\n/.claude/*\n")
+        d_gi = self._run_js("doctor", "--repo", str(r), "--json")
+        self.assertNotEqual(d_gi.returncode, 0); self.assertIn("被 Git 忽略", d_gi.stderr); self.assertIn("!/.jstack/lock.json", d_gi.stderr)
+        json.loads(d_gi.stdout)
+        fixes = [l[2:] for l in d_gi.stderr.splitlines() if l.startswith("  !/")]
+        with (r / ".gitignore").open("a") as fh: fh.write("\n" + "\n".join(fixes) + "\n")
+        self.assertEqual(self._run_js("doctor", "--repo", str(r)).returncode, 0)
+
+        # Entry modes: full (9 skills), refresh preserves full, protected downgrade -> minimal
+        em = self.iso.base / "entry-modes"; init_git_repo(em)
+        self.assertEqual(self._run_js("install", "--all", "--scope", "project", "--entry-mode", "full", "--repo", str(em)).returncode, 0)
+        self.assertEqual(len(list((em / ".claude/skills").iterdir())), 9)
+        self._run_js("refresh", "--repo", str(em))
+        self.assertEqual(json.loads((em / ".jstack/lock.json").read_text())["entry_mode"], "full")
+        (em / ".claude/skills/archive").unlink(); (em / ".claude/skills/archive").mkdir(); (em / ".claude/skills/archive/SKILL.md").write_text("user\n")
+        self.assertNotEqual(self._run_js("refresh", "--entry-mode", "minimal", "--repo", str(em)).returncode, 0)
+        self.assertEqual((em / ".claude/skills/archive/SKILL.md").read_text(), "user\n")
+        shutil.rmtree(em / ".claude/skills/archive"); (em / ".claude/skills/archive").symlink_to("../../.jstack/vendor/plugins/flow/skills/archive")
+        self.assertEqual(self._run_js("install", "--all", "--scope", "project", "--entry-mode", "minimal", "--repo", str(em)).returncode, 0)
+        self.assertEqual([p.name for p in (em / ".claude/skills").iterdir()], ["route"])
+
+        # Lifecycle edge cases: symlink target dir, dup JSON keys, subdir rejected, v1/commit tamper, multi-repo atomic refresh
+        lf = self.iso.base / "lifecycle"; lf.mkdir(); ext_d = self.iso.base / "ext-d"; ext_d.mkdir()
+        (lf / ".agents").mkdir(); (lf / ".agents/skills").symlink_to(ext_d)
+        self.assertNotEqual(self._run_js("install", "--scope", "project", "--harnesses", "codex", "--repo", str(lf)).returncode, 0)
+        (lf / ".agents/skills").unlink(); (lf / ".codex").mkdir()
+        (lf / ".codex/hooks.json").write_text('{"user":true,"user":false}\n')
+        self.assertNotEqual(self._run_js("install", "--scope", "project", "--harnesses", "codex", "--repo", str(lf), "--dry-run").returncode, 0)
+        (lf / ".codex/hooks.json").write_text('{"hooks":{"UserPromptSubmit":[],"Stop":[]},"user":true}\n')
+        init_git_repo(lf)
+        self.assertNotEqual(self._run_js("install", "--scope", "project", "--harnesses", "codex", "--repo", str(lf / ".codex"), "--dry-run").returncode, 0)
+        self.assertEqual(self._run_js("install", "--scope", "project", "--harnesses", "codex", "--repo", str(lf)).returncode, 0)
+        lk = json.loads((lf / ".jstack/lock.json").read_text())
+        for mod_lk, needle in (({**lk, "version": 1}, "v1 lock"), ({**lk, "jstack": {**lk["jstack"], "commit": "0" * 40}}, "无法验证 jstack.commit")):
+            (lf / ".jstack/lock.json").write_text(json.dumps(mod_lk))
+            bad = self._run_js("doctor", "--repo", str(lf)); self.assertNotEqual(bad.returncode, 0); self.assertIn(needle, bad.stderr)
+        (lf / ".jstack/lock.json").write_text(json.dumps(lk))
+        self.assertEqual(self._run_js("uninstall", "--scope", "project", "--repo", str(lf)).returncode, 0)
+        self.assertFalse((lf / ".jstack/vendor").exists())
+
+        ra, rb = self.iso.base / "ref a", self.iso.base / "ref b"; init_git_repo(ra); rb.mkdir()
+        self._run_js("install", "--scope", "project", "--repo", str(ra), "--harnesses", "cursor")
+        self._run_js("install", "--scope", "project", "--repo", str(rb), "--harnesses", "pi")
+        (ra / ".cursor/hooks.json").unlink()
+        self.assertNotEqual(self._run_js("refresh", "--repo", str(ra), "--repo", str(self.iso.base)).returncode, 0)
+        self.assertFalse((ra / ".cursor/hooks.json").exists())
+        self.assertEqual(self._run_js("refresh", "--repo", str(ra), "--repo", str(rb)).returncode, 0)
+        self.assertTrue((ra / ".cursor/hooks.json").is_file())
+
+    def test_pi_skill_filter_and_recommended(self) -> None:
+        # Pi skill duplicate-name filter
+        repo_f = self.iso.base / "pi-flt"; agents = repo_f / ".agents/skills"; vp = repo_f / ".jstack/vendor"
+        for d in (agents / "review", agents / "wayfinder", agents / "other", vp / "plugins/flow/skills/review", vp / "plugins/pstack/skills/poteto-mode", vp / "plugins/spec/skills/engineering/wayfinder"):
+            d.mkdir(parents=True); (d / "SKILL.md").write_text(f"---\nname: {d.name}\ndescription: f\n---\n")
+        ps = repo_f / ".pi/settings.json"; ps.parent.mkdir(parents=True)
+        src_p = os.path.relpath(vp, ps.parent)
+        (agents / "review/SKILL.md").unlink()
+        ps.write_text(json.dumps({"packages": [{"source": "npm:x@1.0", "skills": ["-skills/x"]}, {"source": src_p, "skills": ["-plugins/flow/skills/review", "+plugins/flow/skills/execute", "-plugins/flow/skills/custom"]}]}))
+        r1 = run_cmd([sys.executable, "-IB", str(PROJECT_INSTALL), "pi-skill-filter", "--settings", str(ps), "--agents", str(agents), "--root", str(vp)], env=self.env)
+        self.assertEqual(r1.returncode, 0, r1.stderr)
+        pks = json.loads(ps.read_text())["packages"]
+        self.assertEqual(pks[0], {"source": "npm:x@1.0", "skills": ["-skills/x"]})
+        self.assertEqual(pks[1]["skills"], ["+plugins/flow/skills/execute", "-plugins/flow/skills/custom", "-plugins/spec/skills/engineering/wayfinder"])
+        shutil.rmtree(agents); agents.mkdir()
+        ps.write_text(json.dumps({"packages": [src_p]}))
+        self.assertIn("no duplicate", run_cmd([sys.executable, "-IB", str(PROJECT_INSTALL), "pi-skill-filter", "--settings", str(ps), "--agents", str(agents), "--root", str(vp)], env=self.env).stdout)
+
+        # Pi recommended installer + project declaration staging
+        st = self.iso.base / "pi-st.json"; self.iso.write_shim("pi", FAKE_PI)
+        rp = self.iso.base / "pi-rec-repo"; rp.mkdir(); pe = self.iso.env({"FAKE_PI_STATE": str(st)})
+        pi_cmd = lambda *a, env=pe: run_cmd([sys.executable, "-IB", str(PROJECT_INSTALL), "pi-recommended", *a], env=env)
+        st.write_text(json.dumps({"user": None, "project": None, "installs": []}))
+        us = self.iso.home / ".pi/agent/settings.json"; us.parent.mkdir(parents=True); us.write_text('{"models":{"a":"x"},"packages":[]}\n')
+        p1 = json.loads(pi_cmd("--scope", "user", "--json").stdout)
+        self.assertEqual((p1["status"], p1["source"], p1["version"]), ("installed", PI_REC, "0.23.2"))
+        self.assertEqual(json.loads(us.read_text())["packages"], [PI_REC])
+        self.assertIn("跳过", pi_cmd("--scope", "user").stdout)
+        st.write_text(json.dumps({"user": "0.23.2", "project": None, "project_source": "npm:@other/pi-subagents-helper@4.0.0", "installs": []}))
+        p2 = json.loads(pi_cmd("--scope", "project", "--repo", str(rp), "--json").stdout)
+        self.assertEqual((p2["status"], p2["config"]), ("installed", ".pi/settings.json"))
+        st.write_text(json.dumps({"user": None, "project": "0.24.0", "installs": []}))
+        self.assertEqual(json.loads(pi_cmd("--scope", "project", "--repo", str(rp), "--json").stdout)["matches_pinned"], False)
+        self.assertNotEqual(pi_cmd("--scope", "user", env={**pe, "FAKE_PI_FAIL_INSTALL": "1"}).returncode, 0)
+        self.assertNotEqual(pi_cmd("--scope", "user", "--pi", str(self.iso.base / "no-pi")).returncode, 0)
+        self.assertEqual(json.loads(pi_cmd("--metadata", "--scope", "project", "--repo", str(rp), "--pi", str(self.iso.base / "no-pi")).stdout)["pinned_version"], "0.23.2")
+        rp2 = self.iso.base / "pi-rec-stage"; rp2.mkdir()
+        self.assertEqual(json.loads(pi_cmd("--stage-project-declaration", "--dry-run", "--scope", "project", "--repo", str(rp2), "--json").stdout)["declaration_created"], False)
+        self.assertNotEqual(pi_cmd("--stage-project-declaration", "--json").returncode, 0)
+        p3 = json.loads(pi_cmd("--stage-project-declaration", "--scope", "project", "--repo", str(rp2), "--json").stdout)
+        self.assertEqual(p3, {"source": PI_REC, "version": "0.23.2", "declaration_created": True})
+        self.assertEqual(json.loads(pi_cmd("--stage-project-declaration", "--scope", "project", "--repo", str(rp2), "--json").stdout)["declaration_created"], False)
+        (rp2 / ".pi/settings.json").write_text('{"packages":[{"source":"npm:@tintinweb/pi-subagents@0.20.0"}]}\n')
+        self.assertEqual(json.loads(pi_cmd("--project-declaration", "--scope", "project", "--repo", str(rp2), "--json").stdout)["version"], "0.20.0")
+
+    def test_omp_user_install(self) -> None:
+        gate = self.iso.home / ".omp/agent/extensions/jstack-flow-gates.ts"
+        cache = self.iso.home / ".omp/plugins/cache/plugins/jstack flow"
+        native = self.iso.home / ".omp/plugins/node_modules/flow"
+        (cache / "extensions").mkdir(parents=True); (cache / "extensions/omp.ts").write_text("export default {};\n")
+        native.parent.mkdir(parents=True); native.symlink_to(cache)
+        self.iso.write_shim("omp", '''#!/usr/bin/env bash
+set -eu
+printf '%s\\n' "$*" >>"$HOME/omp-calls"
+case "$1 $2" in
+  "plugin marketplace") [ "$3" = list ] && { [ -f "$HOME/mk" ] && printf "jstack  local\\n" || true; } || touch "$HOME/mk" ;;
+  "plugin list") [ "${JSTACK_OMP_TEST_FAIL:-}" != list ] || exit 17
+    { [ ! -f "$HOME/ins" ] || cat "$HOME/ins"; } | jq -Rn --arg p "$HOME/.omp/plugins/cache/plugins/jstack flow" '{marketplace:([inputs|{id:.,scope:"user",entries:[{installPath:$p}]}])}' ;;
+  "plugin install") [ "${JSTACK_OMP_TEST_FAIL:-}" != install ] || exit 17; printf "%s\\n" "$3" >>"$HOME/ins" ;;
+  "plugin upgrade") [ "${JSTACK_OMP_TEST_FAIL:-}" != upgrade ] || exit 17; grep -Fxq "$3" "$HOME/ins" ;;
+  *) exit 19 ;;
+esac
+''')
+        fn = extract_shell_func([USER_INSTALL_SH], "install_omp_extension") + "\n" + extract_shell_func([USER_INSTALL_SH], "install_omp_user")
+        def run_omp(extra: dict[str, str] | None = None, dir_var: str = "") -> subprocess.CompletedProcess[str]:
+            pre = f"dir={dir_var!r}" if dir_var else "unset dir"
+            scr = f'set -eu\n{pre}\nROOT={str(REPO)!r}\nPLUGINS="pstack spec flow"\nMARKETPLACE=jstack\nsay() {{ :; }}\ndie() {{ echo "$*" >&2; exit 1; }}\n{fn}\ninstall_omp_user\n'
+            return run_cmd([bash_exe(), "-c", scr], env=self.iso.env(extra))
+
+        self.assertEqual(run_omp().returncode, 0)
+        self.assertIn(f'export {{ default }} from "{native}/extensions/omp.ts";', gate.read_text())
+        calls = (self.iso.home / "omp-calls").read_text().splitlines()
+        self.assertEqual((sum(c.startswith("plugin install ") for c in calls), sum(c.startswith("plugin upgrade ") for c in calls)), (3, 0))
+        gate.unlink(); native.unlink()
+        self.assertEqual(run_omp().returncode, 0)
+        self.assertIn(f'export {{ default }} from "{cache}/extensions/omp.ts";', gate.read_text())
+        self.assertEqual(run_omp(dir_var=str(self.iso.home / "wrong")).returncode, 0)
+        self.assertFalse((self.iso.home / "wrong").exists())
+        (self.iso.home / "ins").write_text("pstack@jstack\nflow@jstack\n")
+        self.assertEqual(run_omp().returncode, 0)
+        for fail in ("list", "upgrade", "install"):
+            if fail == "install": (self.iso.home / "ins").write_text("pstack@jstack\nspec@jstack\n")
+            gate.unlink(missing_ok=True)
+            self.assertNotEqual(run_omp({"JSTACK_OMP_TEST_FAIL": fail}).returncode, 0)
+            self.assertFalse(gate.exists())
+        gate.write_text("user owned\n"); self.assertNotEqual(run_omp().returncode, 0); self.assertEqual(gate.read_text(), "user owned\n")
+        gate.unlink(); (self.iso.home / "lt").write_text("keep\n"); gate.symlink_to(self.iso.home / "lt")
+        self.assertNotEqual(run_omp().returncode, 0); self.assertEqual((self.iso.home / "lt").read_text(), "keep\n")
+
+
+if __name__ == "__main__":
+    unittest.main()

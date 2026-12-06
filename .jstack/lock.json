@@ -4,7 +4,7 @@
   "vendor_mode": "committed",
   "jstack": {
     "version": "2.0.0",
-    "commit": "ac8d83c5e8afb904837fcd4f43137c7b55ec529a"
+    "commit": "b0024dd02039cc501c84a34d4b25192646203959"
   },
   "vendor": {
     "tree": "411b7599c1e5a31a84a6a8ba1c550521a39104b553f62e76d395d727b9daef5d",
