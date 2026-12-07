@@ -263,6 +263,85 @@ class HooksAndProtocolsTests(unittest.TestCase):
             ws = run_cmd([sys.executable, "-IB", str(FLOW_ROUTE / "with-scratch.py"), "--", bash_exe(), "-c", 'printf "%s\\n" "$JSTACK_SCRATCH_DIR"; exit "$1"', "_", str(code)], env=self.env)
             self.assertEqual(ws.returncode, code); self.assertFalse(Path(ws.stdout.strip()).exists())
 
+    def test_composable_and_replaceable_stage_providers(self) -> None:
+        cmod = runpy.run_path(str(COMPILER))
+        # Build isolated workspace with src/flow, plugins/pstack+spec, scripts
+        ws = self.base / "prov-ws"
+        shutil.copytree(REPO / "src/flow", ws / "src/flow")
+        for pl in ("pstack", "spec"):
+            shutil.copytree(REPO / "plugins" / pl, ws / "plugins" / pl)
+        for sf in ("compile-protocols.py", "_export_common.py"):
+            (ws / "scripts").mkdir(exist_ok=True); shutil.copy2(REPO / "scripts" / sf, ws / "scripts" / sf)
+        init_git_repo(ws)
+
+        # 1. Replace investigate with local provider + compose review with two providers
+        lp = ws / ".jstack/providers/custom-investigate/SKILL.md"
+        lp.parent.mkdir(parents=True, exist_ok=True)
+        lp.write_text("---\nname: custom-investigate\ndescription: Custom investigation workflow\n---\n<!-- jstack:protocol-brief -->\nTrace symbol callers first and cite exact file lines.\n<!-- /jstack:protocol-brief -->\n")
+        st_file = ws / "src/flow/skills/route/stages.md"
+        st_txt = st_file.read_text(encoding="utf-8")
+        st_txt = st_txt.replace("`pstack:poteto-mode/playbooks/investigation.md`", "`local:custom-investigate`")
+        st_txt = st_txt.replace("`flow:review` `pstack:interrogate` `pstack:swarm`", "`flow:review` + `pstack:principle-prove-it-works`")
+        st_file.write_text(st_txt, encoding="utf-8")
+
+        out1, out2 = ws / "out1", ws / "out2"
+        for od in (out1, out2):
+            res = run_cmd([sys.executable, "-IB", str(ws / "scripts/compile-protocols.py"), "--root", str(ws), "--flow-dir", str(ws / "src/flow"), "--out-dir", str(od), "--repo", str(ws)], env=self.env)
+            self.assertEqual(res.returncode, 0, res.stderr)
+        for name in cmod["PROTOCOL_NAMES"]:
+            t1, t2 = (out1 / f"{name}.md").read_text(), (out2 / f"{name}.md").read_text()
+            self.assertEqual(t1, t2)
+            self.assertLessEqual(cmod["check_protocol_text"](name, t1), 900)
+        inv_md, feat_md = (out1 / "investigate.md").read_text(), (out1 / "feature.md").read_text()
+        self.assertIn("local:custom-investigate", inv_md)
+        self.assertIn("Trace symbol callers first and cite exact file lines.", inv_md)
+        self.assertIn("flow:review", feat_md); self.assertIn("pstack:principle-prove-it-works", feat_md)
+
+        # Install ws's compiled flow into project & verify native entry (.claude/skills/route) + locate.sh + stage gate
+        shutil.copytree(ws / "src/flow", ws / "plugins/flow")
+        shutil.copytree(out1, ws / "plugins/flow/protocols", dirs_exist_ok=True)
+        (ws / ".claude-plugin").mkdir(exist_ok=True)
+        shutil.copy2(REPO / ".claude-plugin/marketplace.json", ws / ".claude-plugin/marketplace.json")
+        (ws / "package.json").write_text((REPO / "package.json").read_text())
+        shutil.copy2(REPO / "jstack", ws / "jstack")
+        for sf in ("jstack-build.sh", "user-install.sh", "project-install.py", "_export_common.py"):
+            shutil.copy2(REPO / "scripts" / sf, ws / "scripts" / sf)
+        app = self.base / "prov-app"; init_git_repo(app)
+        shutil.copytree(ws / ".jstack/providers", app / ".jstack/providers")
+        self.assertEqual(run_cmd([str(ws / "jstack"), "install", "--scope", "project", "--harnesses", "claude-code", "--repo", str(app)], env=self.env).returncode, 0)
+        self.assertEqual((app / ".jstack/vendor/plugins/flow/protocols/investigate.md").read_text(), inv_md)
+        loc = run_cmd([bash_exe(), str(app / ".claude/skills/route/locate.sh")], cwd=app, env={**self.env, "JSTACK_STAGES_FILE": str(st_file)})
+        self.assertEqual(loc.returncode, 0, loc.stderr)
+        self.assertIn("local:custom-investigate\t" + str((app / ".jstack/providers/custom-investigate/SKILL.md").resolve()), loc.stdout)
+        # Gate unchanged for investigate (Question) and review (M)
+        self.assertEqual(run_cmd([bash_exe(), str(app / ".claude/skills/route/stage.sh"), "start", "--size", "Question", "investigate"], cwd=app, env={**self.env, "CLAUDE_CODE_SESSION_ID": "p-inv"}).returncode, 0)
+        self.assertEqual(run_cmd([bash_exe(), str(app / ".claude/skills/route/stage.sh"), "end"], cwd=app, env={**self.env, "CLAUDE_CODE_SESSION_ID": "p-inv"}).returncode, 0)
+
+        # 2. Resolve diagnostics: fallback, conflict, missing, capability mismatch
+        res_ok = json.loads(run_cmd([sys.executable, "-IB", str(ws / "src/flow/skills/route/stage_table.py"), "resolve", str(st_file), "--root", str(ws), "--repo", str(ws), "--json"], env=self.env).stdout)
+        self.assertEqual([x["id"] for x in res_ok["review"]["active"]], ["flow:review", "pstack:principle-prove-it-works"])
+
+        fb_stages = self.base / "fb-stages.md"
+        fb_stages.write_text(st_txt.replace("`flow:verify`", "`local:missing-ver` \\| `flow:verify`"))
+        fb_res = json.loads(run_cmd([sys.executable, "-IB", str(ws / "src/flow/skills/route/stage_table.py"), "resolve", str(fb_stages), "--root", str(ws), "--repo", str(ws), "--json"], env=self.env).stdout)
+        self.assertTrue(fb_res["verify"]["fallback_used"])
+        self.assertEqual([x["id"] for x in fb_res["verify"]["active"]], ["flow:verify"])
+
+        # Capability mismatch: provider requires web_search under verifier profile
+        cap_p = ws / ".jstack/providers/web-ver/SKILL.md"; cap_p.parent.mkdir(parents=True)
+        cap_p.write_text('---\nname: web-ver\ndescription: needs web\nrequires: ["web_search"]\n---\n')
+        cap_stages = self.base / "cap-stages.md"
+        cap_stages.write_text(st_txt.replace("`flow:verify`", "`local:web-ver`"))
+        cap_cmd = run_cmd([sys.executable, "-IB", str(ws / "src/flow/skills/route/stage_table.py"), "resolve", str(cap_stages), "--root", str(ws), "--repo", str(ws), "--json"], env=self.env)
+        self.assertNotEqual(cap_cmd.returncode, 0)
+        self.assertIn("web_search", cap_cmd.stdout)
+
+        # Duplicate local provider conflict
+        dup = ws / ".agents/skills/custom-investigate/SKILL.md"; dup.parent.mkdir(parents=True)
+        dup.write_text("---\nname: custom-investigate\ndescription: duplicate\n---\n")
+        conf_cmd = run_cmd([sys.executable, "-IB", str(ws / "scripts/compile-protocols.py"), "--root", str(ws), "--flow-dir", str(ws / "src/flow"), "--out-dir", str(out1), "--repo", str(ws)], env=self.env)
+        self.assertNotEqual(conf_cmd.returncode, 0); self.assertIn("冲突", conf_cmd.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

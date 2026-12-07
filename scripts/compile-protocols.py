@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import math
 import re
 import sys
@@ -17,6 +18,17 @@ PROTOCOL_NAMES = ("investigate", "patch", "feature", "refactor", "epic")
 MAX_PROTOCOL_TOKENS = 900
 REQUIRED_STAGES = ("clarify", "plan", "investigate", "execute", "verify", "review", "land", "archive")
 REQUIRED_COMMANDS = ("start", "enter", "evidence", "verify", "receipt", "check-receipt", "review", "land", "default", "ask", "pending", "settled", "contract", "end")
+DEFAULT_STAGE_PROVIDERS = {
+    "size": ["flow:route"],
+    "clarify": ["spec:grill-with-docs"],
+    "plan": ["spec:setup-matt-pocock-skills", "spec:to-spec", "spec:to-tickets", "spec:wayfinder", "spec:handoff"],
+    "investigate": ["pstack:poteto-mode/playbooks/investigation.md"],
+    "execute": ["flow:execute", "pstack:poteto-mode"],
+    "verify": ["flow:verify"],
+    "review": ["flow:review", "pstack:interrogate", "pstack:swarm"],
+    "land": ["flow:land"],
+    "archive": ["flow:archive"],
+}
 FORBIDDEN_HOP_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("SKILL.md", re.compile(r"SKILL\.md")), ("locate.sh", re.compile(r"locate\.sh")),
     ("stages.md", re.compile(r"stages\.md")), ("reference.md", re.compile(r"reference\.md")),
@@ -66,10 +78,12 @@ def _compact_gate(gate_text: str) -> str:
     return " ".join(gate_text.split()).rstrip(".").split(". ")[0][:75]
 
 
-def _load_ssot(root: Path, flow_dir: Path) -> dict[str, dict[str, object]]:
-    from stage_table import StageTableError, parse_stage_table
-
+def _load_ssot(root: Path, flow_dir: Path, repo_root: Path | None = None) -> tuple[dict[str, dict[str, object]], dict[str, dict[str, object]]]:
     route_dir = flow_dir / "skills" / "route"
+    if str(route_dir) not in sys.path:
+        sys.path.insert(0, str(route_dir))
+    from stage_table import StageTableError, parse_stage_table, resolve_stage_providers
+
     try:
         stages = parse_stage_table(_read_required(route_dir / "stages.md"), require_tiers=True)
     except StageTableError as exc:
@@ -77,25 +91,45 @@ def _load_ssot(root: Path, flow_dir: Path) -> dict[str, dict[str, object]]:
     if missing := [s for s in REQUIRED_STAGES if s not in stages]:
         raise CompileError("stages.md 缺少必需阶段：" + ", ".join(missing))
     _load_commands(route_dir / "commands.txt")
-    for name in ("execute", "verify", "review", "land", "archive"):
-        _read_required(flow_dir / "skills" / name / "SKILL.md")
-    inv_text = _read_required(root / "upstream/pstack/skills/poteto-mode/playbooks/investigation.md")
-    for marker in ("Overview", "How It Works", "Where Things Live", "Gotchas"):
-        if marker not in inv_text:
-            raise CompileError(f"investigation playbook 缺少章节标记：{marker}")
-    prove_text = _read_required(root / "upstream/pstack/skills/principle-prove-it-works/SKILL.md")
-    if "real artifact" not in prove_text and "real thing" not in prove_text:
-        raise CompileError("principle-prove-it-works 缺少真实工件验证语义")
-    for spec_name in ("to-spec", "to-tickets", "domain-modeling"):
-        _read_required(root / "upstream/spec/skills/engineering" / spec_name / "SKILL.md")
+    policy_path = route_dir / "tool-policy.json"
+    policy = json.loads(_read_required(policy_path)) if policy_path.is_file() else None
+    resolved = resolve_stage_providers(stages, repo_root=(repo_root or root).resolve(), flow_dir=flow_dir, plugins_root=root / "plugins", upstream_root=root / "upstream", tool_policy=policy)
+    for st in REQUIRED_STAGES:
+        if resolved[st]["status"] != "ok":
+            raise CompileError(f"阶段 {st} provider 解析失败：" + "; ".join(resolved[st]["diagnostics"]))
     if "memory.gbrain" not in _read_required(flow_dir / "skills/archive/SKILL.md"):
         raise CompileError("flow archive 缺少 memory.gbrain 配置说明")
-    return stages
+    return stages, resolved
 
 
-def _compile_all(stages: dict[str, dict[str, object]]) -> dict[str, str]:
+def _sanitize_brief(text: str, limit: int = 80) -> str:
+    clean = " ".join(text.split())
+    for _, pat in FORBIDDEN_HOP_PATTERNS:
+        clean = pat.sub("[provider]", clean)
+    return (clean[:limit].rstrip() + "...") if len(clean) > limit else clean
+
+
+def _stage_addon(resolved: dict[str, dict[str, object]] | None, stage: str) -> str:
+    if not resolved or stage not in resolved:
+        return ""
+    active = resolved[stage].get("active") or []
+    ids = [str(x["id"]) for x in active]
+    defaults = DEFAULT_STAGE_PROVIDERS.get(stage, [])
+    if not ids or ids == defaults or (ids == defaults[:1] and len(ids) == 1):
+        return ""
+    parts = []
+    for x in active:
+        brief = _sanitize_brief(str(x.get("brief") or "")) if x.get("mode") != "on-demand" and (x["id"] not in defaults or len(ids) > 1) else ""
+        parts.append(f"`{x['id']}` ({x['source']}" + (f": {brief}" if brief else "") + ")")
+    return f" [Providers: {' + '.join(parts)}]"
+
+
+def _compile_all(stages: dict[str, dict[str, object]], resolved: dict[str, dict[str, object]] | None = None) -> dict[str, str]:
     inv_gate, exec_gate, verify_gate, review_gate, land_gate, archive_gate = (
         _compact_gate(str(stages[k]["gate"])) for k in ("investigate", "execute", "verify", "review", "land", "archive")
+    )
+    a_inv, a_exec, a_ver, a_rev, a_land, a_arch, a_clar, a_plan = (
+        _stage_addon(resolved, k) for k in ("investigate", "execute", "verify", "review", "land", "archive", "clarify", "plan")
     )
     stage_helper = (
         "Run stage commands with `$STAGE` (the `stage.sh` beside `route`: "
@@ -109,7 +143,7 @@ def _compile_all(stages: dict[str, dict[str, object]]) -> dict[str, str]:
 
     investigate = f"""# Fast-Path Protocol: Investigate (`Question`)
 
-Scope: Read-only engineering investigation, "why"/"how" question, or PR-status check.
+Scope: Read-only engineering investigation, "why"/"how" question, or PR-status check.{a_inv}
 Stage path: `investigate`. Gate: {inv_gate}.
 {stage_helper}
 
@@ -135,15 +169,15 @@ Gates: execute ({exec_gate}); verify ({verify_gate}); land ({land_gate}); archiv
 
 ## Flow
 1. **Start:** `"$STAGE" start --size XS execute,verify,land,archive --recheck-size`. Read target files, tests, and repo `AGENTS.md`/`CLAUDE.md`. If `--recheck-size` later expands the path with `review`, complete step 4 before `land`.
-2. **Execute:** Switch off the default branch onto a task branch if in Git (no remote push yet). Make the minimal root-cause fix and add/update a focused test when practical. Self-check diff (no debug leftovers or unrelated edits) and commit cleanly.
-3. **Verify (XS direct + physical receipt):** `"$STAGE" enter verify`.
+2. **Execute:** Switch off the default branch onto a task branch if in Git (no remote push yet). Make the minimal root-cause fix and add/update a focused test when practical. Self-check diff (no debug leftovers or unrelated edits) and commit cleanly.{a_exec}
+3. **Verify (XS direct + physical receipt):** `"$STAGE" enter verify`.{a_ver}
    - In a Git repo with configured/locked checks or concrete CLI/test commands, run `"$STAGE" verify -- <check_cmd>` (runs repo `verify.command`, locked checks, and `<check_cmd>`, binding a single-track `tree receipt`); otherwise run the minimal artifact/CLI check directly.
    - Verify real behavior (exit code, stdout/stderr, state file), never proxies. Fail -> `"$STAGE" enter execute` to fix.
    - Pass -> `"$STAGE" evidence "<HEAD or tree> <cmd> -> <observed pass + receipt>"`.
-4. **Conditional Review:** Run ONLY if `--recheck-size` inserted `review`: `"$STAGE" enter review`, inspect full diff against task, fix/dismiss findings (`review finding` / `review resolution`), then `"$STAGE" review complete "<conclusion>"`.
+4. **Conditional Review:** Run ONLY if `--recheck-size` inserted `review`: `"$STAGE" enter review`, inspect full diff against task, fix/dismiss findings (`review finding` / `review resolution`), then `"$STAGE" review complete "<conclusion>"`.{a_rev}
 5. **Land & Archive:**
-   - `"$STAGE" enter land`. If a receipt was issued, confirm `"$STAGE" check-receipt` passes; record `"$STAGE" land commit "$(git rev-parse HEAD)"` (in Git). With remote: push branch, open/update ready PR (`What changed / Verification / Decisions / Risk`), record `land pr <URL>`, wait once for required CI; stop at **PR-ready** (never merge unless current prompt names that PR).
-   - `"$STAGE" enter archive`. Update `GLOSSARY.md` or conflict-free `docs/adr/NNNN-slug.md` only if needed; skip `gbrain` unless `memory.gbrain=true`; record `evidence` (+ `pending` if PR open).
+   - `"$STAGE" enter land`. If a receipt was issued, confirm `"$STAGE" check-receipt` passes; record `"$STAGE" land commit "$(git rev-parse HEAD)"` (in Git). With remote: push branch, open/update ready PR (`What changed / Verification / Decisions / Risk`), record `land pr <URL>`, wait once for required CI; stop at **PR-ready** (never merge unless current prompt names that PR).{a_land}
+   - `"$STAGE" enter archive`. Update `GLOSSARY.md` or conflict-free `docs/adr/NNNN-slug.md` only if needed; skip `gbrain` unless `memory.gbrain=true`; record `evidence` (+ `pending` if PR open).{a_arch}
 6. {finish_block}
 """
 
@@ -156,13 +190,13 @@ Gates: verify ({verify_gate}); review ({review_gate}); land ({land_gate}); archi
 
 ## Flow
 1. **Start & Clarify:** Inspect target module and tests, then run `"$STAGE" start --size <S|M> <path>`. Settle facts from code. Record reversible defaults with `"$STAGE" default "<decision> -> <why>"`. Only on unresolved product/API forks, run `"$STAGE" ask "<question?>"` once with recommended defaults and record `clarify` evidence. If `.jstack/scratch/task-contract.md` exists, freeze via `"$STAGE" contract lock .jstack/scratch/task-contract.md`.
-2. **Execute:** On a task branch, deliver the vertical slice + boundary/error tests. Run author checks, inspect your diff, and commit candidate changes.
-3. **Verify (Mandatory Fresh Verifier + Tree Receipt):** `"$STAGE" enter verify`.
+2. **Execute:** On a task branch, deliver the vertical slice + boundary/error tests. Run author checks, inspect your diff, and commit candidate changes.{a_exec}
+3. **Verify (Mandatory Fresh Verifier + Tree Receipt):** `"$STAGE" enter verify`.{a_ver}
    - Author checks never count. Start **1 fresh-context verifier** via native delegation (`Agent` / `Task` / `spawn_agent`; never fork main context or shell out to a CLI; if unavailable/failed, report `blocked`, name missing tool, leave `verify` pending).
    - Brief with ONLY task/criteria, worktree, `base..HEAD`, and run commands (hide author check output & expected verdict). Verifier drives real CLI/API/tests to falsify criteria without editing files and returns `<context_id>: <cmd> -> <obs>; verdict: pass|fail|blocked`.
    - Fail -> `execute`. Pass on unchanged tree -> `"$STAGE" verify -- <check_cmd>` and `"$STAGE" evidence "<HEAD> <context_id>: <cmd> -> <obs>; verdict: pass"`.
-4. **Review (`M` or expanded `S`):** `"$STAGE" enter review`. Read every hunk of `git diff <base>..HEAD` vs task bounds. Fix bugs (commit + re-verify) or dismiss (`review finding`/`resolution`), then `"$STAGE" review complete "<conclusion>"`.
-5. **Land & Archive:** `"$STAGE" enter land` -> `"$STAGE" check-receipt` -> `land commit <SHA>` (+ push, ready PR, `land pr <URL>`, wait once for CI -> **PR-ready**). `"$STAGE" enter archive` -> `GLOSSARY.md`/conflict-free `docs/adr/NNNN-slug.md` if needed, `gbrain` only if `memory.gbrain=true`, `evidence` (+ `pending` if PR open).
+4. **Review (`M` or expanded `S`):** `"$STAGE" enter review`. Read every hunk of `git diff <base>..HEAD` vs task bounds. Fix bugs (commit + re-verify) or dismiss (`review finding`/`resolution`), then `"$STAGE" review complete "<conclusion>"`.{a_rev}
+5. **Land & Archive:** `"$STAGE" enter land` -> `"$STAGE" check-receipt` -> `land commit <SHA>` (+ push, ready PR, `land pr <URL>`, wait once for CI -> **PR-ready**).{a_land} `"$STAGE" enter archive` -> `GLOSSARY.md`/conflict-free `docs/adr/NNNN-slug.md` if needed, `gbrain` only if `memory.gbrain=true`, `evidence` (+ `pending` if PR open).{a_arch}
 6. {finish_block}
 """
 
@@ -175,13 +209,13 @@ Gates: verify ({verify_gate}); review ({review_gate}); land ({land_gate}); archi
 
 ## Flow
 1. **Start & Baseline:** `"$STAGE" start --size <S|M> <path>`. Inspect callers, public APIs, tests, and CLI contracts. Run baseline tests/CLI probes before editing (add characterization tests if thin). Lock `.jstack/scratch/task-contract.md` with `"$STAGE" contract lock` when present (include `forbidden_globs`).
-2. **Execute:** Apply small behavior-preserving steps on a task branch. Keep public signatures, exit codes, output formats, and error contracts unchanged; remove created dead code; commit cleanly and run author checks.
-3. **Verify (Mandatory Fresh Equivalence Verifier + Tree Receipt):** `"$STAGE" enter verify`.
+2. **Execute:** Apply small behavior-preserving steps on a task branch. Keep public signatures, exit codes, output formats, and error contracts unchanged; remove created dead code; commit cleanly and run author checks.{a_exec}
+3. **Verify (Mandatory Fresh Equivalence Verifier + Tree Receipt):** `"$STAGE" enter verify`.{a_ver}
    - Start **1 fresh-context verifier** via native delegation (`Agent` / `Task` / `spawn_agent`; never shell out to CLI; report `blocked` and leave `verify` pending if unavailable).
    - Brief with ONLY goal, preserved invariants, worktree, `base..HEAD`, and characterization/test commands. It must prove equivalence without editing files.
    - Fail -> `execute`. Pass on unchanged tree -> `"$STAGE" verify -- <check_cmd>` and `"$STAGE" evidence "<HEAD> <context_id>: <cmd> -> <obs>; verdict: pass"`.
-4. **Review (`M` or expanded `S`):** `"$STAGE" enter review`. Read `git diff <base>..HEAD` for unintended behavior drift or weakened assertions; record `review finding`/`resolution` and `"$STAGE" review complete "<conclusion>"`.
-5. **Land & Archive:** `"$STAGE" enter land` -> `"$STAGE" check-receipt` -> `land commit <SHA>` (+ remote PR/CI -> **PR-ready**). `"$STAGE" enter archive` -> update `GLOSSARY.md`/ADR only if boundaries moved, skip `gbrain` unless `memory.gbrain=true`, record `evidence` (+ `pending` if PR open).
+4. **Review (`M` or expanded `S`):** `"$STAGE" enter review`. Read `git diff <base>..HEAD` for unintended behavior drift or weakened assertions; record `review finding`/`resolution` and `"$STAGE" review complete "<conclusion>"`.{a_rev}
+5. **Land & Archive:** `"$STAGE" enter land` -> `"$STAGE" check-receipt` -> `land commit <SHA>` (+ remote PR/CI -> **PR-ready**).{a_land} `"$STAGE" enter archive` -> update `GLOSSARY.md`/ADR only if boundaries moved, skip `gbrain` unless `memory.gbrain=true`, record `evidence` (+ `pending` if PR open).{a_arch}
 6. {finish_block}
 """
 
@@ -193,23 +227,23 @@ Gates: verify ({verify_gate}); review ({review_gate}); land ({land_gate}); archi
 {stage_helper}
 
 ## Flow
-1. **Start & Clarify:** `"$STAGE" start --size <L|XL> clarify,plan,execute,verify,review,land,archive`. Read `GLOSSARY.md`, `docs/adr/`, and `.jstack/config.json` tracker config. Settle facts from code. Ask only unresolved high-cost forks via `"$STAGE" ask "<question?>"` in **one numbered round** with recommended defaults; record reversible choices with `"$STAGE" default "<decision> -> <why>"`; record `clarify` evidence.
-2. **Plan (Vertical DAG):** `"$STAGE" enter plan`. Write concise spec and publish an acyclic ticket DAG (`XS`/`S`/`M` vertical slices) in GitHub/local tracker with `Blocked by`, scope paths, and falsifiable acceptance criteria (`plan` evidence). For `XL`, freeze settled architecture seams in an ADR and hand off cleanly between batches.
-3. **Per-Ticket Frontier (`execute` -> `verify` -> `review` -> `land`):**
+1. **Start & Clarify:** `"$STAGE" start --size <L|XL> clarify,plan,execute,verify,review,land,archive`. Read `GLOSSARY.md`, `docs/adr/`, and `.jstack/config.json` tracker config. Settle facts from code. Ask only unresolved high-cost forks via `"$STAGE" ask "<question?>"` in **one numbered round** with recommended defaults; record reversible choices with `"$STAGE" default "<decision> -> <why>"`; record `clarify` evidence.{a_clar}
+2. **Plan (Vertical DAG):** `"$STAGE" enter plan`. Write concise spec and publish an acyclic ticket DAG (`XS`/`S`/`M` vertical slices) in GitHub/local tracker with `Blocked by`, scope paths, and falsifiable acceptance criteria (`plan` evidence). For `XL`, freeze settled architecture seams in an ADR and hand off cleanly between batches.{a_plan}
+3. **Per-Ticket Frontier (`execute` -> `verify` -> `review` -> `land`):{a_exec}**
    - Pick only unblocked tickets; `"$STAGE" enter execute --ticket <ref>`. Optionally lock per-ticket `.jstack/scratch/task-contract.md` via `"$STAGE" contract lock`.
    - Implement slice + tests in main session; commit on ticket branch.
-   - `"$STAGE" enter verify`: spawn **2 independent fresh-context verifiers** (`Agent`/`Task`/`spawn_agent`, distinct contexts, blinded to author checks & each other; report `blocked` if unavailable). Both must `pass` on unchanged tree -> `"$STAGE" verify -- <check_cmd>` -> record both context IDs via `"$STAGE" evidence`.
-   - `"$STAGE" enter review` -> resolve findings (`review finding`/`resolution`) -> `review complete`.
-   - `"$STAGE" enter land` -> `"$STAGE" check-receipt` -> `land commit <SHA>` (+ remote push, ready PR, `land pr <URL>`, wait once for CI -> **PR-ready**; never merge unless prompt names that PR).
-4. **Archive:** `"$STAGE" enter archive`. Update `GLOSSARY.md`/conflict-free `docs/adr/NNNN-slug.md` (no `INDEX.md`), `gbrain` only if `memory.gbrain=true`, `pending` for open PRs or close merged/local tickets with evidence, clean merged worktrees.
+   - `"$STAGE" enter verify`: spawn **2 independent fresh-context verifiers** (`Agent`/`Task`/`spawn_agent`, distinct contexts, blinded to author checks & each other; report `blocked` if unavailable). Both must `pass` on unchanged tree -> `"$STAGE" verify -- <check_cmd>` -> record both context IDs via `"$STAGE" evidence`.{a_ver}
+   - `"$STAGE" enter review` -> resolve findings (`review finding`/`resolution`) -> `review complete`.{a_rev}
+   - `"$STAGE" enter land` -> `"$STAGE" check-receipt` -> `land commit <SHA>` (+ remote push, ready PR, `land pr <URL>`, wait once for CI -> **PR-ready**; never merge unless prompt names that PR).{a_land}
+4. **Archive:** `"$STAGE" enter archive`. Update `GLOSSARY.md`/conflict-free `docs/adr/NNNN-slug.md` (no `INDEX.md`), `gbrain` only if `memory.gbrain=true`, `pending` for open PRs or close merged/local tickets with evidence, clean merged worktrees.{a_arch}
 5. {finish_block}
 """
     return {"investigate": investigate, "patch": patch, "feature": feature, "refactor": refactor, "epic": epic}
 
 
-def compile_protocols(root: Path, flow_dir: Path, out_dir: Path) -> dict[str, int]:
-    stages = _load_ssot(root.resolve(), flow_dir.resolve())
-    protocols = _compile_all(stages)
+def compile_protocols(root: Path, flow_dir: Path, out_dir: Path, *, repo_root: Path | None = None) -> dict[str, int]:
+    stages, resolved = _load_ssot(root.resolve(), flow_dir.resolve(), repo_root=repo_root)
+    protocols = _compile_all(stages, resolved)
     counts = {name: check_protocol_text(name, protocols[name]) for name in PROTOCOL_NAMES}
     out_dir.mkdir(parents=True, exist_ok=True)
     for existing in list(out_dir.glob("*.md")):
@@ -222,10 +256,10 @@ def compile_protocols(root: Path, flow_dir: Path, out_dir: Path) -> dict[str, in
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Compile self-contained single-hop flow protocols")
-    parser.add_argument("--root", required=True, type=Path); parser.add_argument("--flow-dir", required=True, type=Path); parser.add_argument("--out-dir", type=Path)
+    parser.add_argument("--root", required=True, type=Path); parser.add_argument("--flow-dir", required=True, type=Path); parser.add_argument("--out-dir", type=Path); parser.add_argument("--repo", type=Path)
     args = parser.parse_args(argv)
     try:
-        compile_protocols(args.root, args.flow_dir, args.out_dir if args.out_dir is not None else args.flow_dir / "protocols")
+        compile_protocols(args.root, args.flow_dir, args.out_dir if args.out_dir is not None else args.flow_dir / "protocols", repo_root=args.repo)
     except CompileError as exc:
         print(f"compile-protocols: 错误：{exc}", file=sys.stderr); return 1
     return 0
