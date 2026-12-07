@@ -16,6 +16,18 @@ HEX_SHA_RE, ZERO_OIDS = re.compile(r"^[0-9a-fA-F]{40}$|^[0-9a-fA-F]{64}$"), {"0"
 LIST_KEYS = {"allowed_globs", "allowedGlobs", "forbidden_globs", "forbiddenGlobs", "required_checks", "requiredChecks"}
 ALLOWED_CONTRACT_KEYS = LIST_KEYS | {"contract_version", "mode", "created_at", "base_commit", "baseCommit"}
 BEGIN_MARKER, END_MARKER = "# BEGIN jstack:pre-push", "# END jstack:pre-push"
+MANAGED_HOOK_TAG = "# jstack-managed-hook"
+POSIX_SHEBANG_RE = re.compile(r"^#!\s*(?:/usr/bin/env(?:\s+-[A-Za-z]+)*\s+(?:ba)?sh|(?:/bin|/usr/bin)/(?:ba)?sh)(?:\s+.*)?$")
+TREE_BOUNDARIES = (
+    "canonical_git_tree_only",
+    "ignored_files_excluded",
+    "git_filters_apply",
+    "sparse_cone_unmaterialized_from_head",
+    "submodules_tracked_by_gitlink",
+    "non_regular_files_skipped",
+    "concurrent_mutation_detected_post_run",
+    "external_env_not_hashed",
+)
 class ContractError(Exception): pass
 def sessions_directory(sessions_dir: Path | None = None) -> Path:
     return (sessions_dir if sessions_dir is not None else config.state_directory()).resolve()
@@ -38,55 +50,72 @@ def resolve_git_common_dir(wroot: Path) -> Path:
 worktree_id = lambda wroot: hashlib.sha256(os.fsencode(str(wroot.resolve()))).hexdigest()[:24]
 contract_lock_path = lambda wroot, sdir=None: state_root_dir(sdir) / "contracts" / f"{worktree_id(wroot)}.json"
 receipt_directory = lambda wroot, sdir=None: state_root_dir(sdir) / "receipts" / worktree_id(wroot)
-def _hmac_secret(root: Path) -> bytes:
+def _hmac_secret(root: Path, *, create: bool = True) -> bytes | None:
+    kp = root / ".hmac-key"
+    if not create:
+        try:
+            sec = kp.read_text(encoding="utf-8").strip() if kp.is_file() else ""
+            return sec.encode("ascii") if sec else None
+        except OSError: return None
     with config.locked(root / ".hmac-key.lock"):
-        kp = root / ".hmac-key"
         if kp.is_file() and (sec := kp.read_text(encoding="utf-8").strip()): return sec.encode("ascii")
         sec = secrets.token_hex(32); config.atomic_write(kp, sec + "\n", mode=0o600); return sec.encode("ascii")
 def _sign_payload(payload: dict[str, object], root: Path) -> str:
-    return hmac.new(_hmac_secret(root), json.dumps({k: v for k, v in payload.items() if k != "hmac"}, sort_keys=True, ensure_ascii=True, separators=(",", ":")).encode("utf-8"), hashlib.sha256).hexdigest()
+    sec = _hmac_secret(root, create=True)
+    assert sec is not None
+    return hmac.new(sec, json.dumps({k: v for k, v in payload.items() if k != "hmac"}, sort_keys=True, ensure_ascii=True, separators=(",", ":")).encode("utf-8"), hashlib.sha256).hexdigest()
 def _verify_signed(payload: dict[str, object], root: Path) -> bool:
-    sig = payload.get("hmac"); return isinstance(sig, str) and bool(sig) and hmac.compare_digest(sig, _sign_payload(payload, root))
+    sig = payload.get("hmac")
+    if not isinstance(sig, str) or not sig: return False
+    sec = _hmac_secret(root, create=False)
+    if sec is None: return False
+    expected = hmac.new(sec, json.dumps({k: v for k, v in payload.items() if k != "hmac"}, sort_keys=True, ensure_ascii=True, separators=(",", ":")).encode("utf-8"), hashlib.sha256).hexdigest()
+    return hmac.compare_digest(sig, expected)
 def _require_main_session() -> None:
     if os.environ.get("JSTACK_SUBAGENT_ID"): raise ContractError("子代理不能修改契约锁或 Git 门禁配置；请交给主会话")
-def tree(repo: Path | str, *, warn_non_regular: bool = True) -> str:
-    """Content id of the working tree, uncommitted changes included (read-only on user index)."""
-    repo_p = Path(repo)
+def _compute_tree(repo_p: Path, scratch: Path, *, warn_non_regular: bool = True) -> tuple[str, dict[str, str]]:
     index = os.fsdecode(_run_git(repo_p, "rev-parse", "--git-path", "index").stdout).strip()
     if index and not os.path.isabs(index): index = os.path.join(repo_p, index)
     has_index = bool(index) and Path(index).is_file()
+    target, scratch_obj = scratch / "index", scratch / "objects"
+    scratch_obj.mkdir(exist_ok=True)
+    if has_index: shutil.copyfile(index, target)
+    real_obj = resolve_git_common_dir(repo_p) / "objects"
+    alts = [p for p in (os.environ.get("GIT_OBJECT_DIRECTORY"), str(real_obj), os.environ.get("GIT_ALTERNATE_OBJECT_DIRECTORIES")) if p]
+    env = {**os.environ, "GIT_INDEX_FILE": str(target), "GIT_OBJECT_DIRECTORY": str(scratch_obj), "GIT_ALTERNATE_OBJECT_DIRECTORIES": os.pathsep.join(alts)}
+    if has_index and _run_git(repo_p, "rev-parse", "--verify", "HEAD", check=False).returncode == 0:
+        absent: list[bytes] = []
+        if _run_git(repo_p, "config", "--bool", "core.sparseCheckout", check=False, env=env).stdout.strip() == b"true":
+            info = os.fsdecode(_run_git(repo_p, "rev-parse", "--git-path", "info/sparse-checkout", env=env).stdout).strip()
+            info_p = Path(info) if os.path.isabs(info) else repo_p / info
+            try: pats = [ln for ln in info_p.read_text(encoding="utf-8").splitlines() if ln]
+            except OSError: pats = []
+            cones, root_f = {ln.lstrip("/") for ln in pats if ln.startswith("/") and ln.endswith("/")}, "/*" in pats
+            if cones or root_f:
+                in_cone = lambda p: (parts := os.fsdecode(p).split("/")) and (root_f if len(parts) == 1 else all("/".join(parts[:i]) + "/" in cones for i in range(1, len(parts))))
+                absent = sorted(p for p in _run_git(repo_p, "ls-tree", "-r", "-z", "--name-only", "HEAD", env=env).stdout.split(b"\0") if p and not os.path.lexists(repo_p / os.fsdecode(p)) and not in_cone(p))
+        _run_git(repo_p, "read-tree", "HEAD", env=env)
+        if absent: _run_git(repo_p, "update-index", "--skip-worktree", "-z", "--stdin", env=env, stdin=b"\0".join(absent) + b"\0")
+    skip: list[str] = []
+    changed_t = _run_git(repo_p, "diff-files", "--name-only", "-z", env=env).stdout.split(b"\0")
+    untracked = _run_git(repo_p, "ls-files", "--others", "--exclude-standard", "-z", env=env).stdout.split(b"\0")
+    for raw_n, is_u in (*((n, False) for n in changed_t if n), *((n, True) for n in untracked if n)):
+        txt = os.fsdecode(raw_n)
+        try: mode = os.lstat(repo_p / txt).st_mode
+        except OSError: continue
+        if not (stat.S_ISREG(mode) or stat.S_ISLNK(mode) or stat.S_ISDIR(mode)) or (is_u and stat.S_ISDIR(mode)):
+            skip.append((txt.rstrip("/") or txt) if is_u and stat.S_ISDIR(mode) else txt)
+            if warn_non_regular: print(f"jstack verify: {'跳过非常规未跟踪路径' if is_u else '跳过非常规路径'} {txt}", file=sys.stderr)
+    add_args = ["add", "-A", "--sparse"] + (["--", ".", *(f":(exclude,literal){p}" for p in skip)] if skip else [])
+    _run_git(repo_p, *add_args, env=env)
+    if skip:
+        _run_git(repo_p, "rm", "--cached", "--ignore-unmatch", "-q", "--pathspec-from-file=-", "--pathspec-file-nul", env=env, stdin=b"\0".join(os.fsencode(p) for p in skip) + b"\0")
+    return os.fsdecode(_run_git(repo_p, "write-tree", env=env).stdout).strip(), env
+def tree(repo: Path | str, *, warn_non_regular: bool = True) -> str:
+    """Content id of the working tree, uncommitted changes included (read-only on user index & objects)."""
+    repo_p = Path(repo)
     with tempfile.TemporaryDirectory(prefix="jstack-tree-") as scratch:
-        target = Path(scratch) / "index"
-        if has_index: shutil.copyfile(index, target)
-        env = {**os.environ, "GIT_INDEX_FILE": str(target)}
-        if has_index and _run_git(repo_p, "rev-parse", "--verify", "HEAD", check=False).returncode == 0:
-            absent: list[bytes] = []
-            if _run_git(repo_p, "config", "--bool", "core.sparseCheckout", check=False, env=env).stdout.strip() == b"true":
-                info = os.fsdecode(_run_git(repo_p, "rev-parse", "--git-path", "info/sparse-checkout", env=env).stdout).strip()
-                info_p = Path(info) if os.path.isabs(info) else repo_p / info
-                try: pats = [ln for ln in info_p.read_text(encoding="utf-8").splitlines() if ln]
-                except OSError: pats = []
-                cones, root_f = {ln.lstrip("/") for ln in pats if ln.startswith("/") and ln.endswith("/")}, "/*" in pats
-                if cones or root_f:
-                    in_cone = lambda p: (parts := os.fsdecode(p).split("/")) and (root_f if len(parts) == 1 else all("/".join(parts[:i]) + "/" in cones for i in range(1, len(parts))))
-                    absent = sorted(p for p in _run_git(repo_p, "ls-tree", "-r", "-z", "--name-only", "HEAD", env=env).stdout.split(b"\0") if p and not os.path.lexists(repo_p / os.fsdecode(p)) and not in_cone(p))
-            _run_git(repo_p, "read-tree", "HEAD", env=env)
-            if absent: _run_git(repo_p, "update-index", "--skip-worktree", "-z", "--stdin", env=env, stdin=b"\0".join(absent) + b"\0")
-        skip: list[str] = []
-        changed_t = _run_git(repo_p, "diff-files", "--name-only", "-z", env=env).stdout.split(b"\0")
-        untracked = _run_git(repo_p, "ls-files", "--others", "--exclude-standard", "-z", env=env).stdout.split(b"\0")
-        for raw_n, is_u in (*((n, False) for n in changed_t if n), *((n, True) for n in untracked if n)):
-            txt = os.fsdecode(raw_n)
-            try: mode = os.lstat(repo_p / txt).st_mode
-            except OSError: continue
-            if not (stat.S_ISREG(mode) or stat.S_ISLNK(mode) or stat.S_ISDIR(mode)) or (is_u and stat.S_ISDIR(mode)):
-                skip.append((txt.rstrip("/") or txt) if is_u and stat.S_ISDIR(mode) else txt)
-                if warn_non_regular: print(f"jstack verify: {'跳过非常规未跟踪路径' if is_u else '跳过非常规路径'} {txt}", file=sys.stderr)
-        add_args = ["add", "-A", "--sparse"] + (["--", ".", *(f":(exclude,literal){p}" for p in skip)] if skip else [])
-        _run_git(repo_p, *add_args, env=env)
-        if skip:
-            _run_git(repo_p, "rm", "--cached", "--ignore-unmatch", "-q", "--pathspec-from-file=-", "--pathspec-file-nul", env=env, stdin=b"\0".join(os.fsencode(p) for p in skip) + b"\0")
-        return os.fsdecode(_run_git(repo_p, "write-tree", env=env).stdout).strip()
+        return _compute_tree(repo_p, Path(scratch), warn_non_regular=warn_non_regular)[0]
 def run_command(repo: Path, command: str, timeout: float) -> tuple[int, bool, int, str]:
     start, timed_out = time.monotonic(), False
     with tempfile.TemporaryFile() as output:
@@ -173,12 +202,14 @@ def compile_glob(pattern: str) -> re.Pattern[str]:
     return re.compile("".join(out) + "$")
 def _changed_files_union(wroot: Path, base: str) -> set[str]:
     has_head = _run_git(wroot, "rev-parse", "--verify", "HEAD", check=False).returncode == 0
-    if base:
-        cmds: list[tuple[str, ...]] = [("diff", "--no-renames", "--no-ext-diff", "--name-only", "-z", base), ("diff", "--no-renames", "--no-ext-diff", "--name-only", "--cached", "-z", base), ("diff-tree", "-r", "--no-renames", "--name-only", "-z", base, tree(wroot, warn_non_regular=False)), ("ls-files", "--others", "--exclude-standard", "-z")]
-        if has_head: cmds.append(("diff", "--no-renames", "--no-ext-diff", "--name-only", "-z", base, "HEAD"))
-    else:
+    if not base:
         cmds = [("ls-files", "-z"), ("ls-files", "--others", "--exclude-standard", "-z")] + ([("ls-tree", "-r", "--name-only", "-z", "HEAD")] if has_head else [])
-    return {os.fsdecode(e) for args in cmds for e in _run_git(wroot, *args).stdout.split(b"\0") if e}
+        return {os.fsdecode(e) for args in cmds for e in _run_git(wroot, *args).stdout.split(b"\0") if e}
+    with tempfile.TemporaryDirectory(prefix="jstack-union-") as scratch:
+        tsha, tenv = _compute_tree(wroot, Path(scratch), warn_non_regular=False)
+        cmds: list[tuple[str, ...]] = [("diff", "--no-renames", "--no-ext-diff", "--name-only", "-z", base), ("diff", "--no-renames", "--no-ext-diff", "--name-only", "--cached", "-z", base), ("diff-tree", "-r", "--no-renames", "--name-only", "-z", base, tsha), ("ls-files", "--others", "--exclude-standard", "-z")]
+        if has_head: cmds.append(("diff", "--no-renames", "--no-ext-diff", "--name-only", "-z", base, "HEAD"))
+        return {os.fsdecode(e) for args in cmds for e in _run_git(wroot, *args, env=tenv).stdout.split(b"\0") if e}
 def lock_contract(repo: Path | str | None, contract_file: Path | str, *, base_commit: str | None = None, sessions_dir: Path | None = None) -> tuple[Path, dict[str, object]]:
     _require_main_session(); wroot = resolve_worktree_root(repo); parsed, rel, digest = parse_contract_file(Path(contract_file), wroot)
     if base_commit:
@@ -237,20 +268,100 @@ def _mandatory_commands(wroot: Path, lock_data: dict[str, object] | None, extra:
     for ex in extra:
         if ex.strip() and ex not in seen: cmds.append((ex, tmo)); seen.add(ex)
     return cmds, req, cfg is not None
-def _check_verify_cache(rdir: Path, root: Path, pre: str, lid: object, cnames: list[str]):
+def _read_json_doc(path: Path) -> tuple[str, dict[str, object] | None]:
+    if not path.is_file(): return "missing", None
+    try: doc = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError): return "corrupt", None
+    return ("ok", doc) if isinstance(doc, dict) else ("corrupt", None)
+def _doc_ns(doc: dict[str, object] | None, path: Path) -> int:
+    if isinstance(doc, dict) and isinstance(doc.get("issuedNs"), int): return int(doc["issuedNs"])
+    try: return path.stat().st_mtime_ns
+    except OSError: return 0
+def _parse_pre_push_lines(stdin_lines: Iterable[str] | None) -> list[tuple[str, str]]:
+    pushed: list[tuple[str, str]] = []
+    for line in list(sys.stdin if stdin_lines is None else stdin_lines):
+        p = line.strip().split()
+        if len(p) != 4: continue
+        lref, lsha, rref, rsha = p
+        if lsha in ZERO_OIDS or lref.startswith("refs/tags/") or rref.startswith("refs/tags/"): continue
+        if rsha not in ZERO_OIDS and lsha == rsha: continue
+        pushed.append((lref, lsha))
+    return pushed
+def _verify_running(rdir: Path) -> bool:
+    lp = rdir / ".verify.lock"
+    if not lp.is_file(): return False
+    try: fd = os.open(lp, os.O_RDONLY)
+    except OSError: return False
+    try:
+        try: fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB); fcntl.flock(fd, fcntl.LOCK_UN); return False
+        except BlockingIOError: return True
+    finally: os.close(fd)
+def _inspect_result(ok: bool, state: str, reason: str, message: str = "", *, receipt: dict[str, object] | None = None, stale_24h: bool = False, current_tree: str = "") -> dict[str, object]:
+    return {"ok": ok, "state": state, "reason_code": reason, "message": message, "receipt": receipt, "stale_24h": stale_24h, "treeSha": current_tree or None, "tree_boundaries": list(TREE_BOUNDARIES)}
+def inspect_receipt(repo: Path | str | None, *, pre_push: bool = False, stdin_lines: Iterable[str] | None = None, sessions_dir: Path | None = None, extra_commands: Iterable[str] = (), verify_required: bool = False, check_running: bool = False, _tree: str | None = None, _lock: dict[str, object] | None = None) -> dict[str, object]:
+    try: wroot = resolve_worktree_root(repo)
+    except ContractError as exc: return _inspect_result(False, "unknown", "NON_GIT_REPO", str(exc))
+    root, rdir = state_root_dir(sessions_dir), receipt_directory(wroot, sessions_dir)
+    if _lock is not None: ldata = _lock
+    else:
+        try: ldata = enforce_contract(wroot, sessions_dir)
+        except ContractError as exc:
+            msg = str(exc)
+            return _inspect_result(False, "failed", "SCOPE_VIOLATION" if "SCOPE_VIOLATION" in msg else "CONTRACT_TAMPERED", msg)
+    try: cmds, req_cmds, has_cfg = _mandatory_commands(wroot, ldata, extra_commands)
+    except ContractError as exc: return _inspect_result(False, "failed", "VERIFY_CONFIG_ERROR", str(exc))
+    if verify_required and not has_cfg:
+        return _inspect_result(False, "failed", "VERIFY_REQUIRED_MISSING_COMMAND", "当前任务要求验证命令，请恢复 verify.command 后重新验证")
+    pushed: list[tuple[str, str]] = []
+    if pre_push:
+        pushed = _parse_pre_push_lines(stdin_lines)
+        if not pushed: return _inspect_result(True, "skipped", "PRE_PUSH_NO_BRANCH_CHANGES", "jstack: pre-push 门禁放行（无分支树变更）")
+    if check_running and _verify_running(rdir):
+        return _inspect_result(False, "running", "VERIFY_RUNNING", PENDING)
+    try: ctree = _tree if _tree is not None else tree(wroot, warn_non_regular=False)
+    except (ContractError, OSError) as exc: return _inspect_result(False, "unknown", "TREE_HASH_FAILED", f"无法计算工作树摘要：{exc}")
+    lid = ldata.get("lockId") if ldata else None
     lp, fp = rdir / "latest.json", rdir / "last-fail.json"
-    if lp.is_file():
-        try: c = json.loads(lp.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError): c = None
-        if isinstance(c, dict) and c.get("treeSha") == pre:
-            if not _verify_signed(c, root): raise ContractError("验证回执 HMAC 签名无效（疑似被篡改）")
-            if c.get("contractLockId") == lid and set(cnames) <= {it.get("cmd") for it in (c.get("commands") or []) if isinstance(it, dict) and it.get("exitCode") == 0}:
-                return 0, f"jstack: 已签发 tree receipt ({pre[:12]}) -> {lp}", c
-    if fp.is_file():
-        try: fc = json.loads(fp.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError): fc = None
-        if isinstance(fc, dict) and fc.get("treeSha") == pre and fc.get("contractLockId") == lid and fc.get("cmds") == cnames:
-            return 1, str(fc.get("message") or "验证命令失败"), None
+    lstat, ldoc = _read_json_doc(lp)
+    fstat, fdoc = _read_json_doc(fp)
+    if lstat == "corrupt": return _inspect_result(False, "corrupt", "RECEIPT_CORRUPT", "验证回执文件损坏", current_tree=ctree)
+    if ldoc is not None and not _verify_signed(ldoc, root): return _inspect_result(False, "corrupt", "RECEIPT_BAD_SIGNATURE", "验证回执 HMAC 签名无效（疑似被篡改）", current_tree=ctree)
+    if fstat == "corrupt": return _inspect_result(False, "corrupt", "RECEIPT_CORRUPT", "验证失败记录文件损坏", current_tree=ctree)
+    if fdoc is not None and "hmac" in fdoc and not _verify_signed(fdoc, root):
+        return _inspect_result(False, "corrupt", "RECEIPT_BAD_SIGNATURE", "验证失败记录 HMAC 签名无效（疑似被篡改）", current_tree=ctree)
+    l_ns, f_ns = _doc_ns(ldoc, lp), _doc_ns(fdoc, fp)
+    need_cmds = req_cmds | {c for c, _ in cmds if extra_commands}
+    fail_match = fdoc is not None and fdoc.get("treeSha") == ctree and fdoc.get("contractLockId") == lid and (not fdoc.get("repoRoot") or fdoc.get("repoRoot") == str(wroot))
+    if fail_match and (not extra_commands or fdoc.get("cmds") == [c for c, _ in cmds]):
+        if ldoc is None or f_ns >= l_ns or ldoc.get("treeSha") != ctree or ldoc.get("contractLockId") != lid:
+            sup = ldoc is not None and ldoc.get("treeSha") == ctree and ldoc.get("contractLockId") == lid
+            return _inspect_result(False, "failed", "RECEIPT_SUPERSEDED_BY_FAILURE" if sup else "VERIFY_FAILED", str(fdoc.get("message") or "验证命令失败"), current_tree=ctree)
+    if ldoc is None: return _inspect_result(False, "unverified", "RECEIPT_MISSING", "缺少树哈希验证回执；请先运行 `jstack verify`", current_tree=ctree)
+    if ldoc.get("schemaVersion") != 2: return _inspect_result(False, "stale", "RECEIPT_SCHEMA_UNSUPPORTED", f"不支持的验证回执版本：{ldoc.get('schemaVersion')}", current_tree=ctree)
+    if str(ldoc.get("repoRoot") or "") != str(wroot): return _inspect_result(False, "stale", "RECEIPT_WORKTREE_MISMATCH", "验证回执来自其他工作树，请在当前工作树重新验证", current_tree=ctree)
+    if ldoc.get("contractLockId") != lid: return _inspect_result(False, "stale", "RECEIPT_LOCK_MISMATCH", "契约锁状态已变更，请重新运行 `jstack verify`", current_tree=ctree)
+    if not (rtree := str(ldoc.get("treeSha") or "")): return _inspect_result(False, "corrupt", "RECEIPT_CORRUPT", "验证回执缺少 treeSha", current_tree=ctree)
+    passed = {it.get("cmd") for it in (ldoc.get("commands") or []) if isinstance(it, dict) and it.get("exitCode") == 0 and isinstance(it.get("cmd"), str)}
+    if miss := sorted(need_cmds - passed): return _inspect_result(False, "stale", "RECEIPT_COMMANDS_MISSING", f"验证回执缺少必检命令：{', '.join(miss)}", current_tree=ctree)
+    if ctree != rtree: return _inspect_result(False, "stale", "RECEIPT_TREE_DRIFT", f"工作区内容在最后一次验证后已变动（receipt={rtree[:12]} != current={ctree[:12]}）；请重跑 `jstack verify`", current_tree=ctree)
+    for lref, sha in pushed:
+        p = _run_git(wroot, "rev-parse", f"{sha}^{{tree}}", check=False)
+        ptree = os.fsdecode(p.stdout).strip() if p.returncode == 0 else ""
+        if p.returncode != 0 or ptree != rtree:
+            return _inspect_result(False, "stale", "PUSH_TREE_MISMATCH", f"待推送 {lref} ({sha[:12]}) 的树摘要（{ptree[:12] or '缺失'}）与已验证工作树（{rtree[:12]}）不一致；请先提交最新改动或重新验证", current_tree=ctree)
+    stale_24h = False
+    if isinstance(ts := ldoc.get("timestamp"), str) and ts:
+        try: stale_24h = time.time() - float(calendar.timegm(time.strptime(ts, "%Y-%m-%dT%H:%M:%SZ"))) > STALE_HINT_SECONDS
+        except ValueError: pass
+    return _inspect_result(True, "valid", "RECEIPT_VALID", f"jstack: 已签发 tree receipt ({rtree[:12]}) -> {lp}", receipt=ldoc, stale_24h=stale_24h, current_tree=ctree)
+def _check_verify_cache(repo: Path, rdir: Path, pre: str, ldata: dict[str, object] | None, extra: Iterable[str], sessions_dir: Path | None):
+    cnames = [c for c, _ in _mandatory_commands(repo, ldata, extra)[0]]
+    res = inspect_receipt(repo, pre_push=False, sessions_dir=sessions_dir, extra_commands=extra, _tree=pre, _lock=ldata)
+    if res["reason_code"] in ("RECEIPT_CORRUPT", "RECEIPT_BAD_SIGNATURE"): raise ContractError(str(res["message"]))
+    if res["ok"]: return 0, str(res["message"]), res["receipt"]
+    if res["state"] == "failed" and res["reason_code"] in ("VERIFY_FAILED", "RECEIPT_SUPERSEDED_BY_FAILURE"):
+        _, fdoc = _read_json_doc(rdir / "last-fail.json")
+        if fdoc and fdoc.get("cmds") == cnames: return 1, str(res["message"]), None
     return None
 def run_verify(repo: Path | str | None, *, extra_commands: Iterable[str] = (), sessions_dir: Path | None = None, mode: str = "wait", verify_required: bool = False) -> tuple[int, str, dict[str, object] | None]:
     wroot = resolve_worktree_root(repo); root, rdir = state_root_dir(sessions_dir), receipt_directory(wroot, sessions_dir); rdir.mkdir(parents=True, exist_ok=True)
@@ -261,29 +372,34 @@ def run_verify(repo: Path | str | None, *, extra_commands: Iterable[str] = (), s
         if verify_required and not has_cfg: raise ContractError("当前任务要求验证命令，请恢复 verify.command 后重新验证")
         if not cmds: return NO_COMMAND, "", None
         pre, lid, cnames = tree(wroot, warn_non_regular=True), ldata.get("lockId") if ldata else None, [c for c, _ in cmds]
-        if mode != "retry" and (hit := _check_verify_cache(rdir, root, pre, lid, cnames)) is not None: return hit
+        if mode != "retry" and (hit := _check_verify_cache(wroot, rdir, pre, ldata, extra_commands, sessions_dir)) is not None: return hit
         recs = []
+        _, prev_l = _read_json_doc(rdir / "latest.json"); _, prev_f = _read_json_doc(rdir / "last-fail.json")
+        prev_ns = max(_doc_ns(prev_l, rdir / "latest.json"), _doc_ns(prev_f, rdir / "last-fail.json"))
         for cmd, tmo in cmds:
             st, to, ms, tail = run_command(wroot, cmd, tmo)
             if st != 0:
                 ctail = re.sub(r"[\x00-\x1f\x7f]", " ", tail).strip()
                 msg = f"验证命令失败（{'超时' if to else f'退出码 {st}'}）：{cmd}" + (f"\n{ctail}" if ctail else "")
-                config.atomic_write(rdir / "last-fail.json", json.dumps({"treeSha": pre, "contractLockId": lid, "cmds": cnames, "cmd": cmd, "exitCode": st, "timedOut": to, "durationMs": ms, "outputTail": tail, "message": msg}, ensure_ascii=False) + "\n", mode=0o600)
+                fpay: dict[str, object] = {"schemaVersion": 2, "issuedNs": max(time.time_ns(), prev_ns + 1), "repoRoot": str(wroot), "treeSha": pre, "contractLockId": lid, "cmds": cnames, "cmd": cmd, "exitCode": st, "timedOut": to, "durationMs": ms, "outputTail": tail, "message": msg}
+                fpay["hmac"] = _sign_payload(fpay, root)
+                config.atomic_write(rdir / "last-fail.json", json.dumps(fpay, ensure_ascii=False) + "\n", mode=0o600)
                 return 1, msg, None
             recs.append({"cmd": cmd, "exitCode": 0, "durationMs": ms, "outputTail": "\n".join(tail.splitlines()[-15:])})
-        enforce_contract(wroot, sessions_dir)
+        post_ldata = enforce_contract(wroot, sessions_dir)
+        if (post_ldata.get("lockId") if post_ldata else None) != lid: raise ContractError("验证期间契约锁发生变化，请在当前契约下重新验证")
         if (post := tree(wroot, warn_non_regular=False)) != pre: raise ContractError("验证期间 Git 工作区发生变化，请在当前版本重新验证")
-        pay: dict[str, object] = {"schemaVersion": 2, "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "repoRoot": str(wroot), "treeSha": post, "contractLockId": lid, "commands": recs}
+        pay: dict[str, object] = {"schemaVersion": 2, "issuedNs": max(time.time_ns(), prev_ns + 1), "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "repoRoot": str(wroot), "treeSha": post, "contractLockId": lid, "commands": recs}
         pay["hmac"] = _sign_payload(pay, root); ser = json.dumps(pay, ensure_ascii=False, indent=2) + "\n"
         config.atomic_write(rdir / f"{post}.json", ser, mode=0o600); config.atomic_write(rdir / "latest.json", ser, mode=0o600); (rdir / "last-fail.json").unlink(missing_ok=True)
         return 0, f"jstack: 已签发 tree receipt ({post[:12]}) -> {rdir / 'latest.json'}", pay
 def run_verify_stop(repo: Path | str | None, *, sessions_dir: Path | None = None, verify_required: bool = False) -> tuple[int, str]:
-    wroot = resolve_worktree_root(repo); root, ldata = state_root_dir(sessions_dir), enforce_contract(wroot, sessions_dir)
+    wroot = resolve_worktree_root(repo); ldata = enforce_contract(wroot, sessions_dir)
     cmds, _, has_cfg = _mandatory_commands(wroot, ldata)
     if verify_required and not has_cfg: raise ContractError("当前任务要求验证命令，请恢复 verify.command 后重新验证")
     if not cmds: return NO_COMMAND, ""
     rdir = receipt_directory(wroot, sessions_dir)
-    if ((rdir / "latest.json").is_file() or (rdir / "last-fail.json").is_file()) and (hit := _check_verify_cache(rdir, root, tree(wroot, warn_non_regular=False), ldata.get("lockId") if ldata else None, [c for c, _ in cmds])) is not None:
+    if ((rdir / "latest.json").is_file() or (rdir / "last-fail.json").is_file()) and (hit := _check_verify_cache(wroot, rdir, tree(wroot, warn_non_regular=False), ldata, (), sessions_dir)) is not None:
         return hit[0], hit[1]
     cmd = [sys.executable, "-IB", __file__, "_verify-worker", "--repo", str(wroot)] + (["--sessions-dir", str(sessions_dir)] if sessions_dir else []) + (["--verify-required"] if verify_required else [])
     with tempfile.TemporaryFile() as fb:
@@ -297,50 +413,69 @@ def verify_and_issue(repo: Path | str | None, extra_commands: list[str] | None =
     if rc != 0 or r is None: raise ContractError(msg or "验证命令失败")
     return receipt_directory(resolve_worktree_root(repo), sessions_dir) / "latest.json", r
 def check_receipt(repo: Path | str | None, *, pre_push: bool = False, stdin_lines: Iterable[str] | None = None, sessions_dir: Path | None = None) -> dict[str, object] | None:
-    wroot = resolve_worktree_root(repo); root, ldata = state_root_dir(sessions_dir), enforce_contract(wroot, sessions_dir)
-    _, req_cmds, _ = _mandatory_commands(wroot, ldata); pushed = []
-    if pre_push:
-        for line in list(sys.stdin if stdin_lines is None else stdin_lines):
-            p = line.strip().split()
-            if len(p) == 4 and p[1] not in ZERO_OIDS and not p[0].startswith("refs/tags/") and not p[2].startswith("refs/tags/"): pushed.append(p[1])
-        if not pushed: return None
-    lp = receipt_directory(wroot, sessions_dir) / "latest.json"
-    if not lp.is_file(): raise ContractError("缺少树哈希验证回执；请先运行 `jstack verify`")
-    try: r = json.loads(lp.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError): raise ContractError("验证回执文件损坏") from None
-    if not isinstance(r, dict) or not _verify_signed(r, root): raise ContractError("验证回执 HMAC 签名无效（疑似被篡改）")
-    if not (rtree := str(r.get("treeSha") or "")): raise ContractError("验证回执缺少 treeSha")
-    if miss := sorted(req_cmds - {it.get("cmd") for it in (r.get("commands") or []) if isinstance(it, dict) and it.get("exitCode") == 0 and isinstance(it.get("cmd"), str)}):
-        raise ContractError(f"验证回执缺少必检命令：{', '.join(miss)}")
-    if (ctree := tree(wroot, warn_non_regular=False)) != rtree:
-        raise ContractError(f"工作区内容在最后一次验证后已变动（receipt={rtree[:12]} != current={ctree[:12]}）；请重跑 `jstack verify`")
-    for sha in pushed:
-        if (ptree := os.fsdecode(_run_git(wroot, "rev-parse", f"{sha}^{{tree}}").stdout).strip()) != rtree:
-            raise ContractError(f"待推送提交 {sha[:12]} 的树摘要（{ptree[:12]}）与已验证工作树（{rtree[:12]}）不一致；请先提交最新改动或重新验证")
-    if isinstance(ts := r.get("timestamp"), str) and ts:
-        try:
-            if time.time() - float(calendar.timegm(time.strptime(ts, "%Y-%m-%dT%H:%M:%SZ"))) > STALE_HINT_SECONDS:
-                print("jstack: 提示——当前 tree receipt 生成已超过 24 小时（内容树哈希仍匹配）", file=sys.stderr)
-        except ValueError: pass
-    return r
+    res = inspect_receipt(repo, pre_push=pre_push, stdin_lines=stdin_lines, sessions_dir=sessions_dir)
+    if not res["ok"]: raise ContractError(str(res["message"]))
+    if res.get("stale_24h"): print("jstack: 提示——当前 tree receipt 生成已超过 24 小时（内容树哈希仍匹配）", file=sys.stderr)
+    return None if res["state"] == "skipped" else res["receipt"]  # type: ignore[return-value]
+def _resolve_pre_push_hook_path(wroot: Path) -> tuple[Path, str]:
+    p = _run_git(wroot, "config", "--show-scope", "--path", "--get", "core.hooksPath", check=False)
+    if p.returncode == 0 and p.stdout.strip():
+        raw = os.fsdecode(p.stdout).strip()
+        scope, val = raw.split("\t", 1) if "\t" in raw else ("local", raw)
+        hp = Path(val)
+        return (hp if hp.is_absolute() else (wroot / hp)).resolve(strict=False) / "pre-push", scope
+    return resolve_git_common_dir(wroot) / "hooks/pre-push", "default"
+def _hook_snippet(*, standalone: bool) -> str:
+    quoted = str(Path(__file__).resolve()).replace("'", "'\"'\"'")
+    if standalone:
+        return f"#!/usr/bin/env bash\n{MANAGED_HOOK_TAG}\nset -eu\n{BEGIN_MARKER}\nwt_root=$(git rev-parse --show-toplevel)\nvendor_script=\"$wt_root/.jstack/vendor/plugins/flow/skills/route/contract.py\"\nfallback_script='{quoted}'\nif [ -f \"$vendor_script\" ]; then\n  exec python3 -sEB \"$vendor_script\" check-receipt --repo \"$wt_root\" --pre-push\nfi\nexec python3 -sEB \"$fallback_script\" check-receipt --repo \"$wt_root\" --pre-push\n{END_MARKER}\n"
+    return (
+        f"{BEGIN_MARKER}\n_jstack_wt=$(git rev-parse --show-toplevel) || exit 1\n"
+        f"_jstack_vs=\"$_jstack_wt/.jstack/vendor/plugins/flow/skills/route/contract.py\"\n_jstack_fs='{quoted}'\n"
+        "_jstack_in=$(mktemp \"${TMPDIR:-/tmp}/jstack-prepush.XXXXXX\") || exit 1\n"
+        "cat >\"$_jstack_in\" || { rm -f \"$_jstack_in\"; exit 1; }\n_jstack_rc=0\n"
+        "if [ -f \"$_jstack_vs\" ]; then\n  python3 -sEB \"$_jstack_vs\" check-receipt --repo \"$_jstack_wt\" --pre-push <\"$_jstack_in\" || _jstack_rc=$?\n"
+        "else\n  python3 -sEB \"$_jstack_fs\" check-receipt --repo \"$_jstack_wt\" --pre-push <\"$_jstack_in\" || _jstack_rc=$?\nfi\n"
+        "if [ \"$_jstack_rc\" -ne 0 ]; then rm -f \"$_jstack_in\"; exit \"$_jstack_rc\"; fi\n"
+        "exec <\"$_jstack_in\"; rm -f \"$_jstack_in\"\nunset _jstack_wt _jstack_vs _jstack_fs _jstack_in _jstack_rc\n"
+        f"{END_MARKER}\n"
+    )
+def _strip_hook_block(text: str) -> str:
+    return re.sub(r"(?ms)^" + re.escape(BEGIN_MARKER) + r"\r?\n.*?^" + re.escape(END_MARKER) + r"\r?\n?", "", text, count=1)
 def _pre_push_hook(repo: Path | str | None, action: str) -> str:
-    hp = resolve_git_common_dir(resolve_worktree_root(repo)) / "hooks/pre-push"
+    wroot = resolve_worktree_root(repo); hp, scope = _resolve_pre_push_hook_path(wroot)
     if action == "status":
-        if not hp.exists(): return "uninstalled"
+        if scope in ("global", "system") or not hp.exists(): return "unmanaged" if scope in ("global", "system") else "uninstalled"
+        if hp.is_symlink(): return "unmanaged"
         c = hp.read_text(encoding="utf-8", errors="replace"); return "installed" if (BEGIN_MARKER in c and END_MARKER in c) else "unmanaged"
     _require_main_session()
+    if scope in ("global", "system"): raise ContractError(f"检测到 {scope} 级 core.hooksPath（{hp}），jstack 拒绝修改全局 Git hooks 配置")
     if hp.is_symlink(): raise ContractError(f"pre-push hook 不能是符号链接：{hp}")
     if action == "uninstall":
         if not hp.exists(): return "jstack: 未安装 pre-push 门禁"
-        if BEGIN_MARKER not in (c := hp.read_text(encoding="utf-8", errors="replace")) or END_MARKER not in c: raise ContractError(f"pre-push hook 非 jstack 管理，拒绝移除：{hp}")
-        hp.unlink(); return "jstack: 已卸载 jstack pre-push 门禁"
-    quoted = str(Path(__file__).resolve()).replace("'", "'\"'\"'")
-    exp = f"#!/usr/bin/env bash\nset -eu\n{BEGIN_MARKER}\nwt_root=$(git rev-parse --show-toplevel)\nvendor_script=\"$wt_root/.jstack/vendor/plugins/flow/skills/route/contract.py\"\nfallback_script='{quoted}'\nif [ -f \"$vendor_script\" ]; then\n  exec python3 -sEB \"$vendor_script\" check-receipt --repo \"$wt_root\" --pre-push\nfi\nexec python3 -sEB \"$fallback_script\" check-receipt --repo \"$wt_root\" --pre-push\n{END_MARKER}\n"
-    if hp.exists():
         c = hp.read_text(encoding="utf-8", errors="replace")
-        if BEGIN_MARKER not in c or END_MARKER not in c: raise ContractError(f"已存在非 jstack 管理的 pre-push hook：{hp}；请先备份或手动集成")
-        if c == exp: os.chmod(hp, 0o755); return f"jstack: 已安装 pre-push 门禁 -> {hp}"
-    config.atomic_write(hp, exp, mode=0o755); return f"jstack: 已安装 pre-push 门禁 -> {hp}"
+        if BEGIN_MARKER not in c or END_MARKER not in c: raise ContractError(f"pre-push hook 非 jstack 管理，拒绝移除：{hp}")
+        rem = _strip_hook_block(c)
+        if not rem.strip() or MANAGED_HOOK_TAG in rem.splitlines(): hp.unlink()
+        else: config.atomic_write(hp, rem, mode=stat.S_IMODE(hp.stat().st_mode))
+        return "jstack: 已卸载 jstack pre-push 门禁"
+    if hp.exists():
+        try: c = hp.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError): raise ContractError(f"已存在非 jstack 管理的 pre-push hook：{hp}；无法安全组合，保持原状") from None
+        has_b, has_e = BEGIN_MARKER in c, END_MARKER in c
+        if has_b != has_e: raise ContractError(f"pre-push hook 的 jstack 标记不完整：{hp}")
+        orig_mode = stat.S_IMODE(hp.stat().st_mode) | 0o755
+        if has_b:
+            is_standalone = MANAGED_HOOK_TAG in c.splitlines()
+            exp = _hook_snippet(standalone=True) if is_standalone else re.sub(r"(?ms)^" + re.escape(BEGIN_MARKER) + r"\r?\n.*?^" + re.escape(END_MARKER) + r"\r?\n?", lambda _m: _hook_snippet(standalone=False), c, count=1)
+            if c == exp: os.chmod(hp, orig_mode); return f"jstack: 已安装 pre-push 门禁 -> {hp}"
+            config.atomic_write(hp, exp, mode=orig_mode); return f"jstack: 已安装 pre-push 门禁 -> {hp}"
+        first, sep, rest = c.partition("\n")
+        if not POSIX_SHEBANG_RE.fullmatch(first.rstrip("\r")):
+            raise ContractError(f"已存在非 jstack 管理的 pre-push hook：{hp}；仅支持 POSIX sh/bash hook 安全组合")
+        composed = first + (sep or "\n") + _hook_snippet(standalone=False) + rest
+        config.atomic_write(hp, composed, mode=orig_mode); return f"jstack: 已与已有 pre-push hook 安全组合 -> {hp}"
+    config.atomic_write(hp, _hook_snippet(standalone=True), mode=0o755); return f"jstack: 已安装 pre-push 门禁 -> {hp}"
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="contract.py", description="jstack 仓外契约锁与树哈希回执门禁"); sub = p.add_subparsers(dest="top", required=True)
     csub = sub.add_parser("contract", help="管理仓外契约锁与范围校验").add_subparsers(dest="action", required=True)
@@ -348,7 +483,7 @@ def main(argv: list[str] | None = None) -> int:
     for act in ("unlock", "check"): csub.add_parser(act).add_argument("--repo", default="")
     pcs = csub.add_parser("status"); pcs.add_argument("--repo", default=""); pcs.add_argument("--json", action="store_true")
     pv = sub.add_parser("verify"); pv.add_argument("--repo", default=""); pv.add_argument("--retry", action="store_true"); pv.add_argument("cmd", nargs=argparse.REMAINDER)
-    pcr = sub.add_parser("check-receipt"); pcr.add_argument("--repo", default=""); pcr.add_argument("--pre-push", action="store_true")
+    pcr = sub.add_parser("check-receipt"); pcr.add_argument("--repo", default=""); pcr.add_argument("--pre-push", action="store_true"); pcr.add_argument("--json", action="store_true")
     psub = sub.add_parser("pre-push").add_subparsers(dest="action", required=True)
     for act in ("install", "uninstall", "status"): psub.add_parser(act).add_argument("--repo", default="")
     sub.add_parser("tree").add_argument("repo")
@@ -375,7 +510,11 @@ def main(argv: list[str] | None = None) -> int:
             if msg and rc != 0: print(msg)
             return rc
         elif args.top == "tree": print(tree(Path(args.repo).resolve()))
-        elif args.top == "check-receipt": res = check_receipt(args.repo or None, pre_push=args.pre_push); print("jstack: pre-push 门禁放行（无分支树变更）" if res is None else f"jstack: tree receipt 校验通过 ({str(res['treeSha'])[:12]})")
+        elif args.top == "check-receipt":
+            if args.json:
+                res = inspect_receipt(args.repo or None, pre_push=args.pre_push, check_running=True)
+                print(json.dumps(res, ensure_ascii=False)); return 0 if res["ok"] else 1
+            res = check_receipt(args.repo or None, pre_push=args.pre_push); print("jstack: pre-push 门禁放行（无分支树变更）" if res is None else f"jstack: tree receipt 校验通过 ({str(res['treeSha'])[:12]})")
         elif args.top == "pre-push": print(_pre_push_hook(args.repo or None, args.action))
         return 0
     except ContractError as exc: print(f"jstack: {exc}", file=sys.stderr); return 1

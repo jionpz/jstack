@@ -389,13 +389,134 @@ assert.equal(rows[0].cwd, "/tmp/pe"); assert.ok(rows.some(r => r.cwd === "/tmp/o
         self.assertEqual(run_cmd([str(JSTACK), "verify", "--repo", str(wt)], env=self.env).returncode, 0)
         self.assertEqual(run_cmd(["git", "-C", str(wt), "push", "origin", "feat/wt"], env=self.env).returncode, 0)
         self.assertEqual(run_cmd([str(JSTACK), "pre-push", "uninstall", "--repo", str(rp)], env=self.env).returncode, 0)
-        (rp / ".git/hooks/pre-push").write_text("#!/bin/sh\nexit 0\n")
+        (rp / ".git/hooks/pre-push").write_text("#!/usr/bin/env python3\nimport sys\nsys.exit(0)\n")
         self.assertIn("非 jstack 管理", run_cmd([str(JSTACK), "pre-push", "install", "--repo", str(rp)], env=self.env).stderr)
 
         td_c = self.base / "tmp-clean"; td_c.mkdir()
         for sub in ("contract", "verify", "check-receipt", "pre-push"):
             self.assertEqual(run_cmd([str(JSTACK), sub, "--help"], env={**self.env, "TMPDIR": str(td_c)}).returncode, 0)
             self.assertEqual(list(td_c.iterdir()), [])
+
+    def test_receipt_binding_recovery_isolation_and_hooks(self) -> None:
+        contract = self.contract
+        r = self._init_repo("rc-bind")
+        rem = self.base / "rc-bind.git"; run_cmd(["git", "clone", "-q", "--bare", str(r), str(rem)], env=self.env)
+        run_cmd(["git", "-C", str(r), "remote", "add", "origin", str(rem)], env=self.env)
+        (r / ".jstack").mkdir(); (r / ".jstack/config.json").write_text('{"verify":{"command":"python3 -c \\"import os,sys; sys.exit(1 if os.path.exists(\'fail.flag\') else 0)\\""}}\n')
+        c1, c2 = r / ".jstack/c1.md", r / ".jstack/c2.md"
+        c1.write_text('---\nallowed_globs:\n  - "src/**"\n  - "fail.flag"\n---\n')
+        c2.write_text('---\nallowed_globs:\n  - "src/**"\n  - "fail.flag"\n---\n')
+        run_cmd(["git", "-C", str(r), "add", "."], env=self.env); run_cmd(["git", "-C", str(r), "commit", "-qm", "init"], env=self.env)
+        run_cmd(["git", "-C", str(r), "push", "-q", "origin", "main"], env=self.env)
+
+        old_s = os.environ.get("JSTACK_STATE_DIR"); os.environ["JSTACK_STATE_DIR"] = str(self.state_dir)
+        try:
+            # 1. Real index bytes and .git/objects set unchanged by tree() & inspect_receipt()
+            idx_before = (r / ".git/index").read_bytes()
+            objs_before = {p.relative_to(r / ".git/objects").as_posix() for p in (r / ".git/objects").rglob("*") if p.is_file()}
+            t0 = time.monotonic(); t_sha = contract.tree(r); t_ms = (time.monotonic() - t0) * 1000
+            self.assertEqual(len(t_sha), 40)
+            self.assertGreaterEqual(t_ms, 0.0)
+            self.assertEqual((r / ".git/index").read_bytes(), idx_before)
+            self.assertEqual({p.relative_to(r / ".git/objects").as_posix() for p in (r / ".git/objects").rglob("*") if p.is_file()}, objs_before)
+
+            # 2. Lock swap & unlock invalidate receipt
+            contract.lock_contract(r, c1)
+            self.assertEqual(run_cmd([str(JSTACK), "verify", "--repo", str(r)], env=self.env).returncode, 0)
+            self.assertEqual(json.loads(run_cmd([str(JSTACK), "check-receipt", "--repo", str(r), "--json"], env=self.env).stdout)["reason_code"], "RECEIPT_VALID")
+            contract.lock_contract(r, c2)
+            self.assertEqual(json.loads(run_cmd([str(JSTACK), "check-receipt", "--repo", str(r), "--json"], env=self.env).stdout)["reason_code"], "RECEIPT_LOCK_MISMATCH")
+            self.assertEqual(run_cmd([str(JSTACK), "verify", "--repo", str(r)], env=self.env).returncode, 0)
+            contract.unlock_contract(r)
+            self.assertEqual(json.loads(run_cmd([str(JSTACK), "check-receipt", "--repo", str(r), "--json"], env=self.env).stdout)["reason_code"], "RECEIPT_LOCK_MISMATCH")
+
+            # 3. Required check change invalidates receipt; same-tree retry fail supersedes old latest.json; retry pass recovers
+            self.assertEqual(run_cmd([str(JSTACK), "verify", "--repo", str(r)], env=self.env).returncode, 0)
+            (r / ".jstack/config.json").write_text('{"verify":{"command":"python3 -c \\"import os,sys; sys.exit(1 if os.path.exists(\'fail.flag\') else 0)\\""}}\n')
+            # Same command still valid; change verify command -> RECEIPT_COMMANDS_MISSING
+            (r / ".jstack/config.json").write_text('{"verify":{"command":"python3 -c \\"import os,sys; sys.exit(1 if os.path.exists(\'fail.flag\') else 0)\\" # v2"}}\n')
+            self.assertEqual(json.loads(run_cmd([str(JSTACK), "check-receipt", "--repo", str(r), "--json"], env=self.env).stdout)["reason_code"], "RECEIPT_COMMANDS_MISSING")
+            self.assertEqual(run_cmd([str(JSTACK), "verify", "--repo", str(r)], env=self.env).returncode, 0)
+            # Same-tree transient failure via --retry with a separate trigger file outside git (or toggle via env!)
+            (r / ".jstack/config.json").write_text('{"verify":{"command":"python3 -c \\"import os,sys; sys.exit(1 if os.environ.get(\'FAIL_TRANSIENT\')==\'1\' else 0)\\""}}\n')
+            run_cmd(["git", "-C", str(r), "commit", "-am", "transient-cmd"], env=self.env)
+            self.assertEqual(run_cmd([str(JSTACK), "verify", "--repo", str(r)], env=self.env).returncode, 0)
+            self.assertNotEqual(run_cmd([str(JSTACK), "verify", "--retry", "--repo", str(r)], env={**self.env, "FAIL_TRANSIENT": "1"}).returncode, 0)
+            sup = json.loads(run_cmd([str(JSTACK), "check-receipt", "--repo", str(r), "--json"], env=self.env).stdout)
+            self.assertEqual((sup["ok"], sup["reason_code"]), (False, "RECEIPT_SUPERSEDED_BY_FAILURE"))
+            self.assertEqual(run_cmd([str(JSTACK), "verify", "--retry", "--repo", str(r)], env=self.env).returncode, 0)
+            self.assertEqual(json.loads(run_cmd([str(JSTACK), "check-receipt", "--repo", str(r), "--json"], env=self.env).stdout)["reason_code"], "RECEIPT_VALID")
+
+            # 4. Mid-verify tree drift & mid-verify lock change fail without issuing receipt
+            (r / ".jstack/config.json").write_text('{"verify":{"command":"python3 -c \\"open(\'src/a/drift.py\',\'w\').write(\'d=1\')\\""}}\n')
+            run_cmd(["git", "-C", str(r), "commit", "-am", "drift-cmd"], env=self.env)
+            drift_res = run_cmd([str(JSTACK), "verify", "--repo", str(r)], env=self.env)
+            self.assertNotEqual(drift_res.returncode, 0); self.assertIn("变化", drift_res.stderr)
+            (r / "src/a/drift.py").unlink(missing_ok=True)
+            (r / ".jstack/config.json").write_text('{"verify":{"command":"true"}}\n'); run_cmd(["git", "-C", str(r), "commit", "-am", "true-cmd"], env=self.env)
+
+            # 5. Cross-worktree copied receipt rejected & sparse checkout + untracked + verify->commit->push
+            wt2 = self.base / "wt-cross"; run_cmd(["git", "-C", str(r), "worktree", "add", "-q", str(wt2), "-b", "feat/cross"], env=self.env)
+            self.assertEqual(run_cmd([str(JSTACK), "verify", "--repo", str(r)], env=self.env).returncode, 0)
+            rd1, rd2 = contract.receipt_directory(r, self.state_dir), contract.receipt_directory(wt2, self.state_dir)
+            rd2.mkdir(parents=True, exist_ok=True); shutil.copy2(rd1 / "latest.json", rd2 / "latest.json")
+            self.assertEqual(json.loads(run_cmd([str(JSTACK), "check-receipt", "--repo", str(wt2), "--json"], env=self.env).stdout)["reason_code"], "RECEIPT_WORKTREE_MISMATCH")
+
+            sp = self._init_repo("sparse-r")
+            run_cmd(["git", "-C", str(sp), "sparse-checkout", "init", "--cone"], env=self.env)
+            run_cmd(["git", "-C", str(sp), "sparse-checkout", "set", "src/a"], env=self.env)
+            (sp / "src/a/untracked.py").write_text("u = 1\n")
+            st1 = contract.tree(sp)
+            self.assertEqual(len(st1), 40)
+            self.assertFalse((sp / "api/spec.yaml").exists())
+
+            # 6. Pre-push: existing composable hook + custom hooksPath + global hooksPath refusal + multi-ref/tag/delete/no-op
+            hp_dir = self.base / "local-hooks"; hp_dir.mkdir(); user_hook = hp_dir / "pre-push"
+            user_log = self.base / "user_hook.log"
+            orig_hook = f"#!/bin/sh\ncat > {str(user_log)!r}\nexit 0\n"
+            user_hook.write_text(orig_hook); user_hook.chmod(0o750)
+            run_cmd(["git", "-C", str(r), "config", "--local", "core.hooksPath", "../local-hooks"], env=self.env)
+            self.assertEqual(run_cmd([str(JSTACK), "pre-push", "install", "--repo", str(r)], env=self.env).returncode, 0)
+            self.assertEqual(run_cmd([str(JSTACK), "pre-push", "status", "--repo", str(r)], env=self.env).stdout.strip(), "installed")
+            self.assertEqual(stat.S_IMODE(user_hook.stat().st_mode), 0o755)
+            # Multi-ref: one verified commit + one unverified commit -> blocked; tag/delete/no-op -> allowed
+            (r / "src/a/one.py").write_text("x=9\n"); run_cmd(["git", "-C", str(r), "commit", "-am", "ok1"], env=self.env)
+            ok_sha = run_cmd(["git", "-C", str(r), "rev-parse", "HEAD"], env=self.env).stdout.strip()
+            self.assertEqual(run_cmd([str(JSTACK), "verify", "--repo", str(r)], env=self.env).returncode, 0)
+            run_cmd(["git", "-C", str(r), "checkout", "-qb", "feat/multi"], env=self.env)
+            (r / "src/a/one.py").write_text("x=10\n"); run_cmd(["git", "-C", str(r), "commit", "-am", "bad2"], env=self.env)
+            bad_sha = run_cmd(["git", "-C", str(r), "rev-parse", "HEAD"], env=self.env).stdout.strip()
+            run_cmd(["git", "-C", str(r), "checkout", "-q", "main"], env=self.env)
+            self.assertEqual(run_cmd([str(JSTACK), "verify", "--repo", str(r)], env=self.env).returncode, 0)
+            self.assertEqual(contract.inspect_receipt(r, pre_push=True, stdin_lines=[f"refs/tags/v1 {bad_sha} refs/tags/v1 {'0'*40}\n"])["reason_code"], "PRE_PUSH_NO_BRANCH_CHANGES")
+            self.assertEqual(contract.inspect_receipt(r, pre_push=True, stdin_lines=[f"(delete) {'0'*40} refs/heads/old {bad_sha}\n"])["reason_code"], "PRE_PUSH_NO_BRANCH_CHANGES")
+            self.assertEqual(contract.inspect_receipt(r, pre_push=True, stdin_lines=[f"refs/heads/main {bad_sha} refs/heads/main {bad_sha}\n"])["reason_code"], "PRE_PUSH_NO_BRANCH_CHANGES")
+            multi = contract.inspect_receipt(r, pre_push=True, stdin_lines=[f"refs/heads/main {ok_sha} refs/heads/main {'0'*40}\n", f"refs/heads/feat/multi {bad_sha} refs/heads/feat/multi {'0'*40}\n"])
+            self.assertEqual((multi["ok"], multi["reason_code"]), (False, "PUSH_TREE_MISMATCH"))
+            # Real push triggers jstack check AND chains user_hook with exact stdin!
+            self.assertEqual(run_cmd(["git", "-C", str(r), "push", "origin", "main"], env=self.env).returncode, 0)
+            self.assertIn(ok_sha, user_log.read_text())
+            # User hook non-zero exit code preserved!
+            user_hook.write_text(user_hook.read_text().replace("exit 0", "exit 42"))
+            (r / "src/a/one.py").write_text("x=11\n"); run_cmd(["git", "-C", str(r), "commit", "-am", "ok2"], env=self.env)
+            self.assertEqual(run_cmd([str(JSTACK), "verify", "--repo", str(r)], env=self.env).returncode, 0)
+            push_42 = run_cmd(["git", "-C", str(r), "push", "origin", "main"], env=self.env)
+            self.assertNotEqual(push_42.returncode, 0)
+            # Uninstall restores exact user hook without jstack markers
+            user_hook.write_text(user_hook.read_text().replace("exit 42", "exit 0"))
+            self.assertEqual(run_cmd([str(JSTACK), "pre-push", "uninstall", "--repo", str(r)], env=self.env).returncode, 0)
+            self.assertEqual(user_hook.read_text(), orig_hook)
+            # Global core.hooksPath refused without modifying global config
+            gcfg = self.base / "global.gitconfig"; gh_dir = self.base / "global-hooks"; gh_dir.mkdir()
+            g_env = {**self.env, "GIT_CONFIG_GLOBAL": str(gcfg)}
+            run_cmd(["git", "config", "--global", "core.hooksPath", str(gh_dir)], env=g_env)
+            r_glob = self._init_repo("r-glob")
+            g_res = run_cmd([str(JSTACK), "pre-push", "install", "--repo", str(r_glob)], env=g_env)
+            self.assertNotEqual(g_res.returncode, 0); self.assertIn("拒绝修改全局", g_res.stderr)
+            self.assertFalse((gh_dir / "pre-push").exists())
+        finally:
+            if old_s is None: os.environ.pop("JSTACK_STATE_DIR", None)
+            else: os.environ["JSTACK_STATE_DIR"] = old_s
 
 
 if __name__ == "__main__":

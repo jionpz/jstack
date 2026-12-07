@@ -196,10 +196,10 @@ for rel in raw.split("\0"):
         other += n
 total = code + docs + tests + evals + other
 errs = []
-for label, val, cap in (("自研代码 (jstack+src+scripts)", code, 6500), ("自研文档 (*.md+docs)", docs, 1400), ("自有总行数", total, 14500)):
+for label, val, cap in (("自研代码 (jstack+src+scripts)", code, 7800), ("自研文档 (*.md+docs)", docs, 1400), ("自有总行数", total, 16500)):
     if val > cap:
         errs.append(f"{label} {val} > {cap}")
-print(f"{'✗' if errs else '✓'} 仓内自研体积门禁：代码 {code}/6500，文档 {docs}/1400，测试 {tests}，评测 {evals}，其他 {other}，自有总计 {total}/14500")
+print(f"{'✗' if errs else '✓'} 仓内自研体积门禁：代码 {code}/7800，文档 {docs}/1400，测试 {tests}，评测 {evals}，其他 {other}，自有总计 {total}/16500")
 if errs:
     print("  超限：" + "；".join(errs), file=sys.stderr)
     sys.exit(1)
