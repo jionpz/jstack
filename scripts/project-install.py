@@ -11,12 +11,13 @@ ENTRY_SKILLS = {
     "full": {"flow": ("route", "archive"), "pstack": ("poteto-mode",), "spec": ("grill-with-docs", "to-spec", "to-tickets", "wayfinder", "handoff", "setup-matt-pocock-skills")},
 }
 HARNESS_SPECS = {
-    "claude-code": {"skills_dir": ".claude/skills", "instructions": ".claude/rules/jstack-route.md", "agents_dir": ".claude/agents", "agent_ext": ".md", "hooks": ".claude/settings.json"},
-    "pi": {"skills_dir": ".agents/skills", "instructions": "AGENTS.md", "agents_dir": ".agents/agents", "agent_ext": ".md", "ext": ".pi/extensions/jstack-flow-gates.ts"},
-    "omp": {"skills_dir": ".agents/skills", "instructions": "AGENTS.md", "agents_dir": ".omp/agents", "agent_ext": ".md", "ext": ".omp/extensions/jstack-flow-gates.ts"},
-    "cursor": {"skills_dir": ".agents/skills", "instructions": "AGENTS.md", "agents_dir": ".cursor/agents", "agent_ext": ".md", "hooks": ".cursor/hooks.json"},
-    "codex": {"skills_dir": ".agents/skills", "instructions": "AGENTS.md", "agents_dir": ".codex/agents", "agent_ext": ".toml", "hooks": ".codex/hooks.json"},
+    "claude-code": {"skills_dir": ".claude/skills", "instructions": ".claude/rules/jstack-route.md", "agents_dir": ".claude/agents", "agent_ext": ".md", "hooks": ".claude/settings.json", "mcp_file": ".mcp.json", "settings_file": ".claude/settings.json", "mcp_env": "${VAR}"},
+    "pi": {"skills_dir": ".agents/skills", "instructions": "AGENTS.md", "agents_dir": ".agents/agents", "agent_ext": ".md", "ext": ".pi/extensions/jstack-flow-gates.ts", "mcp_file": None, "settings_file": ".pi/settings.json", "mcp_env": ""},
+    "omp": {"skills_dir": ".agents/skills", "instructions": "AGENTS.md", "agents_dir": ".omp/agents", "agent_ext": ".md", "ext": ".omp/extensions/jstack-flow-gates.ts", "mcp_file": None, "settings_file": None, "mcp_env": ""},
+    "cursor": {"skills_dir": ".agents/skills", "instructions": "AGENTS.md", "agents_dir": ".cursor/agents", "agent_ext": ".md", "hooks": ".cursor/hooks.json", "mcp_file": ".cursor/mcp.json", "settings_file": None, "mcp_env": "${env:VAR}"},
+    "codex": {"skills_dir": ".agents/skills", "instructions": "AGENTS.md", "agents_dir": ".codex/agents", "agent_ext": ".toml", "hooks": ".codex/hooks.json", "mcp_file": None, "settings_file": None, "mcp_env": ""},
 }
+MCP_FILES = {".mcp.json", ".cursor/mcp.json"}
 AGENTS = ("poteto-agent", "comment-sicko")
 NON_ROUTE_SKILL_RE = re.compile(r"\.(?:claude|agents)/skills/(?!route$)[^/]+")
 VENDOR_SKILL_TARGET_RE = re.compile(r"\.\./\.\./\.jstack/vendor/plugins/(pstack|spec|flow)/skills/(?:engineering/|productivity/)?(?P<name>[^/]+)")
@@ -129,6 +130,89 @@ def full_inventory() -> dict[str, set[str]]:
     inv["pi"].add(PI_SETTINGS)
     return inv
 
+def _repo_capabilities(repo: Path, source_root: Path | None = None) -> dict[str, list[dict[str, object]]]:
+    cfg_p = (source_root or Path(__file__).resolve().parent.parent) / "src/flow/skills/route/config.py"
+    if not cfg_p.is_file() or not (repo / ".jstack/config.json").is_file():
+        return {k: [] for k in ("skills", "agents", "mcp", "settings")}
+    import importlib.util  # noqa: PLC0415
+    spec = importlib.util.spec_from_file_location("_jstack_route_config", cfg_p)
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
+    try: return mod.capabilities_settings(repo)
+    except ValueError as exc: raise ProjectError(str(exc)) from exc
+
+def _capability_plan(harnesses: list[str], caps: dict[str, list[dict[str, object]]]) -> dict[str, object]:
+    c_skills: dict[str, str] = {}
+    c_agents: dict[str, tuple[str, str, str]] = {}
+    mcp_srv: dict[str, dict[str, dict[str, object]]] = {}
+    m_set: dict[str, dict[str, object]] = {}
+    h_extra: dict[str, set[str]] = {h: set() for h in HARNESSES}
+    records: list[dict[str, object]] = []
+    unsup: list[tuple[str, str, str]] = []
+    for c in caps.get("skills", []):
+        ths = [h for h in harnesses if not c.get("harnesses") or h in c["harnesses"]]  # type: ignore[operator]
+        paths: list[str] = []
+        if c["enabled"]:
+            for h in ths:
+                p = f"{HARNESS_SPECS[h]['skills_dir']}/{c['id']}"
+                h_extra[h].add(p); c_skills[p] = str(c["source"])
+                if p not in paths: paths.append(p)
+        records.append({"id": c["id"], "kind": "skill", "source": c["source"], "scope": "project", "enabled": c["enabled"], "harnesses": ths, "paths": paths, "unsupported": []})
+    for c in caps.get("agents", []):
+        ths = [h for h in harnesses if not c.get("harnesses") or h in c["harnesses"]]  # type: ignore[operator]
+        paths = []
+        if c["enabled"]:
+            for h in ths:
+                sp = HARNESS_SPECS[h]
+                p = f"{sp['agents_dir']}/{c['id']}{sp['agent_ext']}"
+                h_extra[h].add(p); c_agents[p] = (h, str(c["id"]), str(c["source"]))
+                if p not in paths: paths.append(p)
+        records.append({"id": c["id"], "kind": "agent", "source": c["source"], "scope": "project", "enabled": c["enabled"], "harnesses": ths, "paths": paths, "unsupported": []})
+    for c in caps.get("mcp", []):
+        ths = [h for h in harnesses if not c.get("harnesses") or h in c["harnesses"]]  # type: ignore[operator]
+        paths, us, sup = [], [], []
+        if c["enabled"]:
+            for h in ths:
+                sp = HARNESS_SPECS[h]; mf = sp["mcp_file"]
+                if not mf: us.append(h); unsup.append((str(c["id"]), "mcp", h)); continue
+                sup.append(h); h_extra[h].add(mf)
+                sobj: dict[str, object] = {"command": c["command"], "args": list(c["args"])}  # type: ignore[arg-type]
+                if c.get("env_refs"): sobj["env"] = {v: str(sp["mcp_env"]).replace("VAR", v) for v in c["env_refs"]}  # type: ignore[attr-defined]
+                mcp_srv.setdefault(mf, {})[str(c["id"])] = sobj
+                if mf not in paths: paths.append(mf)
+        records.append({"id": c["id"], "kind": "mcp", "source": c["command"], "scope": "project", "enabled": c["enabled"], "harnesses": sup if c["enabled"] else ths, "paths": paths, "unsupported": us})
+    for c in caps.get("settings", []):
+        h = str(c["harness"])
+        if h not in harnesses: continue
+        sp = HARNESS_SPECS[h]; sf = sp["settings_file"]
+        paths, us = [], []
+        if c["enabled"]:
+            if not sf: us.append(h); unsup.append((str(c["id"]), "settings", h))
+            else:
+                h_extra[h].add(sf); m_set.setdefault(sf, {})[str(c["key"])] = c["value"]; paths.append(sf)
+        records.append({"id": c["id"], "kind": "settings", "source": f"{h}:{c['key']}", "scope": "project", "enabled": c["enabled"], "harnesses": [] if us else [h], "paths": paths, "unsupported": us})
+    return {"skills": c_skills, "agents": c_agents, "mcp": mcp_srv, "settings": m_set, "extra": h_extra, "records": records, "unsupported": unsup}
+
+def _lock_capability_maps(lock: dict[str, object]) -> tuple[dict[str, set[str]], dict[str, str], set[str]]:
+    extra: dict[str, set[str]] = {h: set() for h in HARNESSES}
+    custom_skills: dict[str, str] = {}
+    cap_paths: set[str] = set()
+    caps = lock.get("capabilities")
+    if not isinstance(caps, list): return extra, custom_skills, cap_paths
+    for c in caps:
+        if not isinstance(c, dict): continue
+        paths = [p for p in (c.get("paths") or []) if isinstance(p, str)]
+        hs = [h for h in (c.get("harnesses") or []) if h in extra]
+        cap_paths.update(paths)
+        for p in paths:
+            if c.get("kind") == "skill" and isinstance(c.get("source"), str): custom_skills[p] = str(c["source"])
+            if p in MCP_FILES:
+                for h in hs:
+                    if HARNESS_SPECS[h]["mcp_file"] == p: extra[h].add(p)
+            else:
+                for h in hs: extra[h].add(p)
+    return extra, custom_skills, cap_paths
+
 def read_lock(repo, inventory):
     path = checked_path(repo, LOCK)
     lock = json_object(path, optional=True)
@@ -139,23 +223,30 @@ def read_lock(repo, inventory):
     for k in ("vendor", "plugins", "recommended"):
         if not isinstance(lock.get(k, {}), dict): raise ProjectError(f"{LOCK} 的 {k} 必须是对象")
     if not isinstance(lock.get("recommended", {}).get("pi", {}), dict): raise ProjectError(f"{LOCK} 的 recommended.pi 必须是对象")
+    extra_inv, custom_skills, _ = _lock_capability_maps(lock)
     for name, harness in harnesses.items():
         if name not in HARNESSES or not isinstance(harness, dict) or not isinstance(harness.get("records"), list): raise ProjectError(f"无效的 harness 记录：{name}")
+        allowed = inventory[name] | extra_inv[name]
         for p in harness["records"]:
             if not isinstance(p, str): raise ProjectError(f"无效的 harness 路径：{p!r}")
-            if p not in inventory[name]: raise ProjectError(f"{name} 不能管理路径：{p}")
+            if p not in allowed: raise ProjectError(f"{name} 不能管理路径：{p}")
     entry_mode, vendor_mode = lock.get("entry_mode"), lock.get("vendor_mode")
     if entry_mode is not None and entry_mode not in ENTRY_MODES: raise ProjectError(f"{LOCK} 的 entry_mode 无效：{entry_mode!r}")
     if vendor_mode is not None and vendor_mode not in VENDOR_MODES: raise ProjectError(f"{LOCK} 的 vendor_mode 无效：{vendor_mode!r}")
     managed = lock.get("managed")
     if not isinstance(managed, dict) or set(managed) != record_paths(lock): raise ProjectError(f"{LOCK} 的入口记录与所有权证明不一致")
     for p, proof in managed.items():
-        expected = "hooks" if p in HOOKS else ("package" if p == PI_SETTINGS else ("instructions" if p == AGENT_INSTRUCTIONS else ("symlink" if "/skills/" in p else "file")))
-        if not isinstance(proof, dict) or proof.get("kind") != expected: raise ProjectError(f"{p} 的所有权证明无效")
-        validate_proof(p, proof)
+        if p in MCP_FILES: expected_kinds = {"mcp"}
+        elif p in HOOKS: expected_kinds = {"hooks"}
+        elif p == PI_SETTINGS: expected_kinds = {"package", "settings"}
+        elif p == AGENT_INSTRUCTIONS: expected_kinds = {"instructions"}
+        elif "/skills/" in p: expected_kinds = {"symlink"}
+        else: expected_kinds = {"file"}
+        if not isinstance(proof, dict) or proof.get("kind") not in expected_kinds: raise ProjectError(f"{p} 的所有权证明无效")
+        validate_proof(p, proof, custom_skills=custom_skills)
     if entry_mode == "minimal":
         for p in record_paths(lock):
-            if NON_ROUTE_SKILL_RE.fullmatch(p): raise ProjectError(f"minimal 入口模式不能记录额外 skill：{p}")
+            if NON_ROUTE_SKILL_RE.fullmatch(p) and p not in custom_skills: raise ProjectError(f"minimal 入口模式不能记录额外 skill：{p}")
     return lock
 
 def vendor_snapshot(root):
@@ -362,10 +453,15 @@ def owned_hook_forms(path):
                         'if [ -n "${CURSOR_VERSION:-}" ]; then exit 0; fi; ' + suffix, f'{cp}"{cursor_cmd.replace(chr(34), chr(92)+chr(34))}" {cc}', f"{cp}'{cursor_cmd}' {cc}"]
             yield [[event, context, {"type": "command", "command": c, "timeout": 10}] for c in cmds]
 
-def validate_proof(path, proof):
+def validate_proof(path, proof, *, custom_skills=None):
     kind = proof["kind"]
     if kind == "symlink":
-        if not isinstance(proof.get("target"), str) or not re.fullmatch(r"\.\./\.\./\.jstack/vendor/plugins/(pstack|spec|flow)/skills/(?:engineering/|productivity/)?" + re.escape(Path(path).name), proof["target"]):
+        tgt = proof.get("target")
+        if not isinstance(tgt, str): raise ProjectError(f"{path} 的入口链接目标无效")
+        if custom_skills and path in custom_skills:
+            if tgt != f"../../{custom_skills[path]}": raise ProjectError(f"{path} 的受管 skill 链接目标与能力声明不一致")
+            return
+        if not re.fullmatch(r"\.\./\.\./\.jstack/vendor/plugins/(pstack|spec|flow)/skills/(?:engineering/|productivity/)?" + re.escape(Path(path).name), tgt):
             raise ProjectError(f"{path} 的入口链接目标不属于项目 vendor")
         return
     if not isinstance(proof.get("sha256"), str) or not SHA256.fullmatch(proof["sha256"]): raise ProjectError(f"{path} 的指纹无效")
@@ -375,10 +471,21 @@ def validate_proof(path, proof):
     if kind == "instructions":
         if not isinstance(proof.get("created_file"), bool): raise ProjectError(f"{path} 的文件归属证明无效")
         return
+    for k in ("created_file", "created_hooks", "created_version", "created_packages", "created_container"):
+        if k in proof and not isinstance(proof[k], bool): raise ProjectError(f"{path} 的配置所有权字段无效：{k}")
+    if kind == "mcp":
+        srvs = proof.get("servers")
+        if not isinstance(srvs, dict) or fingerprint(sorted(srvs.items())) != proof["sha256"]: raise ProjectError(f"{path} 的 MCP 证明无效")
+        return
+    if "settings" in proof:
+        st = proof["settings"]
+        exp_sh = proof["sha256"] if kind == "settings" else proof.get("settings_sha256")
+        if not isinstance(st, dict) or fingerprint(sorted(st.items())) != exp_sh: raise ProjectError(f"{path} 的受管设置证明无效")
+        if kind == "settings": return
+    elif kind == "settings":
+        raise ProjectError(f"{path} 缺少受管设置映射")
     fragments = proof.get("fragments")
     if not isinstance(fragments, list) or fingerprint(fragments) != proof["sha256"]: raise ProjectError(f"{path} 的配置片段指纹无效")
-    for k in ("created_file", "created_hooks", "created_version", "created_packages"):
-        if k in proof and not isinstance(proof[k], bool): raise ProjectError(f"{path} 的配置所有权字段无效：{k}")
     if kind == "package":
         if len(fragments) != 1 or not isinstance(fragments[0], str) or not PI_SOURCE.fullmatch(fragments[0]): raise ProjectError(f"{path} 的 Pi 推荐包证明无效")
         return
@@ -408,7 +515,15 @@ def check_codex_commands(repo, doc):
         if m and (Path(m["root"]) != repo or not (repo / FLOW / "hooks" / (m["script"] + ".sh")).is_file()):
             raise ProjectError(f"{CODEX_HOOKS} 的旧门禁指向其他 clone 或已损坏：{cmd}")
 
-def install_hooks(repo, stage, path, prior):
+def _apply_managed_settings(doc: dict[str, object], path: str, desired: dict[str, object], proof: dict[str, object]) -> None:
+    if desired:
+        for k, v in desired.items():
+            if k in doc: raise ProjectError(f"{path} 已有用户设置键 {k}，拒绝覆盖")
+            doc[k] = v
+        proof["settings"] = desired
+        proof["settings_sha256"] = fingerprint(sorted(desired.items()))
+
+def install_hooks(repo, stage, path, prior, desired_settings=None):
     source = checked_path(repo, path)
     current = json_object(source, optional=True)
     original, generated = copy.deepcopy(current), json_object(stage / path)
@@ -418,6 +533,7 @@ def install_hooks(repo, stage, path, prior):
     cursor, retired = path == CURSOR_HOOKS, set()
     if prior and mode(source) is not None:
         verify_shared(current, path, prior); remove_hooks(current, path, prior["fragments"])
+        for sk in (prior.get("settings") or {}): current.pop(sk, None)
         retired.update(prior["created_events"])
         retired.update(f[0] for f in prior["fragments"] if legacy_guard_fragment(path, f))
     hooks = current.setdefault("hooks", {})
@@ -440,8 +556,27 @@ def install_hooks(repo, stage, path, prior):
         created_events=sorted((created_events | set((prior or {}).get("created_events", []))) - retired),
     )
     if cursor: proof.update(version=version, created_version=created_version)
+    _apply_managed_settings(current, path, desired_settings or {}, proof)
     validate_proof(path, proof)
     if path == CODEX_HOOKS: check_codex_commands(repo, current)
+    return proof, None if current == original else encoded(current)
+
+def install_mcp(repo, path, desired_servers, prior):
+    source = checked_path(repo, path)
+    current = json_object(source, optional=True)
+    original = copy.deepcopy(current)
+    if prior and mode(source) is not None:
+        verify_shared(current, path, prior)
+        mcps = current.get("mcpServers", {})
+        for sid in prior["servers"]: mcps.pop(sid, None)
+        if not mcps and prior.get("created_container"): current.pop("mcpServers", None)
+    mcps = current.setdefault("mcpServers", {})
+    if not isinstance(mcps, dict): raise ProjectError(f"{path} 的 mcpServers 必须是对象")
+    for sid, sobj in desired_servers.items():
+        if sid in mcps: raise ProjectError(f"{path} 已有第三方 MCP 服务 {sid}，拒绝覆盖")
+        mcps[sid] = sobj
+    proof = {"kind": "mcp", "sha256": fingerprint(sorted(desired_servers.items())), "servers": desired_servers, "created_file": mode(source) is None or bool(prior and prior.get("created_file")), "created_container": "mcpServers" not in original or bool(prior and prior.get("created_container"))}
+    validate_proof(path, proof)
     return proof, None if current == original else encoded(current)
 
 def _pi_pkg_ver(src: str) -> str | None:
@@ -466,32 +601,63 @@ def pi_project_declaration(repo: Path, *, declare: bool, dry_run: bool) -> dict[
         atomic_write_bytes(path, encoded(settings))
     return {"source": PI_REC_SOURCE, "version": PI_REC_VER, "declaration_created": not dry_run}
 
-def install_pi(repo, stage, recommendation, prior):
+def install_pi(repo, stage, recommendation, prior, desired_settings=None):
     source = checked_path(repo, PI_SETTINGS)
     current, owned = json_object(source, optional=True), prior
+    dset = desired_settings or {}
     if prior and mode(source) is not None: verify_shared(current, PI_SETTINGS, prior)
-    if recommendation == "no-pi-recommended" and prior:
+    if prior and prior.get("kind") == "settings" and recommendation != "with-pi-recommended": owned = None
+    if recommendation == "no-pi-recommended" and prior and prior.get("kind") == "package":
         if mode(source) is None: return {}, None, MISSING
         data = remove_shared(repo, PI_SETTINGS, prior)
-        if data is None: return {}, None, None
-        copied = stage / PI_SETTINGS; copied.parent.mkdir(exist_ok=True); copied.write_bytes(data)
-        return pi_project_declaration(stage, declare=False, dry_run=False), None, data
-    if recommendation == "with-pi-recommended" or (prior and mode(source) is None):
+        if not dset:
+            if data is None: return {}, None, None
+            copied = stage / PI_SETTINGS; copied.parent.mkdir(exist_ok=True); copied.write_bytes(data)
+            return pi_project_declaration(stage, declare=False, dry_run=False), None, data
+        current = json.loads(data) if data is not None else {}
+        owned = None
+    elif prior and mode(source) is not None and prior.get("settings"):
+        for sk in prior["settings"]: current.pop(sk, None)
+    if recommendation == "with-pi-recommended" or (owned and owned.get("kind") == "package" and mode(source) is None):
         copied = stage / PI_SETTINGS; copied.parent.mkdir(exist_ok=True)
-        if mode(source) is not None: shutil.copy2(source, copied)
+        if mode(source) is not None: atomic_write_bytes(copied, encoded(current))
         obs = pi_project_declaration(stage, declare=True, dry_run=False)
-        if obs["declaration_created"]:
-            return obs, shared_config_proof("package", [obs["source"]], created_file=mode(source) is None, created_packages="packages" not in current), copied.read_bytes()
+        if obs["declaration_created"] or (owned and owned.get("kind") == "package"):
+            doc = json_object(copied, optional=True)
+            proof = shared_config_proof("package", [obs["source"]], created_file=mode(source) is None or bool(prior and prior.get("created_file")), created_packages="packages" not in current or bool(prior and prior.get("created_packages")))
+            _apply_managed_settings(doc, PI_SETTINGS, dset, proof)
+            return obs, proof, encoded(doc)
+    if dset:
+        obs = pi_project_declaration(repo, declare=False, dry_run=False) if mode(source) is not None else {}
+        proof: dict[str, object] = {"kind": "settings", "sha256": fingerprint(sorted(dset.items())), "settings": dset, "created_file": mode(source) is None or bool(prior and prior.get("created_file"))}
+        for k, v in dset.items():
+            if k in current: raise ProjectError(f"{PI_SETTINGS} 已有用户设置键 {k}，拒绝覆盖")
+            current[k] = v
+        return obs, proof, encoded(current)
+    if prior and prior.get("settings"):
+        if not current and prior.get("created_file"): return (pi_project_declaration(repo, declare=False, dry_run=False) if mode(source) is not None else {}), None, None
+        if owned and owned.get("kind") == "package":
+            owned = copy.deepcopy(owned); owned.pop("settings", None); owned.pop("settings_sha256", None)
+        return (pi_project_declaration(repo, declare=False, dry_run=False) if mode(source) is not None else {}), owned, (encoded(current) if current != json_object(source, optional=True) else MISSING)
     if mode(source) is None: owned = None
     return (pi_project_declaration(repo, declare=False, dry_run=False) if mode(source) is not None else {}), owned, MISSING
 
 def verify_shared(doc, path, proof):
-    if proof["kind"] == "hooks":
+    kind = proof["kind"]
+    if kind == "hooks":
         remove_hooks(copy.deepcopy(doc), path, proof["fragments"])
         if "version" in proof and doc.get("version") != proof["version"]: raise ProjectError(f"{path} 的 version 已改动")
-    else:
+    elif kind == "package":
         packages = doc.get("packages", [])
         if not isinstance(packages, list) or packages.count(proof["fragments"][0]) != 1: raise ProjectError(f"{path} 的 Pi 推荐包声明已改动或重复")
+    elif kind == "mcp":
+        mcps = doc.get("mcpServers")
+        if not isinstance(mcps, dict): raise ProjectError(f"{path} 的 mcpServers 缺失或格式错误")
+        for sid, sobj in proof["servers"].items():
+            if mcps.get(sid) != sobj: raise ProjectError(f"{path} 的受管 MCP 配置已改动：{sid}")
+        return
+    for sk, sv in (proof.get("settings") or {}).items():
+        if sk not in doc or doc[sk] != sv: raise ProjectError(f"{path} 的受管设置键 {sk} 已改动或缺失")
 
 def instructions_content(path):
     kind = mode(path)
@@ -540,7 +706,7 @@ def warn_codex_override(repo, harnesses):
 
 def verify_record(repo, path, proof):
     target = checked_path(repo, path)
-    if proof["kind"] in {"hooks", "package"}: verify_shared(json_object(target), path, proof)
+    if proof["kind"] in {"hooks", "package", "mcp", "settings"}: verify_shared(json_object(target), path, proof)
     elif proof["kind"] == "instructions": split_instructions(target, instructions_content(target), proof)
     elif file_state(target) != proof: raise ProjectError(f"安装入口已改动或不存在：{path}")
     elif proof["kind"] == "symlink" and not (target / "SKILL.md").is_file(): raise ProjectError(f"安装入口链接已损坏：{path}")
@@ -548,15 +714,20 @@ def verify_record(repo, path, proof):
 def remove_shared(repo, path, proof):
     doc = json_object(checked_path(repo, path))
     verify_shared(doc, path, proof)
-    if proof["kind"] == "hooks":
+    kind = proof["kind"]
+    if kind == "hooks":
         remove_hooks(doc, path, proof["fragments"]); hooks = doc["hooks"]
         for event in proof.get("created_events", []):
             if hooks.get(event) == []: del hooks[event]
         if not hooks and proof.get("created_hooks"): del doc["hooks"]
         if not hooks and proof.get("created_version"): del doc["version"]
-    else:
+    elif kind == "package":
         doc["packages"].remove(proof["fragments"][0])
         if not doc["packages"] and proof.get("created_packages"): del doc["packages"]
+    elif kind == "mcp":
+        for sid in proof["servers"]: doc["mcpServers"].pop(sid, None)
+        if not doc["mcpServers"] and proof.get("created_container"): del doc["mcpServers"]
+    for sk in (proof.get("settings") or {}): doc.pop(sk, None)
     return None if (not doc and proof.get("created_file")) else encoded(doc)
 
 def copy_payload(source, destination):
@@ -566,9 +737,13 @@ def copy_payload(source, destination):
     elif source.is_dir(): shutil.copytree(source, destination, symlinks=True)
     else: shutil.copy2(source, destination)
 
-def apply_changes(repo, changes, dry):
+def apply_changes(repo, changes, dry, *, old_paths=(), unsupported=()):
     if dry:
-        for rel, source in changes.items(): print(f"  {'移除' if source is None else '写入'} {rel}")
+        for rel, source in changes.items():
+            tag = "移除" if source is None else ("更新" if rel in old_paths else "新增")
+            print(f"  {tag} {rel}")
+        for cid, kind, h in unsupported:
+            print(f"  ! 不支持：{cid} ({kind}) -> {h}")
         print("（--dry-run，项目目录未改动）"); return
     prepared, created, applied, recovery = [], [], [], set()
     prev_term = signal.getsignal(signal.SIGTERM)
@@ -626,7 +801,7 @@ def _stage_vendor_from_source(source_root: Path, dest: Path) -> None:
     (dest / ".claude-plugin").mkdir(parents=True, exist_ok=True)
     shutil.copy2(marketplace, dest / ".claude-plugin/marketplace.json")
 
-def _stage_codex_agent(name: str, src_path: Path, dst_path: Path) -> None:
+def _stage_codex_agent(name: str, src_path: Path, dst_path: Path, *, source_label: str = "") -> None:
     lines = src_path.read_text(encoding="utf-8").splitlines(keepends=True)
     if not lines or lines[0].rstrip("\r\n") != "---": raise ProjectError(f"{src_path} 缺少 YAML frontmatter")
     end_idx = next((i for i in range(1, len(lines)) if lines[i].rstrip("\r\n") == "---"), None)
@@ -636,10 +811,28 @@ def _stage_codex_agent(name: str, src_path: Path, dst_path: Path) -> None:
     body = "".join(lines[end_idx + 1 :]).rstrip("\n")
     safe_lit = "'''" not in body and not body.endswith("'") and not any((ord(c) < 0x20 and c not in "\n\t") or ord(c) == 0x7F for c in body)
     tb = lambda val: json.dumps(val, ensure_ascii=False).replace("\x7f", "\\u007f")
-    out = [f"# generated by jstack install --scope project; source: .jstack/vendor/plugins/pstack/agents/{name}.md\n",
+    lbl = source_label or f".jstack/vendor/plugins/pstack/agents/{name}.md"
+    out = [f"# generated by jstack install --scope project; source: {lbl}\n",
            f"name = {tb(name)}\n", f"description = {tb(desc)}\n",
            f"developer_instructions = '''\n{body}\n'''\n" if safe_lit else f"developer_instructions = {tb(body)}\n"]
     dst_path.parent.mkdir(parents=True, exist_ok=True); dst_path.write_text("".join(out), encoding="utf-8")
+
+def _stage_agent_file(h: str, name: str, src_a: Path, dst_a: Path, *, source_label: str = "") -> None:
+    dst_a.parent.mkdir(parents=True, exist_ok=True)
+    if h == "codex": _stage_codex_agent(name, src_a, dst_a, source_label=source_label)
+    elif h == "pi":
+        txt = re.sub(r"^background: true$", "run_in_background: true", src_a.read_text(encoding="utf-8"), flags=re.MULTILINE)
+        if name == "poteto-agent" and not re.search(r"^run_in_background: true$", txt, re.MULTILINE): raise ProjectError(f"{src_a} 的 background 字段没有转成 run_in_background")
+        fm, out, lbl = 0, [], source_label or f"pstack/agents/{name}.md"
+        for ln in txt.splitlines(keepends=True):
+            out.append(ln)
+            if ln.rstrip("\r\n") == "---":
+                fm += 1
+                if fm == 2: out.append(f"\n<!-- generated by jstack install --scope project; source: {lbl} -->\n")
+        dst_a.write_text("".join(out), encoding="utf-8")
+    else:
+        lbl = source_label or (f".jstack/vendor/plugins/pstack/agents/{name}.md" if h == "claude-code" else f"pstack/agents/{name}.md")
+        dst_a.write_bytes(src_a.read_bytes() + f"\n<!-- generated by jstack install --scope project; source: {lbl} -->\n".encode("utf-8"))
 
 def _stage_hook_json(stage: Path, path: str) -> None:
     dst = stage / path; dst.parent.mkdir(parents=True, exist_ok=True)
@@ -653,9 +846,11 @@ def _stage_hook_json(stage: Path, path: str) -> None:
         doc = {"hooks": {forms[0][0][0]: [{"hooks": [forms[0][0][2]]}], forms[1][0][0]: [{"hooks": [forms[1][0][2]]}]}}
     dst.write_bytes(encoded(doc))
 
-def stage_project(source_root: Path, stage: Path, entry_mode: str, vendor_mode: str, harnesses: list[str]) -> None:
+def stage_project(source_root: Path, stage: Path, entry_mode: str, vendor_mode: str, harnesses: list[str], *, repo: Path | None = None) -> dict[str, object]:
     vendor, linked_dirs = stage / VENDOR, set()
     _stage_vendor_from_source(source_root, vendor)
+    caps = _repo_capabilities(repo, source_root) if repo is not None else {k: [] for k in ("skills", "agents", "mcp", "settings")}
+    plan = _capability_plan(harnesses, caps)
     for h in harnesses:
         spec = HARNESS_SPECS[h]; sdir = spec["skills_dir"]
         if sdir not in linked_dirs:
@@ -673,21 +868,13 @@ def stage_project(source_root: Path, stage: Path, entry_mode: str, vendor_mode: 
         for name in AGENTS:
             src_a = (source_root / f"plugins/pstack-cursor/agents/{name}.md") if h == "cursor" else (vendor / f"plugins/pstack/agents/{name}.md")
             if not src_a.is_file(): raise ProjectError(f"缺少 {src_a}，先运行 ./jstack build")
-            dst_a = adir / f"{name}{spec['agent_ext']}"
-            if h == "codex": _stage_codex_agent(name, src_a, dst_a)
-            elif h == "pi":
-                txt = re.sub(r"^background: true$", "run_in_background: true", src_a.read_text(encoding="utf-8"), flags=re.MULTILINE)
-                if name == "poteto-agent" and not re.search(r"^run_in_background: true$", txt, re.MULTILINE): raise ProjectError(f"{src_a} 的 background 字段没有转成 run_in_background")
-                fm, out = 0, []
-                for ln in txt.splitlines(keepends=True):
-                    out.append(ln)
-                    if ln.rstrip("\r\n") == "---":
-                        fm += 1
-                        if fm == 2: out.append(f"\n<!-- generated by jstack install --scope project; source: pstack/agents/{name}.md -->\n")
-                dst_a.write_text("".join(out), encoding="utf-8")
-            else:
-                src_label = f".jstack/vendor/plugins/pstack/agents/{name}.md" if h == "claude-code" else f"pstack/agents/{name}.md"
-                dst_a.write_bytes(src_a.read_bytes() + f"\n<!-- generated by jstack install --scope project; source: {src_label} -->\n".encode("utf-8"))
+            _stage_agent_file(h, name, src_a, adir / f"{name}{spec['agent_ext']}")
+    for rel_p, src_rel in plan["skills"].items():  # type: ignore[union-attr]
+        (stage / rel_p).parent.mkdir(parents=True, exist_ok=True)
+        if not (stage / rel_p).exists(): (stage / rel_p).symlink_to(f"../../{src_rel}")
+    for rel_p, (h, cid, src_rel) in plan["agents"].items():  # type: ignore[union-attr]
+        assert repo is not None
+        _stage_agent_file(h, cid, repo / src_rel, stage / rel_p, source_label=src_rel)
     ver = str(json_object(source_root / "package.json")["version"])
     jstack_meta: dict[str, object] = {"version": ver}
     top = _git(source_root, "rev-parse", "--show-toplevel")
@@ -705,16 +892,20 @@ def stage_project(source_root: Path, stage: Path, entry_mode: str, vendor_mode: 
         if lp.is_file():
             ldata = json_object(lp); upstream[p] = ldata.get("sha") or ""
             if isinstance(ldata.get("repo"), str): upstream_repos[p] = ldata["repo"]
-    lock_doc = {
+    h_map = {h: {"scope": "project", "records": harness_records(h, entry_mode) + sorted(plan["extra"][h])} for h in harnesses}  # type: ignore[index]
+    lock_doc: dict[str, object] = {
         "version": 2, "entry_mode": entry_mode, "vendor_mode": vendor_mode, "jstack": jstack_meta,
         "vendor": {"tree": vendor_snapshot(vendor)[2]}, "upstream": upstream, "upstream_repositories": upstream_repos,
         "plugins": {p: {"version": json_object(source_root / f"plugins/{p}/.claude-plugin/plugin.json")["version"]} for p in PLUGINS},
-        "harnesses": {h: {"scope": "project", "records": harness_records(h, entry_mode)} for h in harnesses},
+        "harnesses": h_map,
     }
+    if plan["records"]: lock_doc["capabilities"] = plan["records"]
     (stage / LOCK).parent.mkdir(parents=True, exist_ok=True); (stage / LOCK).write_bytes(encoded(lock_doc))
+    return plan
 
-def install(repo, stage, dry, recommendation, locked, inventory):
+def install(repo, stage, dry, recommendation, locked, inventory, *, plan=None):
     old, desired = read_lock(repo, inventory), json_object(stage / LOCK)
+    plan = plan or {"skills": {}, "agents": {}, "mcp": {}, "settings": {}, "unsupported": []}
     previous, requested = set(old.get("harnesses", {})), set(desired["harnesses"])
     warn_codex_override(repo, requested)
     if not previous <= requested or (locked and previous != requested): raise ProjectError("预检期间 harness 记录有变化，请重试")
@@ -734,9 +925,13 @@ def install(repo, stage, dry, recommendation, locked, inventory):
     elif old_vendor != new_vendor or old_vendor_mode == "cas" or has_readonly_files(vendor_target):
         changes[VENDOR] = stage / VENDOR
     for path in sorted(proposed):
+        if path == PI_SETTINGS: continue
         target, prior = checked_path(repo, path), old_proofs.get(path)
-        if path in HOOKS:
-            proof, data = install_hooks(repo, stage, path, prior)
+        if path in MCP_FILES:
+            proof, data = install_mcp(repo, path, plan["mcp"].get(path, {}), prior)
+            if data is not None: changes[path] = data
+        elif path in HOOKS:
+            proof, data = install_hooks(repo, stage, path, prior, desired_settings=plan["settings"].get(path))
             if data is not None: changes[path] = data
         elif path == AGENT_INSTRUCTIONS:
             proof, data = install_instructions(repo, target, prior)
@@ -746,12 +941,12 @@ def install(repo, stage, dry, recommendation, locked, inventory):
             if path == CLAUDE_ROUTE_RULE: staged.parent.mkdir(parents=True, exist_ok=True); staged.write_bytes(ROUTE_INSTRUCTIONS)
             proof = file_state(staged)
             if proof is None: raise ProjectError(f"暂存投影缺少入口：{path}")
-            if proof["kind"] == "symlink" and not (staged / "SKILL.md").is_file(): raise ProjectError(f"暂存 skill 链接已损坏：{path}")
+            if proof["kind"] == "symlink" and path not in plan["skills"] and not (staged / "SKILL.md").is_file(): raise ProjectError(f"暂存 skill 链接已损坏：{path}")
             if mode(target) is not None:
                 try: current = file_state(target)
                 except ProjectError: current = MISSING
                 if current != prior:
-                    if path.startswith(".agents/") and path != ".agents/skills/route" and not prior:
+                    if path.startswith(".agents/") and path != ".agents/skills/route" and not prior and path not in plan["skills"] and path not in plan["agents"]:
                         print(f"! 保留项目已有入口：{path}", file=sys.stderr); continue
                     raise ProjectError(f"项目入口冲突或已改动，保留原文件：{path}")
                 if current != proof: changes[path] = staged
@@ -769,16 +964,20 @@ def install(repo, stage, dry, recommendation, locked, inventory):
     desired["recommended"] = {}
     if recommendation == "with-pi-recommended" and "pi" not in desired["harnesses"]: raise ProjectError("--with-pi-recommended 需要安装 Pi 项目投影")
     if "pi" in desired["harnesses"]:
-        obs, proof, data = install_pi(repo, stage, recommendation, old_proofs.get(PI_SETTINGS))
+        obs, proof, data = install_pi(repo, stage, recommendation, old_proofs.get(PI_SETTINGS), desired_settings=plan["settings"].get(PI_SETTINGS))
         if obs.get("source"): desired["recommended"]["pi"] = {"source": obs["source"], "version": obs["version"], "scope": "project", "config": PI_SETTINGS}
-        if proof: desired["harnesses"]["pi"]["records"].append(PI_SETTINGS); managed[PI_SETTINGS] = proof
+        if proof:
+            if PI_SETTINGS not in desired["harnesses"]["pi"]["records"]: desired["harnesses"]["pi"]["records"].append(PI_SETTINGS)
+            managed[PI_SETTINGS] = proof
         if data is not MISSING: changes[PI_SETTINGS] = data
     removed = set(old_proofs) - set(managed)
     if recommendation == "no-pi-recommended": removed.discard(PI_SETTINGS)
-    if desired.get("entry_mode") == "minimal":
-        for path in sorted(removed):
-            if NON_ROUTE_SKILL_RE.fullmatch(path) and old_proofs.get(path, {}).get("kind") == "symlink":
-                verify_record(repo, path, old_proofs[path]); changes[path] = None; removed.discard(path)
+    _, _, old_cap_paths = _lock_capability_maps(old)
+    for path in sorted(list(removed)):
+        if path in old_cap_paths or path in MCP_FILES or (path == PI_SETTINGS and old_proofs.get(path, {}).get("kind") == "settings") or (desired.get("entry_mode") == "minimal" and NON_ROUTE_SKILL_RE.fullmatch(path) and old_proofs.get(path, {}).get("kind") == "symlink"):
+            verify_record(repo, path, old_proofs[path])
+            changes[path] = remove_shared(repo, path, old_proofs[path]) if old_proofs[path]["kind"] in {"hooks", "package", "mcp", "settings"} else None
+            removed.discard(path)
     if removed: raise ProjectError("更新会丢失已记录的入口，先退役对应 harness")
     for h in desired["harnesses"].values(): h["records"] = [p for p in h["records"] if p in managed]
     desired["vendor"]["integrity"], desired["managed"] = new_vendor, managed
@@ -787,7 +986,7 @@ def install(repo, stage, dry, recommendation, locked, inventory):
     git_ignored(repo, check_paths, vendor_mode=vendor_mode, ignore_vendor_exclude=(vendor_mode == "committed" and old_vendor_mode == "cas"))
     lock_data = encoded(desired)
     if not old or (repo / LOCK).read_bytes() != lock_data: changes[LOCK] = lock_data
-    apply_changes(repo, changes, dry)
+    apply_changes(repo, changes, dry, old_paths=set(old_proofs), unsupported=plan["unsupported"])
     if not dry:
         if vendor_mode == "cas": ensure_vendor_excluded(repo)
         elif old_vendor_mode == "cas":
@@ -805,7 +1004,7 @@ def uninstall(repo, dry, csv, inventory):
     for path, proof in sorted(old["managed"].items()):
         verify_record(repo, path, proof)
         if path in keep: continue
-        if proof["kind"] in {"hooks", "package"}: changes[path] = remove_shared(repo, path, proof)
+        if proof["kind"] in {"hooks", "package", "mcp", "settings"}: changes[path] = remove_shared(repo, path, proof)
         elif proof["kind"] == "instructions":
             target = checked_path(repo, path)
             before, after = split_instructions(target, instructions_content(target), proof)
@@ -813,13 +1012,18 @@ def uninstall(repo, dry, csv, inventory):
         else: changes[path] = None
         del remaining["managed"][path]
     if "pi" in retiring: remaining.get("recommended", {}).pop("pi", None)
+    if isinstance(remaining.get("capabilities"), list):
+        for cap in remaining["capabilities"]:
+            if isinstance(cap, dict):
+                cap["harnesses"] = [h for h in (cap.get("harnesses") or []) if h in remaining["harnesses"]]
+                cap["paths"] = [p for p in (cap.get("paths") or []) if p in keep]
     if remaining["harnesses"]: changes[LOCK] = encoded(remaining)
     else:
         integrity = vendor_snapshot(checked_path(repo, VENDOR))[0]
         if integrity is not None and integrity == old["vendor"].get("integrity"): changes[VENDOR] = None
         elif integrity is not None: print("! vendor 内容已改动，保留现有 vendor。", file=sys.stderr)
         changes[LOCK] = None
-    apply_changes(repo, changes, dry)
+    apply_changes(repo, changes, dry, old_paths=set(old["managed"]))
     if not dry:
         if not remaining["harnesses"] and old.get("vendor_mode") == "cas": remove_vendor_exclude_if_unused(repo)
         print("✓ 已退役项目投影：" + ", ".join(name for name in HARNESSES if name in retiring))
@@ -1101,8 +1305,8 @@ def main() -> int:
             else: names |= selection(csv)
             selected = [h for h in HARNESSES if h in names]
             with tempfile.TemporaryDirectory(prefix="jstack-project-stage-") as st_dir:
-                stage_project(source_root, Path(st_dir), emode, vmode, selected)
-                install(repo, Path(st_dir), dry_s == "1", rec, locked_s == "1", inventory)
+                plan = stage_project(source_root, Path(st_dir), emode, vmode, selected, repo=repo)
+                install(repo, Path(st_dir), dry_s == "1", rec, locked_s == "1", inventory, plan=plan)
             if dry_s != "1":
                 h_str = " ".join(selected)
                 print(f"✓ 项目级安装完成（{h_str}，入口模式 {emode}，vendor 模式 cas），提交 .jstack/lock.json 和项目入口（.jstack/vendor 已只读水合并排除跟踪）。" if vmode == "cas"

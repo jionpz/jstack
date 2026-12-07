@@ -324,3 +324,58 @@ except mod.TerminatedError: sys.exit(143)
             with redirect_stdout(buf): upd["check"](src_u, proj_u, True)
             self.assertEqual(json.loads(buf.getvalue())["status"], "unknown")
         self.assertIn("usage: jstack doctor --updates", run_cmd([sys.executable, "-I", str(REPO / "scripts/updates.py"), "--help"]).stdout)
+
+    def test_structured_doctor_and_mcp_probe(self) -> None:
+        r = self.iso.base / "doc-cap"; init_git_repo(r)
+        srv = self.iso.base / "mcp_srv.py"
+        srv.write_text(
+            "import json, sys\n"
+            "req = json.loads(sys.stdin.readline())\n"
+            "if '--fail' in sys.argv: sys.exit(2)\n"
+            "print(json.dumps({'jsonrpc': '2.0', 'id': req['id'], 'result': {'protocolVersion': '2024-11-05', 'capabilities': {}}}), flush=True)\n"
+        )
+        (r / ".jstack").mkdir()
+        (r / ".jstack/config.json").write_text(json.dumps({
+            "capabilities": {
+                "mcp": [{"id": "local-echo", "enabled": True, "command": sys.executable, "args": [str(srv)]}],
+                "settings": [{"id": "s1", "harness": "claude-code", "key": "cleanupPeriodDays", "value": 14}],
+            }
+        }))
+        self.assertEqual(run_cmd([str(JSTACK), "install", "--all", "--scope", "project", "--repo", str(r)], env=self.iso.env()).returncode, 0)
+
+        # Legacy --json remains an array; --structured returns schema_version 2.0
+        leg = json.loads(run_cmd([str(JSTACK), "doctor", "--json", "--repo", str(r)], env=self.iso.env()).stdout)
+        self.assertIsInstance(leg, list)
+        st = json.loads(run_cmd([str(JSTACK), "doctor", "--structured", "--repo", str(r)], env=self.iso.env()).stdout)
+        self.assertEqual((st["schema_version"], st["ok"]), ("2.0", True))
+        mcp_cap = next(c for c in st["capabilities"] if c["id"] == "local-echo")
+        self.assertEqual((mcp_cap["configured"], mcp_cap["runtime_verified"]), (True, False))
+        self.assertTrue(any(d["code"] == "CAPABILITY_UNSUPPORTED" and d["status"] == "unsupported" for d in st["diagnostics"]))
+        self.assertTrue(any(d["code"] == "CODEX_HOOK_UNTRUSTED" and d["status"] == "untrusted" for d in st["diagnostics"]))
+
+        # Explicit --probe-mcp runs real JSON-RPC initialize handshake
+        pr_ok = run_cmd([str(JSTACK), "doctor", "--structured", "--probe-mcp", "local-echo", "--repo", str(r)], env=self.iso.env())
+        self.assertEqual(pr_ok.returncode, 0, pr_ok.stdout + pr_ok.stderr)
+        pr_data = json.loads(pr_ok.stdout)
+        self.assertTrue(next(c for c in pr_data["capabilities"] if c["id"] == "local-echo")["runtime_verified"])
+
+        # Broken MCP fails probe cleanly
+        (r / ".jstack/config.json").write_text(json.dumps({"capabilities": {"mcp": [{"id": "local-echo", "enabled": True, "command": sys.executable, "args": [str(srv), "--fail"]}]}}))
+        self.assertEqual(run_cmd([str(JSTACK), "refresh", "--repo", str(r)], env=self.iso.env()).returncode, 0)
+        pr_bad = run_cmd([str(JSTACK), "doctor", "--structured", "--probe-mcp", "local-echo", "--repo", str(r)], env=self.iso.env())
+        self.assertEqual(pr_bad.returncode, 1)
+        self.assertTrue(any(d["code"] == "MCP_PROBE_FAILED" for d in json.loads(pr_bad.stdout)["diagnostics"]))
+
+        # User + project duplicate wiring warning without overwriting either
+        c_loc = self.iso.home / ".cursor/plugins/local/flow/.cursor-plugin"
+        c_loc.mkdir(parents=True)
+        shutil.copy2(REPO / "plugins/flow/.cursor-plugin/plugin.json", c_loc / "plugin.json")
+        dup_st = json.loads(run_cmd([str(JSTACK), "doctor", "--structured", "--repo", str(r)], env=self.iso.env()).stdout)
+        self.assertTrue(any(d["code"] == "DUPLICATE_USER_PROJECT_WIRING" and d["harness"] == "cursor" for d in dup_st["diagnostics"]))
+        self.assertTrue((c_loc / "plugin.json").is_file())
+
+        # Unhydrated CAS vendor reports status=unhydrated and exit code 1
+        shutil.rmtree(r / ".jstack/vendor")
+        unh = run_cmd([str(JSTACK), "doctor", "--structured", "--repo", str(r)], env=self.iso.env())
+        self.assertEqual(unh.returncode, 1)
+        self.assertTrue(any(d["status"] == "unhydrated" for d in json.loads(unh.stdout)["diagnostics"]))
