@@ -518,6 +518,113 @@ assert.equal(rows[0].cwd, "/tmp/pe"); assert.ok(rows.some(r => r.cwd === "/tmp/o
             if old_s is None: os.environ.pop("JSTACK_STATE_DIR", None)
             else: os.environ["JSTACK_STATE_DIR"] = old_s
 
+    def test_readonly_status_gate_projection_and_recovery(self) -> None:
+        import fcntl
+        r = self._init_repo("ro-proj")
+        marker = self.base / "sentinel.calls"
+        fail_flag = self.base / "sentinel.fail"
+        sentinel = self.base / "sentinel_verify.py"
+        sentinel.write_text(
+            "import os, pathlib, sys, time\n"
+            "with open(sys.argv[1], 'a') as f: f.write('call\\n')\n"
+            "if os.path.exists(sys.argv[2]): sys.exit(3)\n"
+            "time.sleep(2.5)\n"
+        )
+        (r / ".jstack").mkdir()
+        (r / ".jstack/config.json").write_text(json.dumps({"verify": {"command": f"{sys.executable} {sentinel} {marker} {fail_flag}"}}))
+        run_cmd(["git", "-C", str(r), "add", "."], env=self.env); run_cmd(["git", "-C", str(r), "commit", "-qm", "cfg"], env=self.env)
+
+        self.assertEqual(self._stage(r, "ro-1", "start", "--size", "S", "execute,verify").returncode, 0)
+        (r / "src/a/one.py").write_text("x = 42\n")
+        idx_before = (r / ".git/index").read_bytes()
+        objs_before = {p.relative_to(r / ".git/objects").as_posix() for p in (r / ".git/objects").rglob("*") if p.is_file()}
+
+        # 1. status & gate are strictly read-only, non-blocking, and never trigger sentinel
+        t0 = time.monotonic()
+        st_res = self._stage(r, "ro-1", "status", "--json")
+        gt_res = self._stage(r, "ro-1", "gate", "--json")
+        ro_ms = (time.monotonic() - t0) * 1000
+        self.assertLess(ro_ms, 2000.0)
+        self.assertFalse(marker.exists())
+        self.assertEqual((r / ".git/index").read_bytes(), idx_before)
+        self.assertEqual({p.relative_to(r / ".git/objects").as_posix() for p in (r / ".git/objects").rglob("*") if p.is_file()}, objs_before)
+        st = json.loads(st_res.stdout); gt = json.loads(gt_res.stdout)
+        self.assertEqual(st_res.returncode, 0); self.assertEqual(gt_res.returncode, 1)
+        self.assertEqual((st["active"], st["projection_version"], st["evidence_status"], st["ci_status"]), (True, "1.0", "unverified", "unobserved"))
+        self.assertIn("RECEIPT_MISSING", st["reason_codes"]); self.assertEqual(st["recovery"]["kind"], "auto_recover")
+        self.assertEqual(gt["reason_codes"], st["reason_codes"])
+
+        # 2. Active .verify.lock -> immediate running status without blocking
+        rdir = self.contract.receipt_directory(r, self.state_dir); rdir.mkdir(parents=True, exist_ok=True)
+        with (rdir / ".verify.lock").open("ab") as lf:
+            fcntl.flock(lf, fcntl.LOCK_EX)
+            try:
+                t1 = time.monotonic()
+                run_st = json.loads(self._stage(r, "ro-1", "status", "--json").stdout)
+                self.assertLess((time.monotonic() - t1) * 1000, 1500.0)
+                self.assertEqual((run_st["evidence_status"], run_st["recovery"]["kind"]), ("running", "external_wait"))
+                self.assertIn("VERIFY_RUNNING", run_st["reason_codes"])
+            finally:
+                fcntl.flock(lf, fcntl.LOCK_UN)
+        self.assertFalse(marker.exists())
+
+        # 3. Failure + recovery without duplicate verification on status/gate
+        fail_flag.write_text("1\n")
+        self.assertNotEqual(self._stage(r, "ro-1", "verify").returncode, 0)
+        self.assertEqual(len(marker.read_text().splitlines()), 1)
+        fst = json.loads(self._stage(r, "ro-1", "status", "--json").stdout)
+        self.assertEqual((fst["evidence_status"], fst["recovery"]["kind"]), ("failed", "auto_recover"))
+        self.assertIn("VERIFY_FAILED", fst["reason_codes"])
+        self.assertEqual(len(marker.read_text().splitlines()), 1)
+        fail_flag.unlink()
+        self.assertEqual(self._stage(r, "ro-1", "verify", "--retry").returncode, 0)
+        self.assertEqual(len(marker.read_text().splitlines()), 2)
+        vst = json.loads(self._stage(r, "ro-1", "status", "--json").stdout)
+        self.assertEqual((vst["ok"], vst["evidence_status"]), (True, "valid"))
+        self.assertEqual(len(marker.read_text().splitlines()), 2)
+
+        # 4. Multi-session & multi-worktree discovery without auto-takeover
+        wt_ro = self.base / "wt-ro"; run_cmd(["git", "-C", str(r), "worktree", "add", "-q", str(wt_ro), "-b", "feat/ro"], env=self.env)
+        self._stage(wt_ro, "ro-wt", "start", "--ticket", "#180", "execute,verify")
+        nost = json.loads(self._stage(r, "ro-fresh", "status", "--json").stdout)
+        self.assertFalse(nost["active"])
+        self.assertIn("NO_ACTIVE_RUN", nost["reason_codes"]); self.assertIn("OTHER_ACTIVE_RUNS", nost["reason_codes"])
+        self.assertEqual({x["session"] for x in nost["other_runs"]}, {"ro-1", "ro-wt"})
+        self.assertFalse((self.state_dir / "ro-fresh").exists())
+
+        # 5. Remote PR keeps ci_status="unobserved" (never falsely PR-ready)
+        bare = self.base / "ro-rem.git"; run_cmd(["git", "clone", "-q", "--bare", str(r), str(bare)], env=self.env)
+        run_cmd(["git", "-C", str(r), "remote", "add", "origin", "https://github.com/example/ro-proj.git"], env=self.env)
+        run_cmd(["git", "-C", str(r), "config", f"url.file://{bare}.insteadOf", "https://github.com/example/ro-proj.git"], env=self.env)
+        run_cmd(["git", "-C", str(r), "add", "-A"], env=self.env); run_cmd(["git", "-C", str(r), "commit", "-qm", "c"], env=self.env)
+        hd = run_cmd(["git", "-C", str(r), "rev-parse", "HEAD"], env=self.env).stdout.strip()
+        run_cmd(["git", "-C", str(r), "push", "-q", "origin", "HEAD:refs/pull/9/head"], env=self.env)
+        self.assertEqual(self._stage(r, "ro-pr", "start", "execute,verify,land").returncode, 0)
+        self.assertEqual(self._stage(r, "ro-pr", "verify").returncode, 0)
+        self._stage(r, "ro-pr", "enter", "land"); self._stage(r, "ro-pr", "land", "commit", hd)
+        self._stage(r, "ro-pr", "land", "pr", "https://github.com/example/ro-proj/pull/9")
+        prst = json.loads(self._stage(r, "ro-pr", "status", "--json").stdout)
+        self.assertEqual(prst["ci_status"], "unobserved"); self.assertIn("REMOTE_CI_UNOBSERVED", prst["reason_codes"])
+
+        # 6. Corrupted state JSON + tree hash failure + custom stages_file
+        (self.state_dir / "bad-s").write_text("{corrupt\n")
+        bad_st = self._stage(r, "bad-s", "status", "--json")
+        self.assertEqual(bad_st.returncode, 1)
+        self.assertIn("STATE_CORRUPT", json.loads(bad_st.stdout)["reason_codes"])
+
+        r_tf = self._init_repo("tf-repo")
+        self._stage(r_tf, "tf-s", "start", "execute,verify")
+        shutil.rmtree(r_tf / ".git")
+        tf_st = json.loads(self._stage(r_tf, "tf-s", "status", "--json").stdout)
+        self.assertEqual(tf_st["evidence_status"], "unknown"); self.assertIn("TREE_HASH_FAILED", tf_st["reason_codes"])
+        self.assertTrue(tf_st["tree_error"])
+
+        r_cust = self._init_repo("cust-st"); (r_cust / ".jstack").mkdir()
+        (r_cust / ".jstack/stages.md").write_text("## Stages\n\n| Stage | Output | Gate | Providers |\n|---|---|---|---|\n| execute | c | none | `flow:execute` |\n| verify | e | ev | `flow:verify` |\n")
+        (r_cust / ".jstack/config.json").write_text('{"stages_file":".jstack/stages.md"}\n')
+        self._stage(r_cust, "cs", "start", "execute,verify")
+        self.assertEqual(json.loads(self._stage(r_cust, "cs", "status", "--json").stdout)["path"], ["execute", "verify"])
+
 
 if __name__ == "__main__":
     unittest.main()

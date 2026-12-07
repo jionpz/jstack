@@ -202,7 +202,7 @@ def _cmd_enter(args: list[str], sf: Path, sdir: Path) -> int:
                 d["path"] = plist; _write_state(sf, d); print(f"jstack: 范围复核追加 review（{reason}）")
         if sname not in plist: raise LedgerError(f"阶段 {sname} 不在路径 {','.join(plist)} 上")
         if sname == "land" and d.get("scope_baseline") and "review" in plist:
-            if rm := [str(m) for m in gate.evaluate_gate(sf, mode="wait", fallback_repo=repo)["missing"] if str(m).startswith("review ")]: raise LedgerError("\n".join(rm))  # type: ignore[attr-defined]
+            if rm := [str(m) for m in gate.evaluate_gate(sf, mode="readonly", fallback_repo=repo)["missing"] if str(m).startswith("review ")]: raise LedgerError("\n".join(rm))  # type: ignore[attr-defined]
         tk = ""
         if ticket:
             tk = re.sub(r"[\r\n]", " ", ticket)
@@ -365,6 +365,21 @@ def _cmd_end(args: list[str], sf: Path, sdir: Path) -> int:
         except (OSError, ValueError, subprocess.SubprocessError) as err: print(f"jstack: 发布失败：{err}", file=sys.stderr); raise LedgerError(f"本地记录已保存；运行 ./jstack report {run_id} 重试发布") from None
     return 0
 
+def _common_dir(repo: Path) -> Path | None:
+    if not repo.is_dir(): return None
+    rc, out = config.git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    return Path(out).resolve() if rc == 0 and out else None
+def _other_runs(sdir: Path, cur_sf: Path, cur_repo: Path) -> list[dict[str, object]]:
+    rows: list[dict[str, object]] = []
+    cur_common = _common_dir(cur_repo)
+    for p in _session_files(sdir):
+        if p == cur_sf: continue
+        if not (d := config.load_state(p)) or not d.get("run_id"): continue
+        other_repo = str(d.get("repo") or "")
+        same_wt = bool(cur_common is not None and other_repo and _common_dir(Path(other_repo)) == cur_common)
+        if same_wt or config.same_repository(other_repo, cur_repo):
+            rows.append({"run_id": d.get("run_id"), "session": p.name, "worktree": d.get("worktree") or other_repo, "stage": d.get("stage"), "ticket": d.get("ticket"), "started_at": d.get("started_at")})
+    return sorted(rows, key=lambda r: str(r.get("started_at") or ""))
 def _cmd_show_or_status(cmd: str, args: list[str], sf: Path) -> int:
     if cmd == "show":
         if args: raise UsageError()
@@ -384,17 +399,50 @@ def _cmd_show_or_status(cmd: str, args: list[str], sf: Path) -> int:
         print("\n".join(out)); return 0
     if any(tok != "--json" for tok in args): raise UsageError()
     as_json = "--json" in args
-    if cmd == "status" and not sf.is_file(): print(json.dumps({"active": False}, ensure_ascii=False) if as_json else "none"); return 0
-    d = _need_state(sf); res = gate.evaluate_gate(sf, mode="wait", fallback_repo=Path(os.environ.get("JSTACK_REPO") or os.getcwd()))
+    fb = Path(os.environ.get("JSTACK_REPO") or os.getcwd())
+    if not sf.is_file():
+        if cmd == "gate":
+            res = gate.evaluate_gate(sf, mode="readonly", fallback_repo=fb)
+            print(json.dumps(res, ensure_ascii=False) if as_json else "jstack: 门禁已满足")
+            return 0
+        others = _other_runs(sf.parent, sf, fb)
+        if as_json:
+            wt = config.worktree_root(fb) or fb
+            codes = ["NO_ACTIVE_RUN", *(["OTHER_ACTIVE_RUNS"] if others else [])]
+            rec = {"kind": "human_decision" if others else "none", "hint": "发现同仓库其他未结束运行，请显式 resume，不自动接管" if others else "", "commands": ["stage.sh resume --ticket <ref>"] if others else []}
+            print(json.dumps({"active": False, "projection_version": "1.0", "identity": {"session": sf.name, "repo": str(fb), "worktree": str(wt)}, "evidence_status": "unknown", "reason_codes": codes, "ci_status": "unobserved", "legal_next": ["stage.sh resume --ticket <ref>"] if others else ["stage.sh start <阶段>,<阶段>,..."], "recovery": rec, "other_runs": others}, ensure_ascii=False))
+        else: print("none")
+        return 0
+    d = config.load_state(sf)
+    res = gate.evaluate_gate(sf, mode="readonly", fallback_repo=fb)
+    if d is None:
+        if cmd == "gate":
+            print(json.dumps(res, ensure_ascii=False) if as_json else "\n".join(str(m) for m in res["missing"]))  # type: ignore[attr-defined]
+            return 1
+        if as_json:
+            print(json.dumps({"active": True, "session": sf.name, "ok": False, "missing": res["missing"], "projection_version": res["projection_version"], "identity": {"session": sf.name, "repo": str(fb), "worktree": str(config.worktree_root(fb) or fb)}, "evidence_status": res["evidence_status"], "reason_codes": res["reason_codes"], "ci_status": res["ci_status"], "legal_next": res["legal_next"], "recovery": res["recovery"], "other_runs": _other_runs(sf.parent, sf, fb)}, ensure_ascii=False))
+            return 1
+        raise LedgerError("阶段状态格式损坏")
     if cmd == "gate":
         print(json.dumps(res, ensure_ascii=False) if as_json else ("\n".join(str(m) for m in res["missing"]) if res["missing"] else "jstack: 门禁已满足"))  # type: ignore[attr-defined]
         return 0 if res["ok"] else 1
-    pay = {"active": True, "run_id": d.get("run_id"), "session": sf.name, "repo": d.get("repo"), "size": d.get("size"), "stage": res["stage"], "path": res["path"], "ok": res["ok"], "missing": res["missing"], "paused": res["paused"], "asks": res["asks"]}
+    repo_p = Path(str(d.get("repo") or fb))
+    others = _other_runs(sf.parent, sf, repo_p)
+    ident = {"run_id": d.get("run_id"), "session": sf.name, "repo": d.get("repo"), "worktree": d.get("worktree") or d.get("repo"), "ticket": d.get("ticket"), "stage": res["stage"]}
+    pay = {
+        "active": True, "run_id": d.get("run_id"), "session": sf.name, "repo": d.get("repo"), "size": d.get("size"),
+        "stage": res["stage"], "path": res["path"], "ok": res["ok"], "missing": res["missing"], "paused": res["paused"], "asks": res["asks"],
+        "projection_version": res["projection_version"], "identity": ident, "evidence_status": res["evidence_status"],
+        "reason_codes": res["reason_codes"], "ci_status": res["ci_status"], "legal_next": res["legal_next"],
+        "recovery": res["recovery"], "tree_error": res["tree_error"], "other_runs": others,
+    }
     if as_json: print(json.dumps(pay, ensure_ascii=False))
     else:
-        print(f"run: {pay['run_id']} ({pay['session']})\nstage: {pay['stage']} ({' → '.join(res['path']) if isinstance(res['path'], list) else ''})\ngate: {'ok' if pay['ok'] else len(pay['missing'])} missing")  # type: ignore[arg-type]
+        print(f"run: {pay['run_id']} ({pay['session']})\nstage: {pay['stage']} ({' → '.join(res['path']) if isinstance(res['path'], list) else ''})\nevidence: {res['evidence_status']} | ci: {res['ci_status']}\ngate: {'ok' if pay['ok'] else len(pay['missing'])} missing")  # type: ignore[arg-type]
         for m in res["missing"]: print(f"  - {m}")  # type: ignore[attr-defined]
         for q in res["asks"]: print(f"ask: {q}")  # type: ignore[attr-defined]
+        if res["legal_next"]: print(f"next: {', '.join(res['legal_next'])}")  # type: ignore[arg-type]
+        if others: print(f"other runs: {len(others)} (use resume --ticket)")
     return 0
 
 def _cmd_events(args: list[str], sdir: Path, run_opt: str, sf: Path | None) -> int:
