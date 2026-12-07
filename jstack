@@ -8,7 +8,7 @@
 #   ./jstack sync [插件 [ref]]     ./jstack build    ./jstack release --check|--publish
 #   ./jstack check [--smoke]       ./jstack smoke [claude-code|pi|omp|cursor|codex|all]
 #   ./jstack eval [args...]        ./jstack eval list | --selftest [任务名...]
-#   ./jstack doctor [--json] [--no-fail] [--updates] [--repo <dir>]
+#   ./jstack doctor [--json|--structured] [--probe-mcp <id>] [--no-fail] [--updates] [--repo <dir>]
 #   ./jstack run|contract|verify|check-receipt|pre-push [...]
 #   ./jstack runs [...]            ./jstack report <run-id>
 #   ./jstack managed-export [...]  ./jstack tools export|resolve [...]

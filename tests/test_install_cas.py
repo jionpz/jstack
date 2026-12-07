@@ -428,6 +428,95 @@ esac
         gate.unlink(); (self.iso.home / "lt").write_text("keep\n"); gate.symlink_to(self.iso.home / "lt")
         self.assertNotEqual(run_omp().returncode, 0); self.assertEqual((self.iso.home / "lt").read_text(), "keep\n")
 
+    def test_managed_capabilities_projection_coexistence_and_rollback(self) -> None:
+        r = self.iso.base / "cap-proj"; init_git_repo(r)
+        # Pre-existing user configs & third-party MCP/hooks/settings
+        (r / ".mcp.json").write_text(json.dumps({"mcpServers": {"third-party": {"command": "echo", "args": ["tp"]}}}))
+        (r / ".claude").mkdir(); (r / ".claude/settings.json").write_text(json.dumps({"userSetting": "keep", "hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "true"}]}]}}))
+        (r / ".pi").mkdir(); (r / ".pi/settings.json").write_text(json.dumps({"theme": "nord"}))
+        (r / ".jstack/custom/skills/team-lint").mkdir(parents=True)
+        (r / ".jstack/custom/skills/team-lint/SKILL.md").write_text("---\nname: team-lint\ndescription: lint\n---\n")
+        (r / ".jstack/custom/agents").mkdir(parents=True)
+        (r / ".jstack/custom/agents/sec-auditor.md").write_text("---\nname: sec-auditor\ndescription: audit\nbackground: true\n---\nCheck security.\n")
+
+        # Reject secrets in MCP and forbidden boundary keys in settings
+        for bad_cfg in (
+            {"capabilities": {"mcp": [{"id": "bad", "enabled": True, "command": "node", "env": {"API_KEY": "secret"}}]}},
+            {"capabilities": {"settings": [{"id": "s1", "harness": "claude-code", "key": "permissions", "value": "allow"}]}},
+        ):
+            (r / ".jstack/config.json").write_text(json.dumps(bad_cfg))
+            self.assertNotEqual(run_cmd([str(JSTACK), "install", "--scope", "project", "--harnesses", "claude-code", "--repo", str(r)], env=self.env).returncode, 0)
+
+        # Default MCP disabled (opt-in) + skill/agent/settings enabled
+        cfg = {
+            "capabilities": {
+                "skills": [{"id": "team-lint", "source": ".jstack/custom/skills/team-lint"}],
+                "agents": [{"id": "sec-auditor", "source": ".jstack/custom/agents/sec-auditor.md"}],
+                "mcp": [{"id": "echo-mcp", "command": sys.executable, "args": ["-c", "pass"], "env_refs": ["DEMO_API_TOKEN"]}],
+                "settings": [
+                    {"id": "cl-clean", "harness": "claude-code", "key": "cleanupPeriodDays", "value": 30},
+                    {"id": "pi-think", "harness": "pi", "key": "defaultThinkingLevel", "value": "medium"},
+                ],
+            }
+        }
+        (r / ".jstack/config.json").write_text(json.dumps(cfg))
+        dry = self._run_js("install", "--all", "--scope", "project", "--repo", str(r), "--dry-run")
+        self.assertEqual(dry.returncode, 0, dry.stderr); self.assertIn("新增 .claude/skills/team-lint", dry.stdout)
+        self.assertFalse((r / ".jstack/lock.json").exists())
+
+        self.assertEqual(self._run_js("install", "--all", "--scope", "project", "--repo", str(r)).returncode, 0)
+        self.assertNotIn("echo-mcp", json.loads((r / ".mcp.json").read_text())["mcpServers"])
+        self.assertTrue((r / ".claude/skills/team-lint/SKILL.md").is_file())
+        self.assertTrue((r / ".agents/skills/team-lint/SKILL.md").is_file())
+        self.assertIn("run_in_background: true", (r / ".agents/agents/sec-auditor.md").read_text())
+        self.assertIn("developer_instructions", (r / ".codex/agents/sec-auditor.toml").read_text())
+        self.assertEqual(json.loads((r / ".claude/settings.json").read_text())["cleanupPeriodDays"], 30)
+        self.assertEqual(json.loads((r / ".claude/settings.json").read_text())["userSetting"], "keep")
+        self.assertEqual(json.loads((r / ".pi/settings.json").read_text())["defaultThinkingLevel"], "medium")
+        self.assertEqual(json.loads((r / ".pi/settings.json").read_text())["theme"], "nord")
+
+        # Enable MCP -> dry-run reports unsupported on pi/omp/codex; install writes .mcp.json + .cursor/mcp.json
+        cfg["capabilities"]["mcp"][0]["enabled"] = True
+        (r / ".jstack/config.json").write_text(json.dumps(cfg))
+        dry2 = self._run_js("refresh", "--repo", str(r), "--dry-run")
+        self.assertEqual(dry2.returncode, 0); self.assertIn("! 不支持：echo-mcp (mcp) -> pi", dry2.stdout)
+        self.assertEqual(self._run_js("refresh", "--repo", str(r)).returncode, 0)
+        self.assertEqual(self._run_js("refresh", "--repo", str(r)).returncode, 0)  # idempotent
+        cl_mcp = json.loads((r / ".mcp.json").read_text())["mcpServers"]
+        cu_mcp = json.loads((r / ".cursor/mcp.json").read_text())["mcpServers"]
+        self.assertEqual(cl_mcp["third-party"], {"command": "echo", "args": ["tp"]})
+        self.assertEqual(cl_mcp["echo-mcp"]["env"], {"DEMO_API_TOKEN": "${DEMO_API_TOKEN}"})
+        self.assertEqual(cu_mcp["echo-mcp"]["env"], {"DEMO_API_TOKEN": "${env:DEMO_API_TOKEN}"})
+
+        # Partial disable removes ONLY disabled capability while keeping others & third-party config
+        cfg["capabilities"]["mcp"][0]["enabled"] = False
+        cfg["capabilities"]["settings"][1]["enabled"] = False
+        (r / ".jstack/config.json").write_text(json.dumps(cfg))
+        self.assertEqual(self._run_js("refresh", "--repo", str(r)).returncode, 0)
+        self.assertEqual(list(json.loads((r / ".mcp.json").read_text())["mcpServers"]), ["third-party"])
+        self.assertFalse((r / ".cursor/mcp.json").exists())
+        self.assertEqual(json.loads((r / ".pi/settings.json").read_text()), {"theme": "nord"})
+
+        # Third-party MCP server ID conflict refuses without overwriting
+        cfg["capabilities"]["mcp"][0]["id"] = "third-party"; cfg["capabilities"]["mcp"][0]["enabled"] = True
+        (r / ".jstack/config.json").write_text(json.dumps(cfg))
+        conf = self._run_js("refresh", "--repo", str(r))
+        self.assertNotEqual(conf.returncode, 0); self.assertIn("已有第三方 MCP 服务 third-party", conf.stderr)
+        self.assertEqual(json.loads((r / ".mcp.json").read_text())["mcpServers"]["third-party"]["args"], ["tp"])
+
+        # Restore valid config, hydrate cold clone, and verify clean uninstall
+        cfg["capabilities"]["mcp"][0]["id"] = "echo-mcp"
+        (r / ".jstack/config.json").write_text(json.dumps(cfg))
+        self.assertEqual(self._run_js("refresh", "--repo", str(r)).returncode, 0)
+        run_cmd(["git", "-C", str(r), "add", "-A"], env=self.env); run_cmd(["git", "-C", str(r), "commit", "-qm", "caps"], env=self.env)
+        clone = self.iso.base / "cap-clone"; run_cmd(["git", "clone", "-q", str(r), str(clone)], env=self.env)
+        self.assertEqual(self._run_js("hydrate", "--repo", str(clone)).returncode, 0)
+        self.assertEqual(self._run_js("doctor", "--repo", str(clone)).returncode, 0)
+        self.assertEqual(self._run_js("uninstall", "--scope", "project", "--repo", str(clone)).returncode, 0)
+        self.assertEqual(json.loads((clone / ".mcp.json").read_text()), {"mcpServers": {"third-party": {"command": "echo", "args": ["tp"]}}})
+        self.assertEqual(json.loads((clone / ".claude/settings.json").read_text())["userSetting"], "keep")
+        self.assertNotIn("cleanupPeriodDays", json.loads((clone / ".claude/settings.json").read_text()))
+
 
 if __name__ == "__main__":
     unittest.main()

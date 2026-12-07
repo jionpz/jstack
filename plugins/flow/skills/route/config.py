@@ -66,12 +66,63 @@ def adr_settings(repo: Path) -> tuple[str, int]:
     adr = dd.get("adr") if isinstance(dd.get("adr"), str) and dd["adr"] else "docs/adr"
     raw = os.environ.get("JSTACK_ADR_MAX") or dd.get("adr_max") or 50
     return adr, raw if type(raw) is int and raw > 0 else (int(raw) if isinstance(raw, str) and raw.isdigit() and int(raw) > 0 else 50)
+CAP_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
+ENV_REF_RE = re.compile(r"^[A-Z_][A-Z0-9_]*$")
+SECRET_RE = re.compile(r"(?:api[_-]?key|token|secret|password|authorization)", re.IGNORECASE)
+FORBIDDEN_SETTING_KEYS = {"permissions", "hooks", "packages", "models", "providers", "env", "apiKey", "api_key", "token", "secret", "password", "sandbox", "sandbox_mode", "approval_policy", "mcpServers"}
+CAP_HARNESSES = ("claude-code", "pi", "omp", "cursor", "codex")
+def capabilities_settings(repo: Path) -> dict[str, list[dict[str, object]]]:
+    raw = (load_json_object(repo / ".jstack/config.json", "仓库级配置") or {}).get("capabilities")
+    out: dict[str, list[dict[str, object]]] = {k: [] for k in ("skills", "agents", "mcp", "settings")}
+    if raw is None: return out
+    if not isinstance(raw, dict): raise ValueError("capabilities 必须是 JSON 对象")
+    if unk := set(raw) - set(out): raise ValueError(f"capabilities 包含未知分组：{', '.join(sorted(unk))}")
+    for kind in out:
+        items = raw.get(kind, [])
+        if not isinstance(items, list): raise ValueError(f"capabilities.{kind} 必须是数组")
+        seen: set[str] = set()
+        for it in items:
+            if not isinstance(it, dict): raise ValueError(f"capabilities.{kind} 每项必须是对象")
+            cid = it.get("id")
+            if not isinstance(cid, str) or not CAP_ID_RE.fullmatch(cid): raise ValueError(f"capabilities.{kind} id 不合法：{cid!r}")
+            if cid in seen: raise ValueError(f"capabilities.{kind} id 重复：{cid}")
+            seen.add(cid)
+            en = it.get("enabled", kind != "mcp")
+            if type(en) is not bool: raise ValueError(f"capabilities.{kind}.{cid}.enabled 必须是布尔值")
+            hs = it.get("harnesses")
+            if hs is not None:
+                if not isinstance(hs, list) or not hs or any(not isinstance(h, str) or h not in CAP_HARNESSES for h in hs): raise ValueError(f"capabilities.{kind}.{cid}.harnesses 无效")
+            if kind in ("skills", "agents"):
+                src = it.get("source")
+                if not isinstance(src, str) or not src: raise ValueError(f"capabilities.{kind}.{cid} 缺少 source")
+                tgt = _inside(repo, src, f"capabilities.{kind}.{cid}.source")
+                if (repo / src).is_symlink() or (tgt.is_symlink()): raise ValueError(f"capabilities.{kind}.{cid}.source 不能是符号链接")
+                if kind == "skills" and not (tgt / "SKILL.md").is_file(): raise ValueError(f"capabilities.skills.{cid} 缺少 SKILL.md：{src}")
+                if kind == "agents" and (not tgt.is_file() or "description:" not in tgt.read_text(encoding="utf-8", errors="replace")): raise ValueError(f"capabilities.agents.{cid} 必须是含 description frontmatter 的文件：{src}")
+                out[kind].append({"id": cid, "source": tgt.relative_to(repo.resolve()).as_posix(), "enabled": en, **({"harnesses": list(hs)} if hs else {})})
+            elif kind == "mcp":
+                if "env" in it or any(k for k in it if SECRET_RE.search(k)): raise ValueError(f"capabilities.mcp.{cid} 禁止明文 env 或密钥字段，请使用 env_refs")
+                tr, cmd, args = it.get("transport", "stdio"), it.get("command"), it.get("args", [])
+                if tr != "stdio": raise ValueError(f"capabilities.mcp.{cid} 仅支持 stdio transport")
+                if not isinstance(cmd, str) or not cmd.strip() or SECRET_RE.search(cmd): raise ValueError(f"capabilities.mcp.{cid}.command 无效或疑似含密钥")
+                if not isinstance(args, list) or any(not isinstance(a, str) or SECRET_RE.search(a) or "://" in a and "@" in a for a in args): raise ValueError(f"capabilities.mcp.{cid}.args 无效或疑似含凭据")
+                er = it.get("env_refs", [])
+                if not isinstance(er, list) or any(not isinstance(v, str) or not ENV_REF_RE.fullmatch(v) for v in er): raise ValueError(f"capabilities.mcp.{cid}.env_refs 必须是环境变量名数组")
+                out[kind].append({"id": cid, "enabled": en, "transport": "stdio", "command": cmd.strip(), "args": list(args), "env_refs": list(er), **({"harnesses": list(hs)} if hs else {})})
+            else:
+                h, k, v = it.get("harness"), it.get("key"), it.get("value")
+                if not isinstance(h, str) or h not in CAP_HARNESSES: raise ValueError(f"capabilities.settings.{cid}.harness 无效")
+                if not isinstance(k, str) or not k or k in FORBIDDEN_SETTING_KEYS or k.lower().startswith("sandbox") or SECRET_RE.search(k): raise ValueError(f"capabilities.settings.{cid}.key 不受管或含敏感边界键：{k!r}")
+                if isinstance(v, dict) or (isinstance(v, list) and any(isinstance(x, (dict, list)) for x in v)) or (not isinstance(v, (str, int, float, bool, list))): raise ValueError(f"capabilities.settings.{cid}.value 必须是非敏感标量或简单数组")
+                if isinstance(v, str) and SECRET_RE.search(v): raise ValueError(f"capabilities.settings.{cid}.value 疑似含密钥")
+                out[kind].append({"id": cid, "harness": h, "key": k, "value": v, "enabled": en})
+    return out
 def validate_repo_config(repo: Path) -> list[str]:
     try: data = load_json_object(repo / ".jstack/config.json", "仓库级配置")
     except ValueError as exc: return [str(exc)]
     if data is None: return []
     errs = list(dict.fromkeys(msg for k, msg in FORBIDDEN.items() if k in data))
-    for fn in (lambda: verify_settings(repo), lambda: _gbrain(repo / ".jstack/config.json", "仓库级配置")):
+    for fn in (lambda: verify_settings(repo), lambda: _gbrain(repo / ".jstack/config.json", "仓库级配置"), lambda: capabilities_settings(repo)):
         try: fn()
         except ValueError as exc: errs.append(str(exc))
     tr, dd, sf = data.get("tracker"), data.get("domain_docs"), data.get("stages_file")
