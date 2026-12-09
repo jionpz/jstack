@@ -11,12 +11,16 @@
 ./jstack managed-export --route > /tmp/jstack-route.json
 ./jstack managed-export --route --completion-target branch_ready \
   > /tmp/jstack-route-branch-ready.json
+./jstack managed-export --route --protocol-version 2.0 --completion-target merged \
+  > /tmp/jstack-route-v2-merged.json
 ./jstack managed-export --ticket-id JT-101 --ticket-title "修复登录回跳" \
   > /tmp/jstack-ticket.json
 ./jstack managed-export --ticket-id JT-101 --ticket-title "修复登录回跳" \
   --ticket-description "复现步骤、验收标准与边界条件" > /tmp/jstack-ticket.json
 ./jstack managed-export --ticket-id JT-101 --ticket-title "修复登录回跳" \
   --completion-target pr_ready > /tmp/jstack-ticket-pr-ready.json
+./jstack managed-export --ticket-id JT-101 --ticket-title "修复登录回跳" \
+  --protocol-version 2.0 --size M --completion-target merged > /tmp/jstack-ticket-v2.json
 ```
 
 路线包和单 ticket 工程包的 `instructions.stages` 包含完整阶段表及 `Tier` 列。支持结构化层级的调用方可以加 `--with-stage-tiers`，在包顶层得到 `stage_tiers`，其中每个阶段都对应 `{"work": "bulk", "gate": null}` 或一个有裁决层级的对象。该字段参与 `content_digest`。当前 Keel 1.0 的 schema 只接受默认包格式。
@@ -33,7 +37,7 @@ Keel 接收并保存完整内容和摘要；旧任务不受本地文件或后续
 L/XL/pstack/land/archive 路线。现有交互式 route、命令权限与插件安装行为保持原有
 语义。模型和凭据由 Keel 的运行环境明确配置，不由项目包指定。
 
-验证：`python3 tests/managed-export.py` 的确定性测试已加入 `./jstack check`。真实模型
+验证：`python3 -I -B -m unittest discover -s tests -p 'test_managed_tools.py'` 的确定性测试已加入 `./jstack check`。真实模型
 运行由 Keel 的单独验收承担；缺推理 CLI 的静态检查不等于真实模型验收。
 
 ## route 工程包
@@ -74,8 +78,7 @@ SHA256 和字节数；任一内容变化都会同时改变对应来源摘要和�
 拒绝导出。
 
 route 的 `completion_target` 缺省为 `pr_ready`，可用 `--completion-target
-branch_ready` 改为分支完成。与 ticket 模式一样，它只声明完成边界，不执行 push、PR
-或 CI。
+branch_ready|pr_ready|merged` 显式指定完成边界。与 ticket 模式一样，它只声明完成目标，不执行 push、PR、CI 或 merge（外部副作用权限由 Keel 项目级 owner 策略与受控网关执行）。
 
 与单 ticket 模式的区别：
 
@@ -118,7 +121,15 @@ SHA 的必需 check 通过。
 `--ticket-description` 可选携带 1..20000 字符的 ticket 正文，缺省不写入
 `ticket.description`，兼容既有包。
 
-验证：`python3 tests/managed-export.py` 覆盖调查包、ticket 四阶段、route 五档与
-展开上限、固定阶段模板、route 的 8 个来源摘要、archive gate、planner 说明嵌入、
-可选 ticket 正文、`branch_ready` / `pr_ready` 两种完成目标、摘要稳定性、越界软链、
-缺来源/缺 provider/缺 profile/非法 size 与内容变化。
+## 自治轮次契约（`--protocol-version 2.0`）与兼容矩阵
+
+显式传入 `--protocol-version 2.0`（见 [ADR-0015](adr/0015-autonomous-managed-contract.md)）时，导出器继续以 `stages.md` 和 `tool-policy.json` 为单一事实源，在不改动默认 `1.0` 行为的前提下增加 `execution_model="autonomous_cycle"`、route 包 `direct_single_ticket_sizes=["XS","S"]` 与 `obligations`（分离 `author_turn` 单轮可组合能力与干净提交结算、`independent_gates` 隔离上下文且排除作者写权限的 `verify`/`review` 可并行义务、以及 `delivery_settlement` 的 `land` 确定性控制面结算），所有新增字段纳入 `content_digest`。
+
+| 协议版本 | 模式 | 允许 `--size` | 允许 `--completion-target` | 执行语义与兼容诊断 |
+|---|---|---|---|---|
+| `1.0`（默认） | `investigation` | 不适用 | 不适用 | 只读调查影子包；传 `--protocol-version 2.0` 显式报错拒绝 |
+| `1.0`（默认） | `ticket` / `route` | `ticket`: `XS/S`；`route`: 五档 | `branch_ready` / `pr_ready` / `merged` | 固定四阶段顺序；在途与旧版 Keel 完全兼容 |
+| `2.0`（显式） | `ticket` / `route` | `ticket`: `XS/S/M`；`route`: 五档（`XS/S` 支持单逻辑节点直通） | `branch_ready` / `pr_ready` / `merged` | `autonomous_cycle` + `obligations`；仅支持 `1.0` 的旧版 Keel 明确报协议版本不支持，不静默回退 |
+| 其他未知版本 | 任意 | 任意 | 任意 | `managed-export` 与 Keel 均显式报错拒绝 |
+
+验证：`python3 -I -B -m unittest discover -s tests -p 'test_managed_tools.py'` 覆盖调查包、`1.0`/`2.0` ticket 与 route、三类完成目标、`obligations` 独立写权限隔离校验、未知版本/非法组合诊断、8 个来源摘要、archive gate、摘要稳定性与越界软链。
