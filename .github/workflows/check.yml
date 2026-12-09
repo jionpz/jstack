@@ -71,4 +71,7 @@ jobs:
           rsync --version | head -1
           claude --version
 
+      - name: 水合 dogfood vendor（CAS 模式，冷启动时校验构建产物与 lock）
+        run: ./jstack hydrate --repo .
+
       - run: ./jstack check
