@@ -10,7 +10,7 @@ Skip routing for ordinary conversation or an explicit other workflow entry.
 
 # jstack 维护不变量
 
-改动工作流前先阅读核心 ADR：[ADR-0002](docs/adr/0002-flow-is-the-product.md)（阶段边界）、[ADR-0003](docs/adr/0003-two-tier-models.md)（`work`/`gate` 语义）、[ADR-0004](docs/adr/0004-attention-protocol.md)（高风险人工门）、[ADR-0005](docs/adr/0005-task-ledger-replaces-trellis.md)（只用 tracker）、[ADR-0006](docs/adr/0006-project-level-install.md) / [0011](docs/adr/0011-compiled-fast-paths-and-entry-slimming.md) / [0012](docs/adr/0012-cas-hydration-replaces-committed-vendor.md) / [0013](docs/adr/0013-out-of-tree-contract-lock-and-tree-receipt-gate.md) / [0014](docs/adr/0014-composable-providers-and-managed-capabilities.md)。详细五端能力见 [docs/harness.md](docs/harness.md)，CI 与发布见 [docs/operations.md](docs/operations.md)。
+改动工作流前先阅读核心 ADR：[ADR-0002](docs/adr/0002-flow-is-the-product.md)（阶段边界）、[ADR-0003](docs/adr/0003-two-tier-models.md)（`work`/`gate` 语义）、[ADR-0004](docs/adr/0004-attention-protocol.md)（高风险人工门）、[ADR-0005](docs/adr/0005-task-ledger-replaces-trellis.md)（只用 tracker）、[ADR-0006](docs/adr/0006-project-level-install.md) / [0011](docs/adr/0011-compiled-fast-paths-and-entry-slimming.md) / [0012](docs/adr/0012-cas-hydration-replaces-committed-vendor.md) / [0013](docs/adr/0013-out-of-tree-contract-lock-and-tree-receipt-gate.md) / [0014](docs/adr/0014-composable-providers-and-managed-capabilities.md) / [0015](docs/adr/0015-autonomous-managed-contract.md)。详细五端能力见 [docs/harness.md](docs/harness.md)，CI 与发布见 [docs/operations.md](docs/operations.md)。
 
 - **目录所有权（严禁越界手改）**：
   - `upstream/<插件>/`：仅由 `./jstack sync <插件>` 写入（`pstack` 为整棵 Claude 树，`spec` 只取 `jstack` 脚本 `PICK` 的 10 个 skill，禁止收入 `implement*`/`ask-matt`）。
