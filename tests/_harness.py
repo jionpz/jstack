@@ -26,9 +26,17 @@ def bash_exe() -> str:
     return "/bin/bash" if os.access("/bin/bash", os.X_OK) else (shutil.which("bash") or "bash")
 
 
+# 与 src/flow/hooks/hooks.py 的 ENV_SIDS 一致：宿主会话的 id 不得泄漏进被测子进程。
+_SID_VARS = ("JSTACK_SESSION_ID", "PI_SESSION_ID", "CLAUDE_CODE_SESSION_ID", "CURSOR_CONVERSATION_ID", "CODEX_SESSION_ID")
+
+
+def _base_env() -> dict[str, str]:
+    return {k: v for k, v in os.environ.items() if k not in _SID_VARS}
+
+
 def run_cmd(argv: list[str], *, cwd: Path | None = None, env: dict[str, str] | None = None,
             input: str | None = None, timeout: int = 60, keep_env: bool = True) -> subprocess.CompletedProcess[str]:
-    merged = (os.environ.copy() if keep_env else {}) if env is None else ({**os.environ, **env} if keep_env else env)
+    merged = (_base_env() if keep_env else {}) if env is None else ({**_base_env(), **env} if keep_env else env)
     return subprocess.run(argv, cwd=cwd, env=merged, input=input, capture_output=True, text=True, timeout=timeout, check=False)
 
 
