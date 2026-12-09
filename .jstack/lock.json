@@ -1,7 +1,7 @@
 {
   "version": 2,
   "entry_mode": "minimal",
-  "vendor_mode": "committed",
+  "vendor_mode": "cas",
   "jstack": {
     "version": "2.3.0",
     "commit": "451fb9ef3a1b13002972197f3fe31202cb2c6fd4"

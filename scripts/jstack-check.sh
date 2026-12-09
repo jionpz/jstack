@@ -93,7 +93,10 @@ check_route_budget() {
 
 check_dogfood_vendor() {
 	local vendor="$ROOT/.jstack/vendor" p drifted="" built_hash vendor_hash
-	[ -d "$vendor/plugins" ] || return 0
+	if [ ! -d "$vendor/plugins" ]; then
+		[ -f "$ROOT/.jstack/lock.json" ] || return 0
+		say "✗ dogfood .jstack/vendor 未水合（lock 存在）；先运行 ./jstack hydrate --repo ."; return 1
+	fi
 	for p in $PLUGINS; do
 		if [ ! -d "$ROOT/plugins/$p" ] || [ ! -d "$vendor/plugins/$p" ]; then drifted="${drifted}${drifted:+, }plugins/$p"; continue; fi
 		built_hash=$(tree_hash "$ROOT/plugins/$p") || return 1
