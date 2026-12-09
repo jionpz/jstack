@@ -79,7 +79,7 @@ Read the leaf skill in full for any principle you apply. Each entry names when i
 
 **Always pause** for irreversible writes: force-push to shared branches, deploys, data deletion, customer messages.
 
-**Never pause for these** (they are not approval points): the next batch of an already-approved plan or dependency order; routine wrap-up (review diff, local commit, archive task, finish-work); read-only verification (inspect, confirm effective config, open preview, read logs); follow-up steps of a task the user already started; workflow consent prompts that have a recommended option (take it, ask only on real ambiguity); action classes the user already authorized this session; API errors (429/5xx/timeout): back off, retry, switch route yourself. End each stretch with: conclusion → unfinished (uncommitted/unpushed/uncleaned) → next step, then keep going.
+**Never pause for these** (they are not approval points; the Always-pause list above still wins): the next batch of an already-approved plan or dependency order; routine wrap-up (review diff, local commit, archive the finished task, run the landing steps); read-only verification (inspect, confirm effective config, open preview, read logs); follow-up steps of a task the user already started; workflow consent prompts that have a recommended option (take it, ask only on real ambiguity); action classes the user already authorized this session (never irreversible ones); API errors (429/5xx/timeout): back off, retry, switch route yourself. End each stretch with: conclusion → unfinished (uncommitted/unpushed/uncleaned) → next step, then keep going.
 
 **Session overrides:** "Don't stop" / "going to bed" / "run until done" / "be fully autonomous" → keep going.
 
