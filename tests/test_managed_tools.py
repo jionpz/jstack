@@ -120,8 +120,44 @@ class ManagedToolsTests(unittest.TestCase):
         self.assertEqual(rt_tier["content_digest"], _digest(rt_tier))
 
         # Validation failures (missing provider, missing profile, bad size, bad args, symlink plan, missing archive gate)
-        for bad_args in (["--completion-target", "pr_ready"], ["--ticket-id", "JT-101", "--size", "M"], ["--route", "--ticket-id", "JT-101"], ["--ticket-description", "x"]):
+        for bad_args in (["--completion-target", "pr_ready"], ["--ticket-id", "JT-101", "--size", "M"], ["--route", "--ticket-id", "JT-101"], ["--ticket-description", "x"], ["--protocol-version", "2.0"], ["--route", "--protocol-version", "3.0"], ["--route", "--completion-target", "deploy_prod"]):
             self.assertNotEqual(run_cmd([*tk_cmd, *bad_args]).returncode, 0)
+        self.assertIn("不支持的 managed 协议版本：3.0", run_cmd([*tk_cmd, "--route", "--protocol-version", "3.0"]).stderr)
+        self.assertIn("investigation 模式仅支持 protocol_version=1.0", run_cmd([*tk_cmd, "--protocol-version", "2.0"]).stderr)
+        self.assertIn("不支持的 completion target", run_cmd([*tk_cmd, "--route", "--completion-target", "deploy_prod"]).stderr)
+
+        # Protocol 2.0 autonomous_cycle contract (route + ticket M + merged + digest stability + v1 unchanged)
+        rt_v1_implicit = json.loads(run_cmd([*tk_cmd, "--route"]).stdout)
+        rt_v1_explicit = json.loads(run_cmd([*tk_cmd, "--route", "--protocol-version", "1.0"]).stdout)
+        self.assertEqual(rt_v1_implicit["content_digest"], rt_v1_explicit["content_digest"])
+        rt_v2 = json.loads(run_cmd([*tk_cmd, "--route", "--protocol-version", "2.0", "--completion-target", "merged"]).stdout)
+        self.assertEqual((rt_v2["protocol_version"], rt_v2["execution_model"], rt_v2["completion_target"], rt_v2["direct_single_ticket_sizes"], rt_v2["content_digest"]),
+                         ("2.0", "autonomous_cycle", "merged", ["XS", "S"], _digest(rt_v2)))
+        ob = rt_v2["obligations"]
+        self.assertEqual((ob["author_turn"]["stage"], ob["author_turn"]["receipt_policy"], ob["delivery_settlement"]["mode"]),
+                         ("execute", "optional_on_clean_commit", "deterministic_control"))
+        self.assertEqual([g["stage"] for g in ob["independent_gates"]], ["verify", "review"])
+        self.assertTrue(all(g["fresh_context"] and g["author_self_report_excluded"] for g in ob["independent_gates"]))
+
+        tk_v2 = json.loads(run_cmd([*tk_cmd, "--ticket-id", "JT-202", "--size", "M", "--protocol-version", "2.0", "--completion-target", "merged"]).stdout)
+        self.assertEqual((tk_v2["protocol_version"], tk_v2["execution_model"], tk_v2["route"]["size"], tk_v2["completion_target"], tk_v2["content_digest"]),
+                         ("2.0", "autonomous_cycle", "M", "merged", _digest(tk_v2)))
+
+        # Reject independent gate polluted with author edit/write capability in 2.0
+        bad_pol = json.loads((tr / POLICY).read_text())
+        bad_pol["profiles"]["reviewer"]["capabilities"] = ["read", "edit", "bash"]
+        orig_pol = (tr / POLICY).read_text()
+        (tr / POLICY).write_text(json.dumps(bad_pol))
+        self.assertIn("不得包含作者写权限", run_cmd([*tk_cmd, "--route", "--protocol-version", "2.0"]).stderr)
+        (tr / POLICY).write_text(orig_pol)
+
+        # Real repo CLI export smoke check for 2.0 merged route package
+        real_v2_res = run_cmd([str(REPO / "jstack"), "managed-export", "--route", "--protocol-version", "2.0", "--completion-target", "merged"], cwd=REPO)
+        self.assertEqual(real_v2_res.returncode, 0, real_v2_res.stderr)
+        real_v2 = json.loads(real_v2_res.stdout)
+        self.assertEqual((real_v2["protocol_version"], real_v2["execution_model"], real_v2["completion_target"], real_v2["content_digest"]),
+                         ("2.0", "autonomous_cycle", "merged", _digest(real_v2)))
+
         (tr / PROVIDERS["verify"]).unlink(); self.assertNotEqual(run_cmd([*tk_cmd, "--ticket-id", "JT-101"]).returncode, 0)
         (tr / PROVIDERS["verify"]).write_text("ok\n")
         (tr / STAGES).write_text((tr / STAGES).read_text().replace("| archive | closed | evidence |", "| archive | closed |  |"))

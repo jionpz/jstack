@@ -17,7 +17,10 @@ from stage_table import StageTableError, parse_stage_table, stage_tiers  # noqa:
 ROUTE_PATH, STAGES_PATH = Path("src/flow/skills/route/SKILL.md"), Path("src/flow/skills/route/stages.md")
 EXECUTE_PATH, PLAN_PATH, TOOL_POLICY_PATH = Path("src/managed/investigate.md"), Path("src/managed/plan.md"), Path("src/flow/skills/route/tool-policy.json")
 MUST_STOP_TEXT = "must-stop 守卫已停用。命令权限由 harness 的权限设置与资源侧共同管理；破坏性、不可逆或跨边界的动作仍须用户确认。"
-TICKET_SIZES, ROUTE_SIZES = ("XS", "S"), ("XS", "S", "M", "L", "XL")
+TICKET_SIZES_V1, TICKET_SIZES_V2, ROUTE_SIZES = ("XS", "S"), ("XS", "S", "M"), ("XS", "S", "M", "L", "XL")
+PROTOCOL_VERSIONS, COMPLETION_TARGETS = ("1.0", "2.0"), ("branch_ready", "pr_ready", "merged")
+DIRECT_SINGLE_TICKET_SIZES = ("XS", "S")
+REQUIRED_OBLIGATION_STAGES = ("execute", "verify", "review", "land")
 ROUTE_GRAPH_LIMITS = {"XS": (1, 1), "S": (1, 1), "M": (1, 3), "L": (2, 12), "XL": (2, 20)}
 LEGACY_TICKET_PROVIDERS = {"execute": "flow:execute", "verify": "pstack:principle-prove-it-works", "review": "flow:review", "land": "flow:land"}
 PROVIDER_RE = re.compile(r"(flow|pstack|spec):([a-z0-9-]+)((?:/[a-zA-Z0-9_-][a-zA-Z0-9_.-]*)*)")
@@ -146,18 +149,85 @@ def export_investigation(root: Path) -> dict[str, object]:
     return {"protocol_version": "1.0", "workflow_id": "jstack", "mode": "investigation", "source_commit": source_commit(root), "stages": ["execute"], "instructions": {"route": route, "stages": stages, "execute": execute}}
 
 
-def export_ticket(root: Path, ticket_id: str, ticket_title: str, ticket_description: str | None, size: str, completion_target: str = "branch_ready", *, include_stage_tiers: bool = False) -> dict[str, object]:
+def validate_protocol_and_target(protocol_version: str, completion_target: str) -> None:
+    if protocol_version not in PROTOCOL_VERSIONS:
+        raise ExportError(f"不支持的 managed 协议版本：{protocol_version}（仅支持 1.0 或 2.0）")
+    if completion_target not in COMPLETION_TARGETS:
+        raise ExportError(f"不支持的 completion target：{completion_target}（仅支持 branch_ready、pr_ready 或 merged）")
+
+
+def build_autonomous_obligations(
+    stages: list[dict[str, object]], tool_policy: dict[str, object], completion_target: str
+) -> dict[str, object]:
+    by_name = {str(s["stage"]): s for s in stages}
+    if missing := [st for st in REQUIRED_OBLIGATION_STAGES if st not in by_name]:
+        raise ExportError("自治包缺少必需工程义务：" + ",".join(missing))
+    profiles = tool_policy.get("profiles", {}) if isinstance(tool_policy, dict) else {}
+    for gate_stage in ("verify", "review"):
+        gate_text = str(by_name[gate_stage].get("gate") or "").strip()
+        prof_name = str(by_name[gate_stage].get("tool_profile") or "")
+        prof = profiles.get(prof_name, {}) if isinstance(profiles, dict) else {}
+        caps = set(prof.get("capabilities") or ()) if isinstance(prof, dict) else set()
+        if not gate_text or gate_text.lower() == "none":
+            raise ExportError(f"独立门禁 {gate_stage} 缺少有效 gate 定义")
+        if caps & {"edit", "write"}:
+            raise ExportError(f"独立门禁 {gate_stage} 的 profile ({prof_name}) 不得包含作者写权限")
+    return {
+        "recommended_order": [s["stage"] for s in stages],
+        "author_turn": {
+            "stage": "execute",
+            "provider": by_name["execute"]["provider"],
+            "tool_profile": by_name["execute"]["tool_profile"],
+            "composable_capabilities": ["investigate", "implement", "self_test", "self_repair"],
+            "settlement": "clean_worktree_commit_in_scope",
+            "receipt_policy": "optional_on_clean_commit",
+        },
+        "independent_gates": [
+            {
+                "stage": "verify",
+                "after": ["execute"],
+                "provider": by_name["verify"]["provider"],
+                "tool_profile": by_name["verify"]["tool_profile"],
+                "gate": by_name["verify"]["gate"],
+                "fresh_context": True,
+                "author_self_report_excluded": True,
+                "allow_deterministic_project_contract": True,
+                "required_reports_by_size": {"XS": 1, "S": 1, "M": 1, "L": 2, "XL": 2},
+            },
+            {
+                "stage": "review",
+                "after": ["execute"],
+                "provider": by_name["review"]["provider"],
+                "tool_profile": by_name["review"]["tool_profile"],
+                "gate": by_name["review"]["gate"],
+                "fresh_context": True,
+                "author_self_report_excluded": True,
+                "parallel_with": ["verify"],
+            },
+        ],
+        "delivery_settlement": {
+            "stage": "land",
+            "after": ["verify", "review"],
+            "provider": by_name["land"]["provider"],
+            "tool_profile": by_name["land"]["tool_profile"],
+            "mode": "deterministic_control",
+            "completion_target": completion_target,
+        },
+    }
+
+
+def export_ticket(root: Path, ticket_id: str, ticket_title: str, ticket_description: str | None, size: str, completion_target: str = "branch_ready", *, include_stage_tiers: bool = False, protocol_version: str = "1.0") -> dict[str, object]:
     root = root.resolve(strict=True)
+    validate_protocol_and_target(protocol_version, completion_target)
     if not ticket_id.strip() or len(ticket_id) > 200:
         raise ExportError("ticket id 必须为 1..200 字符")
     if not ticket_title.strip() or len(ticket_title) > 1000:
         raise ExportError("ticket title 必须为 1..1000 字符")
     if ticket_description is not None and (not ticket_description.strip() or len(ticket_description) > 20000):
         raise ExportError("ticket description 必须为 1..20000 字符")
-    if size not in TICKET_SIZES:
-        raise ExportError("ticket size 只接受 XS 或 S")
-    if completion_target not in ("branch_ready", "pr_ready"):
-        raise ExportError("completion target 只接受 branch_ready 或 pr_ready")
+    allowed_sizes = TICKET_SIZES_V2 if protocol_version == "2.0" else TICKET_SIZES_V1
+    if size not in allowed_sizes:
+        raise ExportError(f"protocol_version={protocol_version} 下 ticket size 只接受 {'/'.join(allowed_sizes)}（实际：{size}）")
     route, route_m = read_source(root, ROUTE_PATH)
     stages_text, stages_m = read_source(root, STAGES_PATH)
     stage_table = parse_stage_table(stages_text, require_tiers=include_stage_tiers)
@@ -168,22 +238,24 @@ def export_ticket(root: Path, ticket_id: str, ticket_title: str, ticket_descript
     if ticket_description is not None:
         ticket["description"] = ticket_description.strip()
     pkg: dict[str, object] = {
-        "protocol_version": "1.0", "workflow_id": "jstack", "mode": "ticket", "source_commit": source_commit(root),
+        "protocol_version": protocol_version, "workflow_id": "jstack", "mode": "ticket", "source_commit": source_commit(root),
         "ticket": ticket, "route": {"size": size, "stages": [s["stage"] for s in stages]}, "stages": stages,
         "instructions": {"route": route, "stages": stages_text, "must_stop": MUST_STOP_TEXT}, "tool_policy": tool_policy,
         "must_stop": {"content": MUST_STOP_TEXT, "actions": [], "content_digest": digest_text(MUST_STOP_TEXT)},
         "completion_target": completion_target, "sources": sources,
     }
+    if protocol_version == "2.0":
+        pkg["execution_model"] = "autonomous_cycle"
+        pkg["obligations"] = build_autonomous_obligations(stages, tool_policy, completion_target)
     if include_stage_tiers:
         pkg["stage_tiers"] = stage_tiers(stage_table)
     pkg["content_digest"] = digest_payload(pkg)
     return pkg
 
 
-def export_route(root: Path, completion_target: str, *, include_stage_tiers: bool = False) -> dict[str, object]:
+def export_route(root: Path, completion_target: str, *, include_stage_tiers: bool = False, protocol_version: str = "1.0") -> dict[str, object]:
     root = root.resolve(strict=True)
-    if completion_target not in ("branch_ready", "pr_ready"):
-        raise ExportError("completion target 只接受 branch_ready 或 pr_ready")
+    validate_protocol_and_target(protocol_version, completion_target)
     route, route_m = read_source(root, ROUTE_PATH)
     stages_text, stages_m = read_source(root, STAGES_PATH)
     plan, plan_m = read_source(root, PLAN_PATH)
@@ -198,12 +270,16 @@ def export_route(root: Path, completion_target: str, *, include_stage_tiers: boo
     sources = [route_m, stages_m, plan_m, policy_m]
     stage_templates = managed_stages(root, stage_table, sources)
     pkg: dict[str, object] = {
-        "protocol_version": "1.0", "workflow_id": "jstack", "mode": "route", "source_commit": source_commit(root),
+        "protocol_version": protocol_version, "workflow_id": "jstack", "mode": "route", "source_commit": source_commit(root),
         "completion_target": completion_target, "route_rules": parse_route_rules(route, [s["stage"] for s in stage_templates]),
         "stage_templates": stage_templates, "instructions": {"route": route, "stages": stages_text, "plan": plan, "must_stop": MUST_STOP_TEXT},
         "tool_policy": tool_policy, "must_stop": {"content": MUST_STOP_TEXT, "actions": [], "content_digest": digest_text(MUST_STOP_TEXT)},
         "archive_gate": archive_gate, "sources": sources,
     }
+    if protocol_version == "2.0":
+        pkg["execution_model"] = "autonomous_cycle"
+        pkg["direct_single_ticket_sizes"] = list(DIRECT_SINGLE_TICKET_SIZES)
+        pkg["obligations"] = build_autonomous_obligations(stage_templates, tool_policy, completion_target)
     if include_stage_tiers:
         pkg["stage_tiers"] = stage_tiers(stage_table)
     pkg["content_digest"] = digest_payload(pkg)
@@ -214,9 +290,10 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="导出 jstack managed 工作流包 JSON")
     parser.add_argument("--root", type=Path); parser.add_argument("--route", action="store_true"); parser.add_argument("--with-stage-tiers", action="store_true")
     parser.add_argument("--ticket-id"); parser.add_argument("--ticket-title"); parser.add_argument("--ticket-description")
-    parser.add_argument("--size", choices=TICKET_SIZES); parser.add_argument("--completion-target", choices=("branch_ready", "pr_ready"))
+    parser.add_argument("--size"); parser.add_argument("--completion-target"); parser.add_argument("--protocol-version")
     args = parser.parse_args(argv)
     root = args.root if args.root is not None else Path(__file__).resolve().parent.parent
+    protocol_version = args.protocol_version if args.protocol_version is not None else "1.0"
     try:
         if args.route:
             for flag, val in (("--ticket-id", args.ticket_id), ("--size", args.size)):
@@ -225,16 +302,18 @@ def main(argv: list[str] | None = None) -> int:
             for flag, val in (("--ticket-title", args.ticket_title), ("--ticket-description", args.ticket_description)):
                 if val is not None:
                     raise ExportError(f"{flag} 只能与 --ticket-id 一起使用")
-            payload = export_route(root, args.completion_target or "pr_ready", include_stage_tiers=args.with_stage_tiers)
+            payload = export_route(root, args.completion_target or "pr_ready", include_stage_tiers=args.with_stage_tiers, protocol_version=protocol_version)
         elif args.ticket_id is None:
+            if args.protocol_version is not None and args.protocol_version != "1.0":
+                raise ExportError(f"investigation 模式仅支持 protocol_version=1.0（不支持 {args.protocol_version}；自治契约 2.0 须配合 --route 或 --ticket-id）")
             if args.with_stage_tiers:
                 raise ExportError("--with-stage-tiers 需要 --route 或 --ticket-id")
-            for flag, val in (("--ticket-title", args.ticket_title), ("--ticket-description", args.ticket_description), ("--completion-target", args.completion_target)):
+            for flag, val in (("--ticket-title", args.ticket_title), ("--ticket-description", args.ticket_description), ("--completion-target", args.completion_target), ("--size", args.size)):
                 if val is not None:
                     raise ExportError(f"{flag} 只能与 --ticket-id 一起使用")
             payload = export_investigation(root)
         else:
-            payload = export_ticket(root, args.ticket_id, args.ticket_title or args.ticket_id, args.ticket_description, args.size or "S", args.completion_target or "branch_ready", include_stage_tiers=args.with_stage_tiers)
+            payload = export_ticket(root, args.ticket_id, args.ticket_title or args.ticket_id, args.ticket_description, args.size or "S", args.completion_target or "branch_ready", include_stage_tiers=args.with_stage_tiers, protocol_version=protocol_version)
     except (ExportError, StageTableError, OSError) as exc:
         print(f"managed-export: 错误：{exc}", file=sys.stderr)
         return 1
