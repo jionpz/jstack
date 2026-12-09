@@ -3,6 +3,7 @@
 #   ./jstack eval [--harness claude|pi] [--provider P] [--thinking L] [--samples N] [--jobs N]
 #                 [--model M] [--max-nudges N] [--group workflow|control|both] [--out-dir DIR] [--keep] [任务名...]
 #   ./jstack eval list | --selftest [任务名...]
+#   ./jstack eval cli-usability --pr N [N ...] --provider P --model M [--samples N]
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
@@ -319,4 +320,9 @@ cmd_selftest() {
 	return $bad
 }
 
-case "${1:-}" in list) all_tasks ;; --selftest) shift; cmd_selftest "$@" ;; *) cmd_run "$@" ;; esac
+case "${1:-}" in
+cli-usability) shift; exec python3 -IB "$ROOT/evals/cli-usability.py" "$@" ;;
+list) all_tasks ;;
+--selftest) shift; cmd_selftest "$@" ;;
+*) cmd_run "$@" ;;
+esac

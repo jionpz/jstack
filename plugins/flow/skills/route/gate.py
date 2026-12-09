@@ -33,7 +33,7 @@ def _needs_receipt_check(rdir: Path | None, vreq: bool, lock_data: dict[str, obj
     if rdir is None or not (rdir / ".jstack/config.json").is_file(): return False
     try: return config.verify_settings(rdir) is not None
     except ValueError: return True
-def _compute_recovery(ok: bool, path: list[str], stage: str, paused: bool, evidence_status: str, codes: list[str], missing: list[str], has_receipt: bool) -> tuple[list[str], dict[str, object]]:
+def _compute_recovery(ok: bool, path: list[str], stage: str, paused: bool, evidence_status: str, codes: list[str], missing: list[str], has_receipt: bool, open_findings: tuple[str, ...] = ()) -> tuple[list[str], dict[str, object]]:
     if paused:
         return [], {"kind": "human_decision", "hint": "存在待用户拍板的问题（stage.sh ask），等待回复后再继续", "commands": []}
     if evidence_status == "running":
@@ -48,10 +48,22 @@ def _compute_recovery(ok: bool, path: list[str], stage: str, paused: bool, evide
         cmds: list[str] = []
         if "verify" in path and evidence_status in ("stale", "unverified"):
             cmds.extend(["stage.sh verify"] if has_receipt else ["stage.sh enter verify", 'stage.sh evidence "<命令> -> <结果>"'])
-        if any(c in ("REVIEW_MISSING", "REVIEW_STALE", "REVIEW_FINDING_OPEN") for c in codes):
-            cmds.extend(["stage.sh enter review", 'stage.sh review complete "<结论>"'])
+            if not has_receipt:
+                stage = "verify"
+        if open_findings or "REVIEW_MISSING" in codes or "REVIEW_STALE" in codes:
+            if stage != "review":
+                cmds.append("stage.sh enter review")
+            stage = "review"
+            cmds.extend(f'stage.sh review resolution {fid} <处置> "<依据>"' for fid in open_findings)
+            if "REVIEW_MISSING" in codes or "REVIEW_STALE" in codes:
+                cmds.append('stage.sh review complete "<结论>"')
         if any(c.startswith("LAND_") for c in codes):
-            cmds.extend(["stage.sh enter land", "stage.sh land commit <SHA>"])
+            if stage != "land":
+                cmds.append("stage.sh enter land")
+            if any(c.startswith("LAND_") and c != "LAND_PR_MISSING" for c in codes):
+                cmds.append("stage.sh land commit <SHA>")
+            if "LAND_PR_MISSING" in codes:
+                cmds.append("stage.sh land pr <URL>")
         if "ARCHIVE_EVIDENCE_MISSING" in codes:
             cmds.extend(["stage.sh enter archive", 'stage.sh evidence "<做了什么>"'])
         cmds = list(dict.fromkeys(cmds)) or ["stage.sh show"]
@@ -73,10 +85,13 @@ def evaluate_gate(state_path: Path, *, mode: str = "wait", fallback_repo: Path |
     data = config.load_state(state_path)
     if data is None:
         return _projection(False, ["阶段状态格式损坏"], None, [], False, [], evidence_status="unknown", codes=["STATE_CORRUPT"], ci_status="unobserved", legal_next=["stage.sh show"], recovery={"kind": "human_decision", "hint": "阶段状态文件损坏；备份后清理或重新启动任务", "commands": []})
+    return evaluate_snapshot(state_path, data, mode=mode, fallback_repo=fallback_repo)
+
+def evaluate_snapshot(state_path: Path, data: dict, *, mode: str, fallback_repo: Path | None = None) -> dict[str, object]:
     path = [str(s) for s in (data.get("path") or [])] if isinstance(data.get("path"), list) else []
     stage = str(data.get("stage") or "")
     asks = [str(a) for a in (data.get("ask") or [])] if isinstance(data.get("ask"), list) else []
-    if not path or not stage:
+    if not path or stage not in path:
         return _projection(False, ["阶段状态缺少 path/stage"], stage or None, path, False, asks, evidence_status="unknown", codes=["STATE_CORRUPT"], ci_status="unobserved", legal_next=[], recovery={"kind": "human_decision", "hint": "阶段状态缺少 path/stage", "commands": []})
     fb = fallback_repo if fallback_repo is not None else Path.cwd()
     repo_dir = Path(str(data.get("repo") or "")) if data.get("repo") else fb
@@ -89,19 +104,29 @@ def evaluate_gate(state_path: Path, *, mode: str = "wait", fallback_repo: Path |
         except (OSError, contract.ContractError, subprocess.SubprocessError) as exc: tree_error = str(exc)
     elif start_tree:
         tree_error = f"任务仓库不是有效 Git 工作树：{repo_dir}"
-    lock_data, contract_err, codes = None, "", (["NEEDS_HUMAN_ASK"] if asks else [])
+    blockers = [{"code": "NEEDS_HUMAN_ASK", "message": q} for q in asks]
+    missing: list[str] = []
+    codes = ["NEEDS_HUMAN_ASK"] if asks else []
+    def block(code: str, hint: str, **details: str) -> None:
+        missing.append(hint)
+        codes.append(code)
+        blockers.append({"code": code, "message": hint, **details})
+
+    lock_data, contract_err = None, ""
     if is_git:
         try: lock_data = contract.enforce_contract(repo_dir, state_path.parent)
         except contract.ContractError as exc:
-            contract_err = str(exc); codes.append("SCOPE_VIOLATION" if "SCOPE_VIOLATION" in contract_err else "CONTRACT_TAMPERED")
+            contract_err = str(exc)
+            block("SCOPE_VIOLATION" if "SCOPE_VIOLATION" in contract_err else "CONTRACT_TAMPERED", contract_err)
     changed = bool(start_tree and current_tree and start_tree != current_tree)
-    if not changed and not contract_err and not tree_error and ("execute" not in path or stage not in path or path.index(stage) < path.index("execute")):
+    before_execute = stage not in ("verify", "review", "land", "archive") and (
+        "execute" not in path or path.index(stage) < path.index("execute"))
+    if not changed and not contract_err and not tree_error and before_execute:
         ev_st = "unverified" if "verify" in path else "valid"
         legal, rec = _compute_recovery(True, path, stage, bool(asks), ev_st, codes, [], False)
-        return _projection(True, [], stage, path, False, asks, evidence_status=ev_st, codes=codes, ci_status="unobserved", legal_next=legal, recovery=rec, current_tree=current_tree)
-    missing: list[str] = [contract_err] if contract_err else []
+        return dict(_projection(True, [], stage, path, False, asks, evidence_status=ev_st, codes=codes, ci_status="unobserved", legal_next=legal, recovery=rec, current_tree=current_tree), blockers=blockers)
     if tree_error:
-        missing.append(f"无法计算工作树摘要：{tree_error}"); codes.append("TREE_HASH_FAILED")
+        block("TREE_HASH_FAILED", f"无法计算工作树摘要：{tree_error}")
     ev_stages = {str(e["stage"]) for e in (data.get("evidence") or []) if isinstance(e, dict) and e.get("stage")}  # type: ignore[union-attr]
     evidence_status, has_receipt = ("unknown" if tree_error else "valid"), False
     if "verify" in path:
@@ -109,73 +134,77 @@ def evaluate_gate(state_path: Path, *, mode: str = "wait", fallback_repo: Path |
         has_receipt = _needs_receipt_check(rdir, vreq, lock_data)
         if mode == "readonly":
             if verr:
-                missing.append(verr); evidence_status = "failed"; codes.append("VERIFY_CONFIG_ERROR")
+                evidence_status = "failed"; block("VERIFY_CONFIG_ERROR", verr)
             elif has_receipt and rdir is not None:
                 same_wt = is_git and rdir == repo_dir.resolve()
                 res = contract.inspect_receipt(rdir, pre_push=False, sessions_dir=state_path.parent, verify_required=vreq, check_running=True, _tree=(current_tree or None) if same_wt and current_tree else None, _lock=lock_data if same_wt and not contract_err else None)
                 st_map = {"valid": "valid", "running": "running", "failed": "failed", "stale": "stale", "unverified": "unverified"}
                 evidence_status = st_map.get(str(res["state"]), "unknown")
-                if res["reason_code"] != "RECEIPT_VALID": codes.append(str(res["reason_code"]))
-                if not res["ok"]: missing.append(str(res["message"]))
+                if not res["ok"]:
+                    block(str(res["reason_code"]), str(res["message"]))
+                elif res["reason_code"] != "RECEIPT_VALID":
+                    codes.append(str(res["reason_code"]))
             else:
                 if trees.get("verify") and current_tree and trees["verify"] != current_tree:
-                    missing.append("verify 证据已过期：记录验证后代码有改动，重新 enter verify 并记录 evidence"); codes.append("VERIFY_EVIDENCE_STALE"); evidence_status = "stale"
+                    block("VERIFY_EVIDENCE_STALE", "verify 证据已过期：记录验证后代码有改动，重新 enter verify 并记录 evidence"); evidence_status = "stale"
                 if "verify" not in ev_stages:
-                    missing.append('verify 缺少本阶段的验证结果：先 enter verify，再 evidence "<命令> -> <结果>"'); codes.append("VERIFY_EVIDENCE_MISSING")
+                    block("VERIFY_EVIDENCE_MISSING", 'verify 缺少本阶段的验证结果：先 enter verify，再 evidence "<命令> -> <结果>"')
                     if evidence_status == "valid": evidence_status = "unverified"
         else:
             v_rc, v_out = _run_verify(state_path, data, mode, fb)
             if v_rc == 0:
                 if lock_data is not None:
                     try: contract.check_receipt(repo_dir, pre_push=False, sessions_dir=state_path.parent)
-                    except contract.ContractError as exc: missing.append(str(exc)); evidence_status = "stale"; codes.append("RECEIPT_INVALID")
+                    except contract.ContractError as exc: evidence_status = "stale"; block("RECEIPT_INVALID", str(exc))
             elif v_rc == contract.NO_COMMAND:
                 if lock_data and lock_data.get("requiredChecks"):
                     try: contract.check_receipt(repo_dir, pre_push=False, sessions_dir=state_path.parent)
-                    except contract.ContractError as exc: missing.append(str(exc)); evidence_status = "unverified"; codes.append("RECEIPT_MISSING")
+                    except contract.ContractError as exc: evidence_status = "unverified"; block("RECEIPT_MISSING", str(exc))
                 if trees.get("verify") and current_tree and trees["verify"] != current_tree:
-                    missing.append("verify 证据已过期：记录验证后代码有改动，重新 enter verify 并记录 evidence"); codes.append("VERIFY_EVIDENCE_STALE"); evidence_status = "stale"
+                    block("VERIFY_EVIDENCE_STALE", "verify 证据已过期：记录验证后代码有改动，重新 enter verify 并记录 evidence"); evidence_status = "stale"
                 if "verify" not in ev_stages:
-                    missing.append('verify 缺少本阶段的验证结果：先 enter verify，再 evidence "<命令> -> <结果>"'); codes.append("VERIFY_EVIDENCE_MISSING")
+                    block("VERIFY_EVIDENCE_MISSING", 'verify 缺少本阶段的验证结果：先 enter verify，再 evidence "<命令> -> <结果>"')
                     if evidence_status == "valid": evidence_status = "unverified"
             else:
-                missing.extend([ln for ln in v_out.splitlines() if ln] or ["配置的验证命令未能完成"])
                 is_pend = v_out.strip() == contract.PENDING
                 evidence_status = "running" if is_pend else "failed"
-                codes.append("VERIFY_RUNNING" if is_pend else "VERIFY_FAILED")
+                for line in [ln for ln in v_out.splitlines() if ln] or ["配置的验证命令未能完成"]:
+                    block("VERIFY_RUNNING" if is_pend else "VERIFY_FAILED", line)
     if "review" in path:
         if trees.get("review") and current_tree and trees["review"] != current_tree:
-            missing.append("review 结论已过期：审查后代码有改动，重新 enter review 并记录 review complete"); codes.append("REVIEW_STALE")
+            block("REVIEW_STALE", "review 结论已过期：审查后代码有改动，重新 enter review 并记录 review complete")
         rev = data.get("review") if isinstance(data.get("review"), dict) else {}
-        if not rev.get("complete"): missing.append('review 缺少审查结论：先 enter review，再 review complete "<结论>"'); codes.append("REVIEW_MISSING")
+        if not rev.get("complete"): block("REVIEW_MISSING", 'review 缺少审查结论：先 enter review，再 review complete "<结论>"')
         resolutions = rev.get("resolutions") if isinstance(rev.get("resolutions"), dict) else {}
-        for fid in (rev.get("findings") if isinstance(rev.get("findings"), dict) else {}):
-            if fid not in resolutions: missing.append(f"review 发现 {fid} 尚未用 review resolution 记录 fixed/dismissed 及原因"); codes.append("REVIEW_FINDING_OPEN")
+        for fid, finding in (rev.get("findings") if isinstance(rev.get("findings"), dict) else {}).items():
+            if fid not in resolutions:
+                block("REVIEW_FINDING_OPEN", f"review 发现 {fid} 尚未用 review resolution 记录 fixed/dismissed 及原因", finding_id=fid, message=str(finding))
     ci_status = "unobserved"
     if "land" in path:
         land = data.get("land") if isinstance(data.get("land"), dict) else {}
         lc = str(land.get("commit") or "")
         valid_hex = bool(HEX_SHA_RE.fullmatch(lc))
-        if not valid_hex: missing.append("land 缺少完整 commit SHA（40 或 64 位十六进制）：先 enter land，再 land commit <SHA>"); codes.append("LAND_COMMIT_MISSING")
+        if not valid_hex: block("LAND_COMMIT_MISSING", "land 缺少完整 commit SHA（40 或 64 位十六进制）：先 enter land，再 land commit <SHA>")
         else:
             cat_rc, cat_type = config.git(repo_dir, "cat-file", "-t", lc)
             rev_rc, resolved = config.git(repo_dir, "rev-parse", "--verify", lc)
             anc_rc, _ = config.git(repo_dir, "merge-base", "--is-ancestor", lc, "HEAD")
-            if cat_rc != 0 or cat_type != "commit": missing.append(f"land commit {lc} 在任务仓库 {repo_dir} 里不是提交对象，先用 git log 核对"); codes.append("LAND_COMMIT_INVALID")
-            elif rev_rc != 0 or lc.lower() != resolved: missing.append(f"land commit {lc} 不是完整对象 id（可能是分支名或短前缀），先在 land 阶段重记"); codes.append("LAND_COMMIT_INVALID")
-            elif anc_rc != 0: missing.append(f"land commit {lc} 不在当前 HEAD 的历史里，不能作为本次落地凭据"); codes.append("LAND_COMMIT_INVALID")
+            if cat_rc != 0 or cat_type != "commit": block("LAND_COMMIT_INVALID", f"land commit {lc} 在任务仓库 {repo_dir} 里不是提交对象，先用 git log 核对")
+            elif rev_rc != 0 or lc.lower() != resolved: block("LAND_COMMIT_INVALID", f"land commit {lc} 不是完整对象 id（可能是分支名或短前缀），先在 land 阶段重记")
+            elif anc_rc != 0: block("LAND_COMMIT_INVALID", f"land commit {lc} 不在当前 HEAD 的历史里，不能作为本次落地凭据")
         rem_rc, remotes = config.git(repo_dir, "remote")
         if rem_rc == 0 and remotes:
             prs = land.get("prs") if isinstance(land.get("prs"), list) else []
-            if not any(PR_URL_RE.match(str(pr)) for pr in prs): missing.append("land 缺少 PR URL：仓库有 remote，须在 land 阶段记录 land pr <URL>"); codes.append("LAND_PR_MISSING")
+            if not any(PR_URL_RE.match(str(pr)) for pr in prs): block("LAND_PR_MISSING", "land 缺少 PR URL：仓库有 remote，须在 land 阶段记录 land pr <URL>")
             else: codes.append("REMOTE_CI_UNOBSERVED")
             hrc, hsha = config.git(repo_dir, "rev-parse", "HEAD")
-            if valid_hex and (hrc != 0 or hsha != lc.lower()): missing.append(f"land commit {lc} 与当前 HEAD 不一致：PR 记录后又有提交，重新 land"); codes.append("LAND_HEAD_DRIFT")
+            if valid_hex and (hrc != 0 or hsha != lc.lower()): block("LAND_HEAD_DRIFT", f"land commit {lc} 与当前 HEAD 不一致：PR 记录后又有提交，重新 land")
     if "archive" in path and "archive" not in ev_stages:
-        missing.append('archive 缺少归档记录：先 enter archive，按 flow:archive 做完后 evidence "<做了什么>"'); codes.append("ARCHIVE_EVIDENCE_MISSING")
+        block("ARCHIVE_EVIDENCE_MISSING", 'archive 缺少归档记录：先 enter archive，按 flow:archive 做完后 evidence "<做了什么>"')
     ok = not missing
-    legal, rec = _compute_recovery(ok, path, stage, bool(asks), evidence_status, codes, missing, has_receipt)
-    return _projection(ok, missing, stage, path, changed, asks, evidence_status=evidence_status, codes=codes, ci_status=ci_status, legal_next=legal, recovery=rec, tree_error=tree_error, current_tree=current_tree)
+    open_findings = tuple(b["finding_id"] for b in blockers if "finding_id" in b)
+    legal, rec = _compute_recovery(ok, path, stage, bool(asks), evidence_status, codes, missing, has_receipt, open_findings)
+    return dict(_projection(ok, missing, stage, path, changed, asks, evidence_status=evidence_status, codes=codes, ci_status=ci_status, legal_next=legal, recovery=rec, tree_error=tree_error, current_tree=current_tree), blockers=blockers)
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="gate.py")
     cp = p.add_subparsers(dest="cmd", required=True).add_parser("check")

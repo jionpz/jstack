@@ -1,5 +1,10 @@
 #!/usr/bin/env bash
-# jstack：维护并安装 jstack marketplace（pstack / spec / flow；pstack-cursor 由 build 生成）。
+# JStack — 安装工程工作流、查询运行、解决门禁欠项。
+#   ./jstack call run.status           返回当前运行的 JSON：阶段、阻塞原因、下一步、交付时记录的 PR URL 和 commit SHA
+#   ./jstack call run.list             列出本工作树的活动运行及 run_id
+#   ./jstack schema                    发现可供 AI 调用的操作
+#   ./jstack schema review.resolve     查看参数、返回值、写入条件和示例
+#   ./jstack call <操作> [JSON|-]      从参数或标准输入调用，返回单个 JSON
 #   ./jstack install [--all] [--scope user|project] [--repo <dir>] [--dry-run] [--harnesses <a,b>] [--entry-mode minimal|full] [--vendor-mode cas|committed] [--with-pi-recommended|--no-pi-recommended]
 #   ./jstack refresh [--repo <dir> ...] [--user] [--dry-run] [--entry-mode minimal|full] [--vendor-mode cas|committed]
 #   ./jstack hydrate [--repo <dir>] [--dry-run]     ./jstack migrate-cas [--repo <dir>] [--dry-run]
@@ -90,13 +95,23 @@ cmd_check() {
 	return "$rc"
 }
 
+agent_format() {
+	[ "$#" -ge 3 ] && [ "${@: -2:1}" = "--format" ] && [ "${!#}" = agent-v1 ] || return 1
+	[ "$1" = runs ] && return 0
+	shift
+	if [ "${1:-}" = --run ]; then shift 2; fi
+	[ "${1:-}" = status ] || { [ "${1:-}" = review ] && [ "${2:-}" = resolution ]; }
+}
 case "${1:-}" in
+schema | call) exec python3 -IB "$ROOT/scripts/agent-cli.py" "$@" ;;
 managed-export) shift; exec python3 -sEB "$ROOT/scripts/managed-export.py" "$@" ;;
 tools) shift; exec python3 -sEB "$ROOT/scripts/tool-policy.py" "$@" ;;
 doctor) shift; exec python3 -sEB "$ROOT/scripts/doctor.py" "$@" ;;
-run) shift; exec python3 -sEB "$ROOT/plugins/flow/skills/route/run_ledger.py" --commands "$ROOT/plugins/flow/skills/route/commands.txt" "$@" ;;
+run) if agent_format "$@"; then exec python3 -IB "$ROOT/scripts/agent-cli.py" "$@"; fi
+	shift; exec python3 -sEB "$ROOT/plugins/flow/skills/route/run_ledger.py" --commands "$ROOT/plugins/flow/skills/route/commands.txt" "$@" ;;
 contract | verify | check-receipt | pre-push) cmd=$1; shift; exec python3 -sEB "$ROOT/plugins/flow/skills/route/contract.py" "$cmd" "$@" ;;
-runs) shift; exec python3 -IB "$ROOT/scripts/runs.py" "$@" ;;
+runs) if agent_format "$@"; then exec python3 -IB "$ROOT/scripts/agent-cli.py" "$@"; fi
+	shift; exec python3 -IB "$ROOT/scripts/runs.py" "$@" ;;
 report) shift; exec python3 -IB "$ROOT/plugins/flow/skills/route/report.py" "$@" ;;
 install) shift; load_mod jstack-build.sh user-install.sh; cmd_install "$@"; gbrain_hint ;;
 refresh) shift; load_mod jstack-build.sh user-install.sh; cmd_refresh "$@" ;;
