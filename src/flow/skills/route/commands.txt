@@ -19,6 +19,7 @@ extra	status [--json]	打印当前运行、阶段、门禁欠项与待答问题�
 extra	events [--run <ID>]	输出指定运行（活动或已归档 done/）的 JSONL 事件日志（只读）
 extra	resume [--repo <任务仓库目录>] --ticket <引用>	查找本仓库未结束的运行记录
 extra	resume [--repo <任务仓库目录>] <运行 ID> --from-session <旧会话 ID> --ticket <当前引用>	确认原会话已退出或交接后接管未结束运行
+extra	resume --repo <目标工作树> <运行 ID> --from-session <会话 ID> --ticket <当前引用> --rebind-worktree	显式换绑到同仓库的另一工作树（可保留会话）；在目标重新取证
 core	pending "<PR URL> <还剩什么>"	记录 PR 合并后仍需补做的 archive 事项；无参时列出本仓库待补
 extra	settled <PR URL>	合并后归档做完，清除对应待补记录
 extra	contract lock|unlock|status|check [...]	管理仓外契约锁与变更范围校验

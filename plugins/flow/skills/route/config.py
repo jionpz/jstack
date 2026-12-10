@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import fcntl
+import hashlib
 import re
 import subprocess
 import tempfile
@@ -12,6 +13,7 @@ from urllib.parse import urlsplit
 import json, math, os, sys
 from pathlib import Path
 
+SESSION_ENV_ORDER = ("JSTACK_SESSION_ID", "PI_SESSION_ID", "CLAUDE_CODE_SESSION_ID", "CURSOR_CONVERSATION_ID", "CODEX_SESSION_ID")
 FORBIDDEN = {"models": "仓库级不能有 models：模型只在用户级配置", "providers": "仓库级不能有 providers：模型只在用户级配置", "api_key": "仓库级不能有 api_key", "install": "仓库级不能有 install 或 scope", "scope": "仓库级不能有 install 或 scope"}
 def find_repo_root(start: Path | str | None = None) -> Path | None:
     cur = Path(str(start) if start is not None else os.environ.get("JSTACK_REPO", "").strip() or ".")
@@ -35,8 +37,13 @@ def _inside(repo: Path, raw: str, field: str) -> Path:
     try: target.relative_to(root)
     except ValueError: raise ValueError(f"{field} 不能越出仓库根目录：{raw}") from None
     return target
+def verify_command_id(settings: tuple[str, float] | None) -> str | None:
+    return hashlib.sha256(settings[0].encode()).hexdigest() if settings else None
 def verify_settings(repo: Path) -> tuple[str, float] | None:
-    v = (load_json_object(repo / ".jstack/config.json", "仓库级配置") or {}).get("verify")
+    return parse_verify_settings(load_json_object(repo / ".jstack/config.json", "仓库级配置") or {})
+def parse_verify_settings(data: object) -> tuple[str, float] | None:
+    if not isinstance(data, dict): raise ValueError("仓库级配置不是 JSON 对象")
+    v = data.get("verify")
     if v is None: return None
     if not isinstance(v, dict): raise ValueError("verify 必须是对象")
     cmd = v.get("command")
@@ -204,6 +211,9 @@ def load_state(path: Path) -> dict[str, object] | None:
     try: data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError): return None
     return data if isinstance(data, dict) else None
+RESUME_INCOMPLETE = "续跑尚未完成，请使用原会话、目标会话和参数重试原续跑命令"
+def resume_incomplete(path: Path, data: dict[str, object]) -> bool:
+    return data.get("session") not in (None, "", path.name) or "resume_pending" in data
 def build_run_record(data: dict[str, object], sid: str, status: str = "unfinished", ended: str = "", report_text: str | None = None) -> dict[str, object]:
     repo = str(data.get("repo") or "-")
     tickets = [str(t) for t in (data.get("tickets") or [])] if isinstance(data.get("tickets"), list) else []
