@@ -179,7 +179,42 @@ check_static_artifacts() {
 		for rel in pi.ts omp.ts common.ts; do [ -f "$ROOT/plugins/flow/extensions/$rel" ] || hits="${hits:+$hits, }extensions/$rel 不存在"; done
 	fi
 	[ -z "$hits" ] && say "✓ Pi package manifest 暴露了三个插件的 skills 和 flow 的门禁扩展" || { say "✗ Pi package manifest 不完整：${hits}"; rc=1; }
+	check_flow_tree_sync "$ROOT" || rc=1
 	return "$rc"
+}
+
+check_flow_tree_sync() {
+	local root=${1:-$ROOT} out
+	if [ -n "$(find "$root/src/flow" "$root/plugins/flow" "$root/scripts" \( -name __pycache__ -o -name '*.py[cod]' \) -print -quit 2>/dev/null)" ]; then
+		say "✗ 工作区存在 __pycache__/字节码残留"; return 1
+	fi
+	if git -C "$root" rev-parse --is-inside-work-tree >/dev/null 2>&1 &&
+		git -C "$root" ls-files 2>/dev/null | grep -qE '(^|/)__pycache__/|\.py[cod]$'; then
+		say "✗ Git 索引存在 __pycache__/字节码残留"; return 1
+	fi
+	if ! out=$(python3 -IB - "$root/src/flow" "$root/plugins/flow" 2>&1 <<'PY'
+import json, re, stat, sys
+from pathlib import Path
+src, dst = Path(sys.argv[1]), Path(sys.argv[2])
+walk = lambda r: {p.relative_to(r).as_posix(): p for p in sorted(r.rglob("*")) if p.is_file() or p.is_symlink()}
+sf, df = walk(src), walk(dst)
+errs = [f"protocols 下存在非 .md 文件: {k}" for k in sorted(df) if k.startswith("protocols/") and not k.endswith(".md")]
+dk = {k for k in df if not k.startswith("protocols/")}
+errs.extend(f"plugins/flow 缺失: {k}" for k in sorted(set(sf) - dk))
+errs.extend(f"plugins/flow 多出: {k}" for k in sorted(dk - set(sf)))
+for k in sorted(set(sf) & dk):
+    a, b = sf[k], df[k]
+    if k in (".claude-plugin/plugin.json", ".cursor-plugin/plugin.json"):
+        ja, jb = json.loads(a.read_text(encoding="utf-8")), json.loads(b.read_text(encoding="utf-8"))
+        va, vb = ja.pop("version", ""), jb.pop("version", "")
+        if ja != jb or not re.fullmatch(re.escape(str(va)) + r"\+jstack\.[0-9a-f]{7}", str(vb)):
+            errs.append(f"manifest 除 version 外不一致或版本格式错误: {k}")
+    elif a.read_bytes() != b.read_bytes() or bool(a.lstat().st_mode & stat.S_IXUSR) != bool(b.lstat().st_mode & stat.S_IXUSR):
+        errs.append(f"内容或可执行位不一致: {k}")
+if errs: print("\n".join(errs[:20])); sys.exit(1)
+PY
+	); then say "✗ src/flow 与 plugins/flow 未同步："; printf '%s\n' "$out" | sed 's/^/  /'; return 1; fi
+	say "✓ src/flow 与 plugins/flow 除构建版本戳和 protocols/ 外完全同步，且无 __pycache__"
 }
 
 check_repo_size_budget() {

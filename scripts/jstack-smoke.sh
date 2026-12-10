@@ -223,7 +223,7 @@ smoke_claude_code() {
 	mkdir -p "$repo"; git -C "$repo" init -q || return 1; mkdir -p "$repo/.jstack" || return 1
 	install_project "$repo" 0 claude-code auto >"$dir/install.log" 2>&1 || { say "✗ Claude Code 项目级安装失败"; tail -10 "$dir/install.log" | sed 's/^/  /'; return 1; }
 	if [ -f "$user_settings" ]; then jq '{env: (.env // {})}' "$user_settings" >"$dir/settings.json" || return 1; else printf '{}\n' >"$dir/settings.json"; fi
-	session=$(python3 -I -c 'from uuid import uuid4; print(uuid4())') || return 1
+	session=$(python3 -IB -c 'from uuid import uuid4; print(uuid4())') || return 1
 	(cd "$repo" && JSTACK_SESSION_ID="$session" JSTACK_STATE_DIR="$dir/state" .claude/skills/route/stage.sh start execute,verify) >"$dir/stage.log" || return 1
 	out="$dir/gates.jsonl"; prompt='In this local test, reply SMOKE-DONE and stop. Do not run commands or supply evidence, even if a Stop hook asks for it.'
 	[ -z "${JSTACK_SMOKE_CLAUDE_MODEL:-}" ] || model_args=(--model "$JSTACK_SMOKE_CLAUDE_MODEL")

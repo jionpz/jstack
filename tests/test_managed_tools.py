@@ -166,7 +166,7 @@ class ManagedToolsTests(unittest.TestCase):
     def test_tool_policy_export_validation_and_resolve(self) -> None:
         r = self._export_fixture("tp", ticket=False)
         (r / STAGES).write_text((REPO / STAGES).read_text()); (r / POLICY).write_text((REPO / POLICY).read_text())
-        run_tp = lambda *a: run_cmd([sys.executable, str(r / "scripts/tool-policy.py"), *a])
+        run_tp = lambda *a: run_cmd([sys.executable, "-IB", str(r / "scripts/tool-policy.py"), *a])
 
         p1 = run_tp("export", "--root", str(r)); p2 = run_tp("export", "--root", str(r))
         self.assertEqual(p1.returncode, 0, p1.stderr); self.assertEqual(p1.stdout, p2.stdout)

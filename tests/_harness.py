@@ -3,8 +3,11 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
+
+sys.dont_write_bytecode = True
 
 REPO = Path(__file__).resolve().parent.parent
 JSTACK = REPO / "jstack"
@@ -31,7 +34,9 @@ _SID_VARS = ("JSTACK_SESSION_ID", "PI_SESSION_ID", "CLAUDE_CODE_SESSION_ID", "CU
 
 
 def _base_env() -> dict[str, str]:
-    return {k: v for k, v in os.environ.items() if k not in _SID_VARS}
+    res = {k: v for k, v in os.environ.items() if k not in _SID_VARS}
+    res["PYTHONDONTWRITEBYTECODE"] = "1"
+    return res
 
 
 def run_cmd(argv: list[str], *, cwd: Path | None = None, env: dict[str, str] | None = None,
@@ -77,6 +82,7 @@ class IsolatedEnv:
             "CODEX_HOME": str(self.home / ".codex"),
             "CLAUDE_CONFIG_DIR": str(self.home / ".claude"),
             "TMPDIR": str(self.base),
+            "PYTHONDONTWRITEBYTECODE": "1",
         }
         if extra:
             res.update(extra)

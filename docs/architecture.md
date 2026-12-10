@@ -24,6 +24,8 @@ JStack 是一套面向多宿主（Claude Code、Pi、OMP、Cursor、Codex）的�
 
 每份快路径协议受 `./jstack check` 预算守卫约束（`≤ 900` Tokens，禁止二次跨文件跳转），日常对话稳态注入压缩至 `≤ 3` 行、常驻上下文 `≤ 350` Tokens（`ADR-0011`）。
 
+`plugins/flow/` 由 `./jstack build` 从 `src/flow/` 生成，两棵树仅保留两处有意构建差异：① `.claude-plugin/plugin.json` 与 `.cursor-plugin/plugin.json` 的 `version` 注入 `+jstack.<tree-hash>` 构建指纹；② 编译生成的 `plugins/flow/protocols/*.md`；其余文件与可执行位必须逐字节一致且不得残留 `__pycache__`，由 `./jstack check` 守卫。
+
 ## 3. 仓外契约锁与单轨 `tree receipt` 门禁
 
 - **仓外契约锁**：`stage.sh contract lock` 冻结允许/禁止修改的路径 glob（`allowed_globs` / `forbidden_globs`）、基线提交与必检命令，以 HMAC 签名保存在用户状态目录 `~/.local/state/jstack/contracts/`，校验采用 `git -z` 三路变更并集，防止模型越权修改或篡改契约。
