@@ -111,10 +111,21 @@ check_dogfood_vendor() {
 	say "✓ dogfood .jstack/vendor 与当前 plugins/ 构建树一致"
 }
 
+check_patch_sequence() {
+	local dir=$1 plugin=$2 i=0 base exp bad= f
+	[ -d "$dir" ] || return 0
+	for f in "$dir"/*.patch; do
+		[ -e "$f" ] || continue
+		i=$((i + 1)); base=$(basename "$f"); exp=$(printf '%04d-' "$i")
+		case $base in "$exp"*.patch) ;; *) bad="${bad}${bad:+, }${base}" ;; esac
+	done
+	[ "$i" -eq 0 ] || { [ -z "$bad" ] && say "✓ patches/${plugin} 补丁序号连续（0001..$(printf '%04d' "$i")）" || { say "✗ patches/${plugin} 补丁序号不连续或命名不规范：${bad}"; return 1; }; }
+}
+
 check_static_artifacts() {
 	local rc=0 p hits bad_yaml hooks_rel rel
 	for p in $PLUGINS; do
-		use_plugin "$p"; build_into "$WORK/check/$p"
+		use_plugin "$p"; check_patch_sequence "$PATCHES" "$PLUGIN" || rc=1; build_into "$WORK/check/$p"
 		if diff -rq -x node_modules "$WORK/check/$p" "$OUT" >"$WORK/diff" 2>&1 &&
 			diff <(cd "$WORK/check/$p" && find . -type f -perm -u+x ! -path '*/node_modules/*' | sort) \
 				<(cd "$OUT" && find . -type f -perm -u+x ! -path '*/node_modules/*' | sort) >/dev/null; then
