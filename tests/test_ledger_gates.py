@@ -186,6 +186,1059 @@ class LedgerAndGatesTests(unittest.TestCase):
         self._stage(vr, "av", "evidence", "f -> pass"); self.assertNotEqual(self._stage(vr, "av", "end").returncode, 0)
         (vr / ".jstack/config.json").write_text('{"verify":{"command":"exit 0"}}\n'); self.assertEqual(self._stage(vr, "av", "end").returncode, 0)
 
+    def _linked_worktree(self, repo: Path, name: str, ref: str = "HEAD") -> Path:
+        dest = self.base / name
+        r = run_cmd(["git", "worktree", "add", "-q", "-b", name, str(dest), ref], cwd=repo, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return dest
+
+    def test_resume_rebind_moves_identity_but_not_gate_evidence(self) -> None:
+        repo = self._init_repo("rebind-src", remote_url="https://github.com/example/rebind.git")
+        cfg = repo / ".jstack/config.json"
+        cfg.parent.mkdir()
+        cfg.write_text(json.dumps({"verify": {"command": "pwd"}}))
+        self.assertEqual(run_cmd(["git", "add", str(cfg)], cwd=repo, env=self.env).returncode, 0)
+        self.assertEqual(run_cmd(["git", "commit", "-qm", "verify config"], cwd=repo, env=self.env).returncode, 0)
+
+        src_sid, dst_sid, ticket = "rebind-old", "rebind-new", "#91"
+        path = "execute,verify,review,land,archive"
+        self.assertEqual(self._stage(repo, src_sid, "start", "--ticket", ticket, path).returncode, 0)
+        self.assertEqual(self._stage(repo, src_sid, "evidence", "old execute").returncode, 0)
+        (repo / "README.md").write_text("candidate\n")
+        self.assertEqual(run_cmd(["git", "commit", "-qam", "candidate"], cwd=repo, env=self.env).returncode, 0)
+        head = run_cmd(["git", "rev-parse", "HEAD"], cwd=repo, env=self.env).stdout.strip()
+        dest = self._linked_worktree(repo, "rebind-dst")
+        for args in (("enter", "verify"), ("verify",), ("evidence", "old verify -> pass"),
+                     ("enter", "review"), ("review", "complete", "old review"),
+                     ("enter", "land"), ("land", "commit", head),
+                     ("enter", "archive"), ("evidence", "old archive")):
+            r = self._stage(repo, src_sid, *args)
+            self.assertEqual(r.returncode, 0, r.stderr)
+        source_state = self.state_dir / src_sid
+        original = source_state.read_text()
+        old = json.loads(original)
+        rid = old["run_id"]
+        args = (rid, "--from-session", src_sid, "--ticket", ticket)
+        dst_args = ("resume", "--repo", str(dest), *args, "--rebind-worktree")
+        orig_receipt = self.contract.receipt_directory(repo, self.state_dir) / "latest.json"
+        self.assertEqual(json.loads(orig_receipt.read_text())["treeSha"], head_tree := self.contract.tree(dest))
+
+        discovery = self._stage(dest, dst_sid, "resume", "--ticket", ticket)
+        self.assertEqual(json.loads(discovery.stdout)["run_id"], rid)
+        clone = self.base / "rebind-clone"
+        self.assertEqual(run_cmd(["git", "clone", "-q", str(repo), str(clone)], env=self.env).returncode, 0)
+        self.assertEqual(run_cmd(["git", "remote", "set-url", "origin", "https://github.com/example/rebind.git"], cwd=clone, env=self.env).returncode, 0)
+        wrong_base = self._linked_worktree(repo, "rebind-before-base", "HEAD~2")
+        for bad in (
+            ("resume", *args),  # no implicit rebind, even from a linked worktree
+            ("resume", *args, "--rebind-worktree"),  # an explicit destination is required
+            ("resume", "--repo", str(clone), *args, "--rebind-worktree"),
+            ("resume", "--repo", str(wrong_base), *args, "--rebind-worktree"),
+            ("resume", "--repo", str(dest), rid, "--from-session", src_sid, "--ticket", "#other", "--rebind-worktree"),
+        ):
+            with self.subTest(bad=bad):
+                self.assertNotEqual(self._stage(dest, dst_sid, *bad).returncode, 0)
+                self.assertEqual(source_state.read_text(), original)
+                self.assertFalse((self.state_dir / dst_sid).exists())
+
+        dest_cfg = dest / ".jstack/config.json"
+        unchanged = cfg.read_bytes()
+        original_receipt = orig_receipt.read_bytes()
+        for f in (cfg, dest_cfg): f.write_text(json.dumps({"verify": {"command": "true"}}))
+        legacy = {k: v for k, v in old.items() if k not in ("verify_policy", "verify_timeout")}
+        for doc, error in (
+            (old, "原任务的 verify.command"),
+            ({**legacy, "start_tree": "unknown"}, "无法确认原运行的 verify.command"),
+            (legacy, "原任务的 verify.command"),
+        ):
+            snapshot = json.dumps(doc)
+            source_state.write_text(snapshot)
+            r = self._stage(dest, dst_sid, *dst_args)
+            self.assertEqual(r.returncode, 1, r.stdout or r.stderr)
+            self.assertIn(error, r.stderr)
+            self.assertEqual(source_state.read_text(), snapshot)
+            self.assertFalse((self.state_dir / dst_sid).exists())
+
+        # Recover from the clean original tree while the source's current command still differs.
+        dest_cfg.write_bytes(unchanged)
+        r = self._stage(self.base, dst_sid, *dst_args)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse(source_state.exists())
+        active = json.loads((self.state_dir / dst_sid).read_text())
+        self.assertEqual((active["repo"], active["worktree"], active["stage"]), (str(dest), str(dest), "verify"))
+        self.assertEqual((active["run_id"], active["base"], active["start_tree"]), (rid, old["base"], old["start_tree"]))
+        self.assertTrue(active["verify_required"])
+        self.assertFalse(active["evidence"] or active["land"]["commit"] or active["review"]["complete"])
+        self.assertEqual(active["prior"][-1]["land"]["commit"], head)
+        self.assertIn({"stage": "execute", "text": "old execute"}, active["prior"][-1]["evidence"])
+
+        gate = self._stage(repo, dst_sid, "gate", "--json")
+        self.assertEqual(gate.returncode, 1)
+        self.assertTrue({"RECEIPT_MISSING", "REVIEW_MISSING", "LAND_COMMIT_MISSING", "ARCHIVE_EVIDENCE_MISSING"}
+                        <= set(json.loads(gate.stdout)["reason_codes"]))
+        self.assertEqual(self._stage(repo, dst_sid, "verify").returncode, 0)
+        new_receipt = json.loads((self.contract.receipt_directory(dest, self.state_dir) / "latest.json").read_text())
+        self.assertEqual((new_receipt["repoRoot"], new_receipt["treeSha"]), (str(dest), head_tree))
+        self.assertEqual(new_receipt["commands"][0]["outputTail"], str(dest))
+        self.assertEqual(orig_receipt.read_bytes(), original_receipt)
+        for verify in (None, {"command": "true"}, {"command": "pwd", "timeout_s": 1200}):
+            if verify is None: dest_cfg.unlink()
+            else: dest_cfg.write_text(json.dumps({"verify": verify}))
+            r = self._stage(dest, dst_sid, "verify")
+            self.assertEqual(r.returncode, 1)
+            self.assertIn("VERIFY_CONFIG_ERROR", r.stderr)
+            r = self._stage(dest, dst_sid, "gate", "--json")
+            self.assertEqual(r.returncode, 1)
+            self.assertIn("VERIFY_CONFIG_ERROR", json.loads(r.stdout)["reason_codes"])
+        event = json.loads(self._stage(dest, dst_sid, "events").stdout.splitlines()[-1])
+        self.assertEqual((event["event"], event["from_worktree"], event["worktree"]), ("resume", str(repo), str(dest)))
+
+    def test_resume_rebind_refuses_incomplete_command_baselines(self) -> None:
+        for malformed_at_start in (False, True):
+            with self.subTest(malformed_at_start=malformed_at_start):
+                src = self._init_repo(f"malformed-src-{malformed_at_start}")
+                dest = self._linked_worktree(src, f"malformed-dst-{malformed_at_start}")
+                sid = f"malformed-{malformed_at_start}"
+                cfg = src / ".jstack/config.json"
+                cfg.parent.mkdir()
+                if malformed_at_start: cfg.write_text('{"verify":false}')
+                self.assertEqual(self._stage(src, sid, "start", "--ticket", "#99", "execute,verify").returncode, 0)
+                sf = self.state_dir / sid
+                if malformed_at_start:
+                    self.assertTrue(json.loads(sf.read_text())["policy_capture_failed"])
+                cfg.write_text('{"verify":false}')
+                self.assertEqual(self._stage(src, sid, "verify", "--", "true").returncode, 1)
+                state = json.loads(sf.read_text())
+                self.assertTrue(state["verify_required"])
+                cfg.unlink()
+                self.assertEqual(self._stage(src, sid, "verify", "--", "true").returncode, 1)
+                cfg.write_text('{"verify":{"command":"true"}}')
+                self.assertEqual(self._stage(src, sid, "verify").returncode, 0)
+                before = sf.read_bytes()
+                r = self._stage(src, sid, "resume", "--repo", str(dest), state["run_id"], "--from-session", sid, "--ticket", "#99", "--rebind-worktree")
+                self.assertEqual(r.returncode, 1, r.stdout)
+                self.assertIn("无法确认原", r.stderr)
+                self.assertEqual(sf.read_bytes(), before)
+
+    def test_ordinary_verification_does_not_replace_the_original_rebind_pin(self) -> None:
+        src = self._init_repo("original-verify-pin")
+        dest = self._linked_worktree(src, "new-verify-pin")
+        cfg = src / ".jstack/config.json"
+        cfg.parent.mkdir()
+        cfg.write_text('{"verify":{"command":"pwd"}}')
+        sid = "original-verify-pin"
+        self.assertEqual(self._stage(src, sid, "start", "--ticket", "#99", "execute,verify").returncode, 0)
+        sf = self.state_dir / sid
+        before = sf.read_bytes()
+        replacement = '{"verify":{"command":"true"}}'
+        cfg.write_text(replacement)
+        r = self._stage(src, sid, "verify")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self._stage(src, sid, "check-receipt", "--json").returncode, 0)
+        dest_cfg = dest / ".jstack/config.json"
+        dest_cfg.parent.mkdir()
+        dest_cfg.write_text(replacement)
+        r = self._stage(src, sid, "resume", "--repo", str(dest), json.loads(before)["run_id"],
+                        "--from-session", sid, "--ticket", "#99", "--rebind-worktree")
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("原任务的 verify.command", r.stderr)
+        self.assertEqual(sf.read_bytes(), before)
+
+    def test_verify_persists_an_obligation_even_if_contract_capture_fails(self) -> None:
+        src = self._init_repo("verify-failed-contract-capture")
+        sid = "verify-failed-contract-capture"
+        self.assertEqual(self._stage(src, sid, "start", "execute,verify").returncode, 0)
+        cfg = src / ".jstack/config.json"
+        cfg.parent.mkdir()
+        cfg.write_text('{"verify":{"command":"true","timeout_s":3}}')
+        lp = self.contract.contract_lock_path(src, self.state_dir)
+        lp.parent.mkdir()
+        lp.write_text("not a lock")
+        r = self._stage(src, sid, "verify")
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("CONTRACT_TAMPERED", r.stderr)
+        state = json.loads((self.state_dir / sid).read_text())
+        self.assertTrue(state["verify_required"] and state["policy_capture_failed"])
+        self.assertEqual((state["verify_policy"], state["verify_timeout"]), (hashlib.sha256(b"true").hexdigest(), 3))
+        lp.unlink()
+        cfg.unlink()
+        self.assertEqual(self._stage(src, sid, "verify", "--", "true").returncode, 1)
+
+    def test_verify_retries_if_config_appears_after_policy_capture(self) -> None:
+        from unittest.mock import patch
+        import run_ledger
+
+        src = self._init_repo("verify-capture-race")
+        sid = "verify-capture-race"
+        self.assertEqual(self._stage(src, sid, "start", "execute,verify").returncode, 0)
+        sf = self.state_dir / sid
+        cfg = src / ".jstack/config.json"
+        cfg.parent.mkdir()
+        verify = self.contract.run_verify
+
+        def add_config(*args, **kwargs):
+            cfg.write_text('{"verify":{"command":"pwd"}}')
+            return verify(*args, **kwargs)
+
+        with patch.object(self.contract, "run_verify", side_effect=add_config):
+            with self.assertRaisesRegex(run_ledger.LedgerError, "VERIFY_CONFIG_ERROR"):
+                run_ledger._cmd_verify(["--", "true"], sf)
+        self.assertFalse((self.contract.receipt_directory(src, self.state_dir) / "latest.json").exists())
+        self.assertEqual(self._stage(src, sid, "verify").returncode, 0)
+        self.assertEqual(json.loads(sf.read_bytes())["verify_policy"], hashlib.sha256(b"pwd").hexdigest())
+
+    def test_resume_rebind_same_session_preserves_contract_and_scope(self) -> None:
+        repo = self._init_repo("scope-src")
+        dest = self._linked_worktree(repo, "scope-dst")
+        sid = "scope-sid"
+        policy = {"allowed_globs": ["api/**"], "forbidden_globs": ["README.md", "api/private.yaml"], "required_checks": ["pwd"]}
+        for wt in (repo, dest):
+            (wt / ".jstack").mkdir()
+            (wt / ".jstack/task.json").write_text(json.dumps(policy))
+        rc = self._stage(repo, sid, "start", "--ticket", "#92", "execute,verify,land", "--recheck-size")
+        self.assertEqual(rc.returncode, 0, rc.stderr)
+        rc = self._stage(repo, sid, "contract", "lock", ".jstack/task.json")
+        self.assertEqual(rc.returncode, 0, rc.stderr)
+        self.assertEqual(self._stage(repo, sid, "enter", "verify").returncode, 0)
+        rc = self._stage(repo, sid, "verify")
+        self.assertEqual(rc.returncode, 0, rc.stderr)
+        orig_receipt = self.contract.receipt_directory(repo, self.state_dir) / "latest.json"
+        orig_bytes = orig_receipt.read_bytes()
+        src = self.state_dir / sid
+        saved = src.read_text()
+        before = json.loads(saved)
+        args = ("resume", "--repo", str(dest), before["run_id"], "--from-session", sid, "--ticket", "#92", "--rebind-worktree")
+        r = self._stage(repo, sid, *args)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertEqual(src.read_text(), saved)
+
+        # An explicit unlock in the source does not erase the original run's policy.
+        self.assertEqual(self._stage(repo, sid, "contract", "unlock").returncode, 0)
+        r = self._stage(repo, sid, *args)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("原始契约基线", r.stderr)
+        self.assertEqual(src.read_text(), saved)
+
+        # The correct base with a broader contract still cannot replace the pinned policy.
+        policy_file = dest / ".jstack/task.json"
+        original_policy = policy_file.read_bytes()
+        for field, weaker in (("allowed_globs", ["**"]), ("forbidden_globs", []), ("required_checks", [])):
+            with self.subTest(field=field):
+                policy_file.write_text(json.dumps({**policy, field: weaker}))
+                r = self._stage(dest, sid, "contract", "lock", ".jstack/task.json", "--repo", str(dest), "--base", before["base"])
+                self.assertEqual(r.returncode, 0, r.stderr)
+                r = self._stage(repo, sid, *args)
+                self.assertEqual(r.returncode, 1)
+                self.assertIn("原始契约基线", r.stderr)
+                self.assertEqual(src.read_text(), saved)
+        policy_file.write_bytes(original_policy)
+
+        # The original checkout can have drifted. The target still needs the original policy and base.
+        (repo / "README.md").write_text("unrelated source change\n")
+        (dest / "api/spec.yaml").write_text("v: 2\n")
+        self.assertEqual(run_cmd(["git", "commit", "-qam", "task change"], cwd=dest, env=self.env).returncode, 0)
+        r = self._stage(dest, sid, "contract", "lock", ".jstack/task.json", "--repo", str(dest))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotEqual(self._stage(repo, sid, *args).returncode, 0)  # wrong lock base
+        self.assertEqual(src.read_text(), saved)
+        r = self._stage(dest, sid, "contract", "lock", ".jstack/task.json", "--repo", str(dest), "--base", before["base"])
+        self.assertEqual(r.returncode, 0, r.stderr)
+        for rel, violation in (("README.md", "forbidden_globs"), ("src/a/one.py", "allowed_globs")):
+            (dest / rel).write_text("out of scope\n")
+            r = self._stage(repo, sid, *args)
+            self.assertEqual(r.returncode, 1)
+            self.assertIn("SCOPE_VIOLATION", r.stderr)
+            self.assertIn(violation, r.stderr)
+            self.assertEqual(src.read_text(), saved)
+            self.assertEqual(run_cmd(["git", "restore", rel], cwd=dest, env=self.env).returncode, 0)
+
+        # A committed change can violate the denylist even inside the allowlist.
+        (dest / "api/private.yaml").write_text("hidden: true\n")
+        for cmd in (["add", "api/private.yaml"], ["commit", "-qm", "fixture forbidden path"]):
+            self.assertEqual(run_cmd(["git", *cmd], cwd=dest, env=self.env).returncode, 0)
+        r = self._stage(repo, sid, *args)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("api/private.yaml 命中 forbidden_globs", r.stderr)
+        self.assertEqual(src.read_text(), saved)
+        self.assertEqual(run_cmd(["git", "revert", "--no-edit", "HEAD"], cwd=dest, env=self.env).returncode, 0)
+
+        r = self._stage(repo, sid, *args)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        moved = json.loads(src.read_text())
+        for field in ("base", "contract_policy"):
+            self.assertEqual(moved[field], before[field])
+        self.assertEqual(moved["scope_baseline"], {**before["scope_baseline"], "root": str(dest), "origin_root": str(repo)})
+        self.assertFalse(moved["verify_required"])
+        self.assertEqual(orig_receipt.read_bytes(), orig_bytes)
+        r = self._stage(repo, sid, "gate", "--json")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("RECEIPT_MISSING", json.loads(r.stdout)["reason_codes"])
+        self.assertEqual(self._stage(repo, sid, "verify").returncode, 0)  # fresh target contract-only checks
+        r = self._stage(repo, sid, "check-receipt", "--json")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        receipt = json.loads(r.stdout)["receipt"]
+        self.assertEqual((receipt["repoRoot"], receipt["commands"][0]["outputTail"]), (str(dest), str(dest)))
+        self.assertEqual(orig_receipt.read_bytes(), orig_bytes)
+        self.assertIn("范围复核追加 review", self._stage(repo, sid, "enter", "verify").stdout)
+        self.assertEqual(json.loads(src.read_text())["path"], ["execute", "verify", "review", "land"])
+        new_sid = "scope-new-owner"
+        r = self._stage(dest, new_sid, "resume", before["run_id"], "--from-session", sid, "--ticket", "#92")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        taken = json.loads((self.state_dir / new_sid).read_text())
+        for field in ("base", "scope_baseline", "contract_policy"):
+            self.assertEqual(taken[field], moved[field])
+        self.assertFalse(taken["verify_required"])
+        self.assertEqual(self._stage(dest, new_sid, "verify").returncode, 0)
+        sid = new_sid
+        self.assertEqual(self._stage(dest, sid, "contract", "unlock", "--repo", str(dest)).returncode, 0)
+        r = self._stage(dest, sid, "verify")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("CONTRACT_TAMPERED", r.stderr)
+        self.assertIn("CONTRACT_TAMPERED", json.loads(self._stage(dest, sid, "gate", "--json").stdout)["reason_codes"])
+
+    def test_resume_rebind_requires_provenance_for_contract_only_receipt(self) -> None:
+        repo = self._init_repo("receipt-src")
+        dest = self._linked_worktree(repo, "receipt-dst")
+        sid = "receipt-sid"
+        log = self.base / "verify-provenance.log"
+        command = 'pwd; printf "%s\\n" "$VERIFY_PROBE"; if [ -n "$VERIFY_LOG" ]; then printf "%s\\n" "$VERIFY_PROBE" >> "$VERIFY_LOG"; fi'
+        for wt in (repo, dest):
+            (wt / ".jstack").mkdir()
+            (wt / ".jstack/task.json").write_text(json.dumps({"required_checks": [command]}))
+            args = ("contract", "lock", ".jstack/task.json", "--repo", str(wt))
+            r = self._stage(wt, sid, *args)
+            self.assertEqual(r.returncode, 0, r.stderr)
+        r = self._stage(repo, sid, "start", "--ticket", "#94", "execute,verify")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        src = self.state_dir / sid
+        saved = src.read_bytes()
+        args = ("resume", "--repo", str(dest), json.loads(saved)["run_id"], "--from-session", sid, "--ticket", "#94", "--rebind-worktree")
+
+        # The same tree and command list can have different verification policy.
+        git_dir = repo / ".git"
+        with (git_dir / "info/exclude").open("a") as f:
+            f.write("\n/.jstack/config.json\n")
+        receipt = self.contract.receipt_directory(repo, self.state_dir) / "latest.json"
+        verify = [str(JSTACK), "verify", "--repo", str(repo)]
+        r = run_cmd(verify, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        contract_only = json.loads(receipt.read_text())
+        self.assertIsNone(contract_only["verifyCommandId"])
+        forged = {**contract_only, "issuedNs": contract_only["issuedNs"] + 1}
+        legacy = {k: v for k, v in contract_only.items() if k not in ("verifyCommandId", "contractPolicyId")}
+        legacy["hmac"] = self.contract._sign_payload(legacy, self.state_root)
+        for doc in (forged, legacy):
+            receipt.write_text(json.dumps(doc))
+            r = self._stage(repo, sid, *args)
+            self.assertEqual(r.returncode, 1)
+            self.assertIn("无法确认原运行的 verify.command", r.stderr)
+            self.assertEqual(src.read_bytes(), saved)
+        receipt.write_text(json.dumps(contract_only))
+
+        cfg = repo / ".jstack/config.json"
+        cfg.write_text(json.dumps({"verify": {"command": command}}))
+        r = run_cmd(verify, env={**self.env, "VERIFY_PROBE": "provenance-change", "VERIFY_LOG": str(log)})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        configured = json.loads(receipt.read_text())
+        self.assertEqual(configured["treeSha"], contract_only["treeSha"])
+        self.assertEqual(configured["verifyCommandId"], hashlib.sha256(command.encode()).hexdigest())
+        self.assertEqual(configured["commands"][0]["outputTail"], f"{repo}\nprovenance-change")
+        self.assertGreater(configured["issuedNs"], contract_only["issuedNs"])
+        cfg.unlink()
+        r = self._stage(repo, sid, *args)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("无法确认原运行的 verify.command", r.stderr)
+        self.assertEqual(src.read_bytes(), saved)
+
+        # A configured cache hit also counts if a run started after the receipt was issued.
+        cached_sid = "cached-run"
+        r = self._stage(repo, cached_sid, "start", "--ticket", "#95", "execute,verify")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        cached = (self.state_dir / cached_sid).read_bytes()
+        cfg.write_text(json.dumps({"verify": {"command": command}}))
+        self.assertEqual(run_cmd(verify, env={**self.env, "VERIFY_PROBE": "cache-hit", "VERIFY_LOG": str(log)}).returncode, 0)
+        self.assertEqual(log.read_text().splitlines(), ["provenance-change"])
+        self.assertEqual(json.loads(receipt.read_text()), configured)
+        cfg.unlink()
+
+        self.assertEqual(self._stage(repo, sid, "contract", "unlock").returncode, 0)
+        self.assertEqual(self._stage(repo, sid, "contract", "lock", ".jstack/task.json").returncode, 0)
+        r = run_cmd(verify, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIsNone(json.loads(receipt.read_text())["verifyCommandId"])
+        self.assertEqual(self._stage(repo, sid, "contract", "unlock").returncode, 0)
+
+        r = self._stage(repo, sid, *args)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("无法确认原运行的 verify.command", r.stderr)
+        self.assertEqual(src.read_bytes(), saved)
+        prefix = ("resume", "--repo", str(dest))
+        r = self._stage(repo, cached_sid, *prefix, json.loads(cached)["run_id"], "--from-session",
+                        cached_sid, "--ticket", "#95", "--rebind-worktree")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("无法确认原运行的 verify.command", r.stderr)
+        self.assertEqual((self.state_dir / cached_sid).read_bytes(), cached)
+
+        # A later run must not inherit observations that predate it.
+        fresh_sid = "fresh-run"
+        self.assertEqual(self._stage(repo, fresh_sid, "contract", "lock", ".jstack/task.json").returncode, 0)
+        self.assertEqual(self._stage(repo, fresh_sid, "start", "--ticket", "#96", "execute,verify").returncode, 0)
+        fresh = json.loads((self.state_dir / fresh_sid).read_bytes())
+        r = self._stage(repo, fresh_sid, *prefix, fresh["run_id"], "--from-session",
+                        fresh_sid, "--ticket", "#96", "--rebind-worktree")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        moved = json.loads((self.state_dir / fresh_sid).read_bytes())
+        self.assertEqual((moved["repo"], moved["base"]), (str(dest), fresh["base"]))
+        self.assertEqual(moved["contract_policy"], fresh["contract_policy"])
+        r = self._stage(repo, fresh_sid, "check-receipt", "--json")
+        self.assertEqual(r.returncode, 1)
+        self.assertEqual(json.loads(r.stdout)["reason_code"], "RECEIPT_MISSING")
+
+    def test_verify_stop_refreshes_failure_when_command_provenance_changes(self) -> None:
+        from unittest.mock import patch
+
+        repo = self._init_repo("receipt-fail")
+        cfg = repo / ".jstack/config.json"
+        log = self.base / "verify-failure.log"
+        command = 'if [ -n "$VERIFY_LOG" ]; then printf "%s\\n" "$VERIFY_PROBE" >> "$VERIFY_LOG"; fi; exit 23'
+        def stop(probe: str):
+            with patch.dict(os.environ, {"VERIFY_LOG": str(log), "VERIFY_PROBE": probe}):
+                return self.contract.run_verify_stop(repo, sessions_dir=self.state_dir)
+        dest = self._linked_worktree(repo, "receipt-fail-target")
+        with (repo / ".git/info/exclude").open("a") as f:
+            f.write("\n/.jstack/config.json\n")
+        for wt in (repo, dest):
+            (wt / ".jstack").mkdir()
+            (wt / ".jstack/task.json").write_text(json.dumps({"required_checks": [command]}))
+            self.contract.lock_contract(wt, ".jstack/task.json", sessions_dir=self.state_dir)
+        sid = "failed-verification"
+        self.assertEqual(self._stage(repo, sid, "start", "--ticket", "#97", "execute,verify").returncode, 0)
+        src = self.state_dir / sid
+        saved = src.read_bytes()
+        receipt = self.contract.receipt_directory(repo, self.state_dir) / "last-fail.json"
+        rc, msg, _ = self.contract.run_verify(repo, sessions_dir=self.state_dir)
+        self.assertEqual(rc, 1, msg)
+        contract_only = json.loads(receipt.read_text())
+        self.assertEqual((contract_only["exitCode"], contract_only["verifyCommandId"]), (23, None))
+
+        cfg.write_text(json.dumps({"verify": {"command": command}}))
+        rc, msg = stop("configured-miss")
+        self.assertEqual(rc, 1, msg)
+        configured = json.loads(receipt.read_text())
+        self.assertEqual(configured["treeSha"], contract_only["treeSha"])
+        self.assertEqual((configured["exitCode"], configured["verifyCommandId"]), (23, hashlib.sha256(command.encode()).hexdigest()))
+        self.assertGreater(configured["issuedNs"], contract_only["issuedNs"])
+        cfg.unlink()
+
+        # Only the failure-cache hit occurs after the second task starts.
+        fresh = "failure-cache-hit"
+        self.assertEqual(self._stage(repo, fresh, "start", "--ticket", "#97", "execute,verify").returncode, 0)
+        fresh_saved = (self.state_dir / fresh).read_bytes()
+        cfg.write_text(json.dumps({"verify": {"command": command}}))
+        self.assertEqual(stop("configured-hit")[0], 1)
+        self.assertEqual(json.loads(receipt.read_text()), configured)
+        cfg.unlink()
+
+        self.assertEqual(self._stage(repo, sid, "contract", "unlock").returncode, 0)
+        self.contract.lock_contract(repo, ".jstack/task.json", sessions_dir=self.state_dir)
+        self.assertEqual(stop("contract-only")[0], 1)
+        self.assertEqual(log.read_text().splitlines(), ["configured-miss", "contract-only"])
+        rotated = json.loads(receipt.read_text())
+        self.assertEqual((rotated["exitCode"], rotated["verifyCommandId"]), (23, None))
+        self.assertEqual(self._stage(repo, sid, "contract", "unlock").returncode, 0)
+        for owner, snapshot in ((sid, saved), (fresh, fresh_saved)):
+            r = self._stage(repo, owner, "resume", "--repo", str(dest), json.loads(snapshot)["run_id"], "--from-session",
+                            owner, "--ticket", "#97", "--rebind-worktree")
+            self.assertEqual(r.returncode, 1)
+            self.assertIn("无法确认原运行的 verify.command", r.stderr)
+            self.assertEqual((self.state_dir / owner).read_bytes(), snapshot)
+
+    def test_resume_rebind_ignores_configured_receipts_from_before_run(self) -> None:
+        for i, (command, expected, filename) in enumerate((("pwd", 0, "latest.json"), ("exit 23", 1, "last-fail.json"))):
+            with self.subTest(command=command):
+                repo = self._init_repo(f"history-src-{i}")
+                dest = self._linked_worktree(repo, f"history-dst-{i}")
+                sid = f"history-run-{i}"
+                with (repo / ".git/info/exclude").open("a") as f:
+                    f.write("\n/.jstack/config.json\n")
+                for wt in (repo, dest):
+                    (wt / ".jstack").mkdir()
+                    (wt / ".jstack/task.json").write_text('{"required_checks":["pwd"]}')
+                    self.contract.lock_contract(wt, ".jstack/task.json", sessions_dir=self.state_dir)
+                cfg = repo / ".jstack/config.json"
+                cfg.write_text(json.dumps({"verify": {"command": command}}))
+                rc, msg, _ = self.contract.run_verify(repo, sessions_dir=self.state_dir)
+                self.assertEqual(rc, expected, msg)
+                receipt = self.contract.receipt_directory(repo, self.state_dir) / filename
+                original = receipt.read_bytes()
+                cfg.unlink()
+
+                r = self._stage(repo, sid, "start", "--ticket", "#98", "execute,verify")
+                self.assertEqual(r.returncode, 0, r.stderr)
+                run = json.loads((self.state_dir / sid).read_text())["run_id"]
+                self.assertEqual(self._stage(repo, sid, "contract", "unlock").returncode, 0)
+                r = self._stage(repo, sid, "resume", "--repo", str(dest), run, "--from-session",
+                                sid, "--ticket", "#98", "--rebind-worktree")
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertEqual(receipt.read_bytes(), original)
+                gate = self._stage(dest, sid, "gate", "--json")
+                self.assertEqual(gate.returncode, 1)
+                self.assertIn("RECEIPT_MISSING", json.loads(gate.stdout)["reason_codes"])
+
+    def test_resume_rebind_requires_new_receipt_on_every_binding(self) -> None:
+        src = self._init_repo("round-trip-src")
+        (src / ".jstack").mkdir()
+        command = 'test "$FAIL_TRANSIENT" != 1 && pwd && printf "%s\\n" "$VERIFY_PROBE"'
+        (src / ".jstack/config.json").write_text(json.dumps({"verify": {"command": command}}))
+        for args in (["add", ".jstack/config.json"], ["commit", "-qm", "verify command"]):
+            r = run_cmd(["git", *args], cwd=src, env=self.env)
+            self.assertEqual(r.returncode, 0, r.stderr)
+        dest = self._linked_worktree(src, "round-trip-dst")
+        sid = "round-trip"
+        for wt in (src, dest):
+            rc, msg, _ = self.contract.run_verify(wt, sessions_dir=self.state_dir)
+            self.assertEqual(rc, 0, msg)
+        r = self._stage(src, sid, "start", "--ticket", "#99", "execute,verify")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        run = json.loads((self.state_dir / sid).read_text())["run_id"]
+
+        seen = set()
+        for source, target, mode in ((src, dest, "receipt"), (dest, src, "stop"), (src, dest, "end")):
+            with self.subTest(mode=mode):
+                receipt = self.contract.receipt_directory(target, self.state_dir) / "latest.json"
+                prior = json.loads(receipt.read_text())
+                r = self._stage(source, sid, "resume", "--repo", str(target), run, "--from-session",
+                                sid, "--ticket", "#99", "--rebind-worktree")
+                self.assertEqual(r.returncode, 0, r.stderr)
+                binding = json.loads((self.state_dir / sid).read_text())["verify_binding"]
+                self.assertNotEqual(binding, prior.get("runBinding"))
+                self.assertNotIn(binding, seen)
+                seen.add(binding)
+                check_run = ["--run", run, "check-receipt", "--json"]
+                by_run = self._run_cli(source, check_run, sid=None)
+                self.assertEqual(by_run.returncode, 1)
+                self.assertEqual(json.loads(by_run.stdout)["reason_code"], "RECEIPT_BINDING_MISMATCH")
+                self.assertEqual(json.loads(receipt.read_text()), prior)
+
+                # An unscoped run produces a valid repository receipt but cannot satisfy the task.
+                r = run_cmd([str(JSTACK), "verify", "--repo", str(target), "--retry"], env=self.env)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                standalone = json.loads(receipt.read_text())
+                self.assertEqual(run_cmd([str(JSTACK), "check-receipt", "--repo", str(target)], env=self.env).returncode, 0)
+                gate = self._stage(target, sid, "gate", "--json")
+                self.assertEqual(gate.returncode, 1)
+                self.assertIn("RECEIPT_BINDING_MISMATCH", json.loads(gate.stdout)["reason_codes"])
+                check = self._stage(target, sid, "check-receipt", "--json")
+                self.assertEqual(check.returncode, 1)
+                self.assertEqual(json.loads(check.stdout)["reason_code"], "RECEIPT_BINDING_MISMATCH")
+                self.assertEqual(json.loads(receipt.read_text()), standalone)
+
+                probe = {"VERIFY_PROBE": mode}
+                if mode == "stop":
+                    r = run_cmd([str(JSTACK), "verify", "--repo", str(target), "--retry"],
+                                env={**self.env, "FAIL_TRANSIENT": "1"})
+                    self.assertEqual(r.returncode, 1)
+                    fail = json.loads(receipt.with_name("last-fail.json").read_text())
+                    self.assertNotIn("runBinding", fail)
+                    r = self._stop(target, sid, {}, extra=probe)  # no reuse of another binding's failure cache
+                    self.assertEqual((r.returncode, r.stdout), (0, ""), r.stderr)
+                elif mode == "receipt":
+                    for bad_id in ("unknown-run", ""):
+                        r = self._run_cli(target, ["--run", bad_id, "check-receipt", "--json"], sid=None)
+                        self.assertNotEqual(r.returncode, 0)
+                    for cmd in ("check-receipt", "receipt"):
+                        r = self._run_cli(source, ["--run", run, cmd, "--repo", str(source)], sid=None)
+                        self.assertEqual(r.returncode, 1)
+                        self.assertIn("任务当前绑定的工作树", r.stderr)
+                    sha = run_cmd(["git", "rev-parse", "HEAD"], cwd=target, env=self.env).stdout.strip()
+                    line = f"refs/heads/probe {sha} refs/heads/probe {'0' * len(sha)}\n"
+                    r = run_cmd([str(JSTACK), "run", "--run", run, "check-receipt", "--pre-push", "--json",
+                                 "--repo", str(target)], env=self.env, input=line)
+                    self.assertEqual(r.returncode, 0, r.stderr)
+                    self.assertEqual(json.loads(r.stdout)["receipt"]["repoRoot"], str(target))
+                    r = self._run_cli(source, ["--run", run, "receipt", "--repo", str(target)], sid=None, extra=probe)
+                    self.assertEqual(r.returncode, 0, r.stderr)
+                else:
+                    r = self._stage(target, sid, mode, extra=probe)
+                    self.assertEqual(r.returncode, 0, r.stderr)
+                fresh = json.loads(receipt.read_text())
+                self.assertEqual(fresh["treeSha"], prior["treeSha"])
+                self.assertEqual(fresh["runBinding"], binding)
+                self.assertGreater(fresh["issuedNs"], standalone["issuedNs"])
+                self.assertEqual(fresh["commands"][0]["outputTail"], f"{target}\n{mode}")
+                if mode != "end":
+                    r = self._run_cli(source, check_run, sid=None)
+                    self.assertEqual(r.returncode, 0, r.stdout or r.stderr)
+                    self.assertEqual(json.loads(r.stdout)["receipt"], fresh)
+                    self.assertEqual(self._stage(target, sid, "gate", "--json").returncode, 0)
+
+    def test_resume_rebind_gate_checks_policy_after_verification(self) -> None:
+        from unittest.mock import patch
+        import gate
+
+        src = self._init_repo("gate-policy-src")
+        dest = self._linked_worktree(src, "gate-policy-dst")
+        with (src / ".git/info/exclude").open("a") as f:
+            f.write("\n/.jstack/config.json\n")
+        for wt in (src, dest):
+            (wt / ".jstack").mkdir()
+            (wt / ".jstack/config.json").write_text('{"verify":{"command":"true","timeout_s":5}}')
+        sid = "gate-policy"
+        r = self._stage(src, sid, "start", "--ticket", "#99", "execute,verify")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        sf = self.state_dir / sid
+        rid = json.loads(sf.read_text())["run_id"]
+        r = self._stage(src, sid, "resume", "--repo", str(dest), rid, "--from-session", sid, "--ticket", "#99", "--rebind-worktree")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        cfg = dest / ".jstack/config.json"
+        original = cfg.read_text()
+        run = gate._run_verify
+
+        receipt = self.contract.receipt_directory(dest, self.state_dir) / "latest.json"
+        for mode in ("wait", "stop"):
+            for restore in (False, True):
+                def verify_after_config_change(*args, **kwargs):
+                    cfg.write_text('{"verify":{"command":"true","timeout_s":60}}')
+                    result = run(*args, **kwargs)
+                    self.assertEqual(result[0], 0, result[1])
+                    if restore: cfg.write_text(original)
+                    return result
+
+                with self.subTest(mode=mode, restore=restore), patch.object(gate, "_run_verify", side_effect=verify_after_config_change) as invoke:
+                    cfg.write_text(original)
+                    result = gate.evaluate_gate(sf, mode=mode, fallback_repo=src)
+                    invoke.assert_called_once()
+                    self.assertFalse(result["ok"], result)
+                    self.assertIn("RECEIPT_INVALID", result["reason_codes"])
+                    self.assertEqual(json.loads(receipt.read_text())["verifyTimeout"], 60)
+                    receipt.unlink()
+
+        cfg.write_text(original)
+        self.assertEqual(self._stage(dest, sid, "verify").returncode, 0)
+        self.assertEqual(self._stage(dest, sid, "gate", "--json").returncode, 0)
+
+    def test_gate_cannot_pass_from_the_earlier_binding_or_another_worktree(self) -> None:
+        from unittest.mock import patch
+        import gate
+
+        src = self._init_repo("gate-stale-src")
+        dest = self._linked_worktree(src, "gate-stale-dst")
+        for wt in (src, dest):
+            (wt / ".jstack").mkdir()
+            (wt / ".jstack/config.json").write_text('{"verify":{"command":"true"}}')
+        sid = "gate-stale"
+        self.assertEqual(self._stage(src, sid, "start", "--ticket", "#99", "execute,verify").returncode, 0)
+        sf = self.state_dir / sid
+        rid = json.loads(sf.read_bytes())["run_id"]
+        verify = gate._run_verify
+
+        def run_then_rebind(*args, **kwargs):
+            rc, output = verify(*args, **kwargs)
+            self.assertEqual(rc, 0, output)
+            r = self._stage(src, sid, "resume", "--repo", str(dest), rid, "--from-session", sid, "--ticket", "#99", "--rebind-worktree")
+            self.assertEqual(r.returncode, 0, r.stderr)
+            return rc, output
+
+        with patch.object(gate, "_run_verify", side_effect=run_then_rebind) as worker:
+            result = gate.evaluate_gate(sf, mode="wait")
+            worker.assert_called_once()
+        self.assertFalse(result["ok"], result)
+        self.assertIn("VERIFY_STATE_CHANGED", result["reason_codes"])
+
+        state = json.loads(sf.read_bytes())
+        state["verify_repo"] = str(src)
+        sf.write_text(json.dumps(state))
+        self.assertEqual(self.contract.run_verify(src, sessions_dir=self.state_dir, binding=state["verify_binding"])[0], 0)
+        for mode in ("readonly", "wait", "stop"):
+            with self.subTest(mode=mode), patch.object(gate, "_run_verify", wraps=verify) as worker:
+                result = gate.evaluate_gate(sf, mode=mode)
+                worker.assert_not_called()
+                self.assertFalse(result["ok"], result)
+                self.assertIn("VERIFY_CONFIG_ERROR", result["reason_codes"])
+
+    def test_resume_rebind_preserves_failure_precedence_across_verify_extras(self) -> None:
+        src = self._init_repo("verify-extras-src")
+        dest = self._linked_worktree(src, "verify-extras-dst")
+        sid = "verify-extras"
+        self.assertEqual(self._stage(src, sid, "start", "--ticket", "#99", "execute,verify").returncode, 0)
+        rid = json.loads((self.state_dir / sid).read_bytes())["run_id"]
+        r = self._stage(src, sid, "resume", "--repo", str(dest), rid, "--from-session", sid, "--ticket", "#99", "--rebind-worktree")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        binding = json.loads((self.state_dir / sid).read_bytes())["verify_binding"]
+        cmd = 'printf "%s\\n" "$VERIFY_PROBE" && test "$FAIL_TRANSIENT" != 1'
+        receipt = self.contract.receipt_directory(dest, self.state_dir) / "latest.json"
+        r = self._stage(dest, sid, "verify", "--", cmd, extra={"VERIFY_PROBE": "before", "FAIL_TRANSIENT": "0"})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        before = json.loads(receipt.read_bytes())
+        self.assertEqual(self._stage(dest, sid, "verify", "--retry", "--", cmd, extra={"FAIL_TRANSIENT": "1"}).returncode, 1)
+        self.assertEqual(self._stage(dest, sid, "verify", "--retry", "--", "false").returncode, 1)
+        c = self.contract
+        self.assertEqual(c.inspect_receipt(dest, sessions_dir=self.state_dir, binding=binding,
+                                           extra_commands=[cmd])["reason_code"], "RECEIPT_SUPERSEDED_BY_FAILURE")
+        r = self._stage(dest, sid, "verify", "--", cmd, extra={"VERIFY_PROBE": "after", "FAIL_TRANSIENT": "0"})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        after = json.loads(receipt.read_bytes())
+        self.assertGreater(after["issuedNs"], before["issuedNs"])
+        self.assertEqual(after["commands"][0]["outputTail"], "after")
+
+        del after["verifyTimeout"]
+        after["hmac"] = c._sign_payload(after, self.state_root)
+        receipt.write_text(json.dumps(after))
+        self.assertEqual(c.inspect_receipt(dest, sessions_dir=self.state_dir, binding=binding)["reason_code"],
+                         "RECEIPT_POLICY_MISMATCH")
+
+    def test_resume_rebind_scopes_failure_precedence(self) -> None:
+        src = self._init_repo("failure-precedence-src")
+        dest = self._linked_worktree(src, "failure-precedence-dst")
+        for wt in (src, dest):
+            (wt / ".jstack").mkdir()
+            (wt / ".jstack/config.json").write_text(json.dumps({"verify": {"command": 'test "$FAIL_TRANSIENT" != 1'}}))
+        sid = "failure-precedence"
+        self.assertEqual(self._stage(src, sid, "start", "--ticket", "#99", "execute,verify").returncode, 0)
+        run = json.loads((self.state_dir / sid).read_text())["run_id"]
+        r = self._stage(src, sid, "resume", "--repo", str(dest), run, "--from-session", sid, "--ticket", "#99", "--rebind-worktree")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self._stage(dest, sid, "verify").returncode, 0)
+        r = run_cmd([str(JSTACK), "verify", "--repo", str(dest), "--retry"],
+                    env={**self.env, "FAIL_TRANSIENT": "1"})
+        self.assertEqual(r.returncode, 1)
+        repo_check = run_cmd([str(JSTACK), "check-receipt", "--repo", str(dest), "--json"], env=self.env)
+        self.assertEqual(json.loads(repo_check.stdout)["reason_code"], "RECEIPT_SUPERSEDED_BY_FAILURE")
+        binding = json.loads((self.state_dir / sid).read_text())["verify_binding"]
+        sha = run_cmd(["git", "rev-parse", "HEAD"], cwd=dest, env=self.env).stdout.strip()
+        push = self.contract.inspect_receipt(dest, sessions_dir=self.state_dir, pre_push=True,
+                                             stdin_lines=[f"refs/heads/test {sha} refs/heads/test {'0' * len(sha)}"],
+                                             binding=binding)
+        self.assertEqual(push["reason_code"], "RECEIPT_SUPERSEDED_BY_FAILURE")
+        r = self._stage(dest, sid, "check-receipt", "--json")
+        self.assertEqual(r.returncode, 0, r.stdout or r.stderr)
+        self.assertEqual(self._stage(dest, sid, "gate", "--json").returncode, 0)
+        r = self._stage(dest, sid, "verify", "--retry", extra={"FAIL_TRANSIENT": "1"})
+        self.assertEqual(r.returncode, 1)
+        for external_failure in (False, True):
+            if external_failure:
+                r = run_cmd([str(JSTACK), "verify", "--repo", str(dest), "--retry"],
+                            env={**self.env, "FAIL_TRANSIENT": "1"})
+                self.assertEqual(r.returncode, 1)
+            r = self._stage(dest, sid, "gate", "--json")
+            self.assertEqual(r.returncode, 1)
+            self.assertIn("RECEIPT_SUPERSEDED_BY_FAILURE", json.loads(r.stdout)["reason_codes"])
+        other_tree = dest / "another-tree"
+        other_tree.write_text("different tree")
+        self.assertEqual(self._stage(dest, sid, "verify", "--retry", extra={"FAIL_TRANSIENT": "1"}).returncode, 1)
+        other_tree.unlink()
+        r = self._stage(dest, sid, "gate", "--json")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("RECEIPT_SUPERSEDED_BY_FAILURE", json.loads(r.stdout)["reason_codes"])
+        self.assertEqual(self._stage(dest, sid, "verify", "--retry").returncode, 0)
+        self.assertEqual(self._stage(dest, sid, "gate", "--json").returncode, 0)
+
+    def test_resume_rebind_ignores_another_bindings_command_observation(self) -> None:
+        src = self._init_repo("observation-scope-src")
+        dest = self._linked_worktree(src, "observation-scope-dst")
+        with (src / ".git/info/exclude").open("a") as f:
+            f.write("\n/.jstack/config.json\n")
+        for wt in (src, dest):
+            (wt / ".jstack").mkdir()
+            (wt / ".jstack/task.json").write_text('{"required_checks":["true"]}')
+            self.contract.lock_contract(wt, ".jstack/task.json", sessions_dir=self.state_dir)
+        ids = {}
+        for sid in ("observe-a", "observe-b"):
+            self.assertEqual(self._stage(src, sid, "start", "--ticket", "#99", "execute,verify").returncode, 0)
+            ids[sid] = json.loads((self.state_dir / sid).read_text())["run_id"]
+            r = self._stage(src, sid, "resume", "--repo", str(dest), ids[sid], "--from-session", sid, "--ticket", "#99", "--rebind-worktree")
+            self.assertEqual(r.returncode, 0, r.stderr)
+
+        cfg = dest / ".jstack/config.json"
+        cfg.write_text('{"verify":{"command":"pwd"}}')
+        b = "observe-b"
+        state = self.state_dir / b
+        baseline = state.read_bytes()
+        r = self._stage(dest, b, "verify")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(state.read_bytes(), baseline)
+        r = self._stop(dest, b, {})
+        self.assertEqual((r.returncode, r.stdout), (0, ""), r.stderr)
+        cfg.unlink()
+        receipt = self.contract.receipt_directory(dest, self.state_dir) / "latest.json"
+        doc = json.loads(receipt.read_text())
+        del doc["verifyCommandId"]
+        doc["hmac"] = self.contract._sign_payload(doc, self.state_root)
+        receipt.write_text(json.dumps(doc))
+        # Rotating receipts must not remove B's observation or assign it to A.
+        r = self._stage(dest, "observe-a", "verify")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        for sid, expected in (("observe-a", 0), (b, 1)):
+            r = self._stage(dest, sid, "resume", "--repo", str(src), ids[sid], "--from-session", sid, "--ticket", "#99", "--rebind-worktree")
+            self.assertEqual(r.returncode, expected, r.stderr)
+            if expected: self.assertIn("无法确认原运行的 verify.command", r.stderr)
+
+    def test_resume_rebind_accepts_explicit_checks_without_configured_command(self) -> None:
+        src = self._init_repo("manual-receipt-src")
+        dest = self._linked_worktree(src, "manual-receipt-dst")
+        sid = "manual-receipt"
+        self.assertEqual(self._stage(src, sid, "start", "--ticket", "#99", "execute,verify").returncode, 0)
+        rid = json.loads((self.state_dir / sid).read_text())["run_id"]
+        for command in ("true", "pwd"):
+            r = self._stage(src, sid, "verify", "--retry", "--", command)
+            self.assertEqual(r.returncode, 0, r.stderr)
+        r = self._stage(src, sid, "resume", "--repo", str(dest), rid, "--from-session", sid, "--ticket", "#99", "--rebind-worktree")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        rebound = json.loads((self.state_dir / sid).read_text())
+        self.assertFalse(rebound["verify_required"])
+        self.assertIsNone(rebound["verify_policy"])
+        self.assertEqual(self._stage(dest, sid, "check-receipt").returncode, 1)
+        self.assertEqual(self._stage(dest, sid, "verify", "--", "pwd").returncode, 0)
+        r = self._stage(src, sid, "check-receipt", "--json")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        receipt = json.loads(r.stdout)["receipt"]
+        self.assertEqual(receipt["runBinding"], rebound["verify_binding"])
+        self.assertEqual(receipt["commands"][0]["outputTail"], str(dest))
+
+    def test_resume_rebind_retains_a_scoped_failure_hint_after_publication_error(self) -> None:
+        from unittest.mock import patch
+
+        for retry_cmd in ("true", "false"):
+            with self.subTest(retry_cmd=retry_cmd):
+                src = self._init_repo(f"failure-history-src-{retry_cmd}")
+                dest = self._linked_worktree(src, f"failure-history-dst-{retry_cmd}")
+                sf = self.state_dir / f"failure-history-{retry_cmd}"
+                self.assertEqual(self._stage(src, sf.name, "start", "--ticket", "#99", "execute,verify").returncode, 0)
+                initial = json.loads(sf.read_text())
+                r = self._stage(src, sf.name, "resume", "--repo", str(dest), initial["run_id"], "--from-session", sf.name, "--ticket", "#99", "--rebind-worktree")
+                self.assertEqual(r.returncode, 0, r.stderr)
+                rebound = json.loads(sf.read_text())
+                binding = rebound["verify_binding"]
+                c = self.contract
+                rd = c.receipt_directory(dest, self.state_dir)
+                task_failure = c._failure_path(rd, binding, c.tree(dest), None)
+                write = c.config.atomic_write
+
+                def fail_repo_publication(path, *args, **kwargs):
+                    if path == rd / "last-fail.json": raise OSError("fixture publication interrupted")
+                    return write(path, *args, **kwargs)
+
+                with patch.object(c.config, "atomic_write", side_effect=fail_repo_publication):
+                    with self.assertRaisesRegex(OSError, "fixture publication interrupted"):
+                        c.run_verify(dest, extra_commands=["false"], sessions_dir=self.state_dir, binding=binding)
+                self.assertFalse((rd / "last-fail.json").exists())
+                # Model a scoped failure signed before explicit command provenance was present.
+                legacy = json.loads(task_failure.read_text())
+                self.assertTrue(c._verify_signed(legacy, self.state_root))
+                self.assertEqual(legacy.get("runBinding"), binding)
+                del legacy["verifyCommandId"]
+                legacy["hmac"] = c._sign_payload(legacy, self.state_root)
+                task_failure.write_text(json.dumps(legacy))
+                self.assertTrue(c.has_unattributed_verify_receipts(dest, self.state_dir, None, rebound["verify_bound_ns"], binding))
+                r = self._stage(dest, sf.name, "verify", "--retry", "--", retry_cmd)
+                self.assertEqual(r.returncode, int(retry_cmd != "true"), r.stderr)
+                self.assertTrue(c.has_unattributed_verify_receipts(dest, self.state_dir, None, rebound["verify_bound_ns"], binding))
+                self.assertFalse(c.has_unattributed_verify_receipts(dest, self.state_dir, None, rebound["verify_bound_ns"], ""))
+
+    def test_legacy_hint_preserves_owner_and_unknown_time_across_rotation(self) -> None:
+        repo = self._init_repo("hint-rotation")
+        c = self.contract
+        a, b = "a" * 32, "b" * 32
+        rd = c.receipt_directory(repo, self.state_dir)
+        rd.mkdir(parents=True)
+        old = rd / "last-fail.json"
+        doc = {"repoRoot": str(repo), "schemaVersion": 2, "runBinding": a}
+        doc["hmac"] = c._sign_payload(doc, self.state_root)
+        old.write_text(json.dumps(doc))
+        bound = time.time_ns() + 1_000_000_000_000  # undated observations stay ambiguous after a clock rollback
+
+        def owes(binding):
+            return c.has_unattributed_verify_receipts(repo, self.state_dir, None, bound, binding)
+
+        self.assertTrue(owes(a))
+        self.assertFalse(owes(b))
+        self.assertEqual(c.run_verify(repo, sessions_dir=self.state_dir, extra_commands=["true"])[0], 0)
+        self.assertFalse(old.exists())
+        self.assertTrue(owes(a))
+        self.assertFalse(owes(b))
+
+    def test_resume_rebind_retains_unknown_legacy_receipt_history(self) -> None:
+        for mode in ("archive", "replace-success", "replace-failure", "different-policy", "nonregular"):
+            with self.subTest(mode=mode):
+                src = self._init_repo(f"legacy-history-{mode}")
+                dest = self._linked_worktree(src, f"legacy-history-target-{mode}")
+                for wt in (src, dest):
+                    (wt / ".jstack").mkdir()
+                    (wt / ".jstack/task.json").write_text(json.dumps({"required_checks": ['test "$FAIL_TRANSIENT" != 1']}))
+                    self.contract.lock_contract(wt, ".jstack/task.json", sessions_dir=self.state_dir)
+                sid = f"legacy-{mode}"
+                self.assertEqual(self._stage(src, sid, "start", "--ticket", "#99", "execute,verify").returncode, 0)
+                sf = self.state_dir / sid
+                saved = sf.read_bytes()
+                verify = [str(JSTACK), "verify", "--repo", str(src), "--retry"]
+                failing = mode == "replace-failure"
+                r = run_cmd(verify, env={**self.env, "FAIL_TRANSIENT": "1" if failing else "0"})
+                self.assertEqual(r.returncode, int(failing), r.stderr)
+                rd = self.contract.receipt_directory(src, self.state_dir)
+                entry = rd / ("last-fail.json" if failing else "latest.json")
+                genuine = json.loads(entry.read_text())
+                legacy = {k: v for k, v in genuine.items() if k not in ("verifyCommandId", "contractPolicyId")}
+                if mode == "different-policy":
+                    legacy = {**genuine, "contractPolicyId": "a" * 64}
+                legacy["hmac"] = self.contract._sign_payload(legacy, self.state_root)
+                issued = json.dumps(legacy)
+                if mode in ("archive", "replace-success"):
+                    (rd / f"{genuine['treeSha']}.json").write_text(issued)
+                if mode in ("replace-success", "replace-failure", "different-policy"):
+                    entry.write_text(issued)
+                    fresh = f"fresh-{mode}"
+                    self.assertEqual(self._stage(src, fresh, "start", "--ticket", "#99", "execute,verify").returncode, 0)
+                    r = run_cmd(verify, env={**self.env, "FAIL_TRANSIENT": "0"})
+                    self.assertEqual(r.returncode, 0, r.stderr)
+                    fresh_id = json.loads((self.state_dir / fresh).read_text())["run_id"]
+                    r = self._stage(src, fresh, "resume", "--repo", str(dest), fresh_id, "--from-session", fresh, "--ticket", "#99", "--rebind-worktree")
+                    self.assertEqual(r.returncode, 0, r.stderr)
+                if mode == "nonregular":
+                    entry.unlink()
+                    entry.symlink_to(rd / "missing-receipt")
+                r = self._stage(src, sid, "resume", "--repo", str(dest), json.loads(saved)["run_id"], "--from-session", sid, "--ticket", "#99", "--rebind-worktree")
+                self.assertEqual(r.returncode, 1, r.stdout or r.stderr)
+                self.assertIn("无法确认原运行的 verify.command", r.stderr)
+                self.assertEqual(sf.read_bytes(), saved)
+
+    def test_task_receipt_lookup_does_not_redirect_pre_push(self) -> None:
+        src = self._init_repo("receipt-lookup-src")
+        dest = self._linked_worktree(src, "receipt-lookup-dst")
+        sid = "receipt-lookup"
+        self.assertEqual(self._stage(src, sid, "start", "--ticket", "#99", "execute,verify").returncode, 0)
+        run = json.loads((self.state_dir / sid).read_text())["run_id"]
+        self.assertEqual(self.contract.run_verify(dest, extra_commands=["true"], sessions_dir=self.state_dir)[0], 0)
+        r = self._run_cli(dest, ["--run", run, "check-receipt", "--repo", str(dest)], sid=None)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("任务当前绑定的工作树", r.stderr)
+        r = self._run_cli(src, ["--run", run, "start", "execute,verify"], sid=None)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        sha = run_cmd(["git", "rev-parse", "HEAD"], cwd=dest, env=self.env).stdout.strip()
+        line = f"refs/heads/probe {sha} refs/heads/probe {'0' * len(sha)}\n"
+        for selected in (run, "unknown-run"):
+            r = run_cmd([str(JSTACK), "run", "--run", selected, "check-receipt", "--pre-push", "--json"],
+                        cwd=dest, env=self.env, input=line)
+            self.assertEqual(r.returncode, 0, r.stdout or r.stderr)
+            self.assertEqual(json.loads(r.stdout)["receipt"]["repoRoot"], str(dest))
+
+    def test_resume_rebind_write_failure_keeps_source(self) -> None:
+        from unittest.mock import patch
+        import run_ledger
+
+        repo = self._init_repo("rollback-src")
+        dest = self._linked_worktree(repo, "rollback-dst")
+        old, new = self.state_dir / "owner", self.state_dir / "receiver"
+        self.assertEqual(self._stage(repo, old.name, "start", "--ticket", "#93", "execute,verify").returncode, 0)
+        before = old.read_bytes()
+        args = ["--repo", str(dest), json.loads(before)["run_id"], "--from-session", old.name,
+                "--ticket", "#93", "--rebind-worktree"]
+        with patch.object(run_ledger, "_write_state", side_effect=OSError("fixture write failure")):
+            with self.assertRaisesRegex(run_ledger.LedgerError, "fixture write failure"):
+                run_ledger._cmd_resume(args, new, self.state_dir)
+        self.assertEqual(old.read_bytes(), before)
+        self.assertFalse(new.exists())
+
+        self.assertEqual(run_ledger._cmd_resume(args, new, self.state_dir), 0)
+        self.assertFalse(old.exists())
+        transferred = json.loads(new.read_bytes())
+        self.assertEqual((transferred["run_id"], transferred["session"], transferred["worktree"]), (args[2], new.name, str(dest)))
+
+        # Interrupt before and after rename. The old session is only reusable after rename.
+        old, new = self.state_dir / "interrupted-owner", self.state_dir / "interrupted-receiver"
+        self.assertEqual(self._stage(repo, old.name, "start", "--ticket", "#93", "execute,verify,land", "--recheck-size").returncode, 0)
+        for wt in (repo, dest):
+            (wt / ".jstack").mkdir()
+            (wt / ".jstack/task.json").write_text('{"required_checks":["true"]}')
+        self.assertEqual(self._stage(repo, old.name, "contract", "lock", ".jstack/task.json").returncode, 0)
+        self.assertEqual(self._stage(dest, new.name, "contract", "lock", ".jstack/task.json").returncode, 0)
+        before = old.read_bytes()
+        original = json.loads(before)
+        args[2], args[4] = original["run_id"], old.name
+        replace = os.replace
+
+        def interrupt_rename(src, dst):
+            if (src, dst) == (old, new): raise OSError("fixture interrupted before rename")
+            return replace(src, dst)
+
+        with patch.object(run_ledger.os, "replace", side_effect=interrupt_rename):
+            with self.assertRaisesRegex(run_ledger.LedgerError, "interrupted before rename"):
+                run_ledger._cmd_resume(args, new, self.state_dir)
+        pending = old.read_bytes()
+        self.assertFalse(new.exists())
+        third = self.state_dir / "third-owner"
+        with self.assertRaisesRegex(run_ledger.LedgerError, "续跑尚未完成"):
+            run_ledger._cmd_resume(args, third, self.state_dir)
+        self.assertFalse(third.exists())
+        self.assertEqual(old.read_bytes(), pending)
+        with patch.object(run_ledger, "_finish_resume", side_effect=OSError("fixture interrupted after rename")):
+            with self.assertRaisesRegex(run_ledger.LedgerError, "interrupted after rename"):
+                run_ledger._cmd_resume(args, new, self.state_dir)
+        self.assertFalse(old.exists())
+        self.assertEqual(new.read_bytes(), pending)
+        wrong = [*args[:4], new.name, *args[5:]]
+        with self.assertRaisesRegex(run_ledger.LedgerError, "续跑尚未完成"):
+            run_ledger._cmd_resume(wrong, third, self.state_dir)
+
+        self.assertEqual(self._stage(repo, third.name, "start", "--ticket", "#96", "execute,verify").returncode, 0)
+        other_run = json.loads(third.read_bytes())["run_id"]
+        self.assertEqual(self._stage(repo, old.name, "resume", other_run, "--from-session", third.name, "--ticket", "#96").returncode, 0)
+        reused = old.read_bytes()
+        self.assertEqual(run_ledger._cmd_resume(args, new, self.state_dir), 0)
+        self.assertEqual(old.read_bytes(), reused)
+        recovered = json.loads(new.read_bytes())
+        self.assertEqual((recovered["session"], recovered["worktree"]), (new.name, str(dest)))
+        self.assertEqual(recovered["verify_binding"], json.loads(pending)["verify_binding"])
+        self.assertEqual(recovered["scope_baseline"], {**original["scope_baseline"], "root": str(dest), "origin_root": str(repo)})
+        for field in ("run_id", "base", "contract_policy"):
+            self.assertEqual(recovered[field], original[field])
+
+    def test_resume_rebind_retries_finalization_without_rebinding_again(self) -> None:
+        from unittest.mock import patch
+        import run_ledger
+
+        for fail_event in (False, True):
+            with self.subTest(fail_event=fail_event):
+                src = self._init_repo(f"resume-finalize-src-{fail_event}")
+                dest = self._linked_worktree(src, f"resume-finalize-dst-{fail_event}")
+                old, new = [self.state_dir / f"{side}-{fail_event}" for side in ("finalize-old", "finalize-new")]
+                self.assertEqual(self._stage(src, old.name, "start", "--ticket", "#99", "execute,verify").returncode, 0)
+                run_id = json.loads(old.read_text())["run_id"]
+                prompt = old.with_name(old.name + ".prompt")
+                prompt.write_text("old prompt")
+                args = ["--repo", str(dest), run_id, "--from-session", old.name, "--ticket", "#99", "--rebind-worktree"]
+                unlink = Path.unlink
+
+                def fail_prompt(path, *args, **kwargs):
+                    if path == prompt: raise OSError("fixture cleanup interrupted")
+                    return unlink(path, *args, **kwargs)
+
+                events = self.state_root / "runs/events" / (run_id + ".jsonl")
+
+                def fail_append(*args, **kwargs):
+                    with events.open("ab") as fh: fh.write(b'{"event":"resume",')
+                    raise OSError("fixture append interrupted")
+
+                fault = (patch.object(run_ledger, "_append_event", side_effect=fail_append)
+                         if fail_event else patch.object(Path, "unlink", fail_prompt))
+                with fault, self.assertRaisesRegex(run_ledger.LedgerError, "interrupted"):
+                    run_ledger._cmd_resume(args, new, self.state_dir)
+                self.assertFalse(old.exists())
+                state = json.loads(new.read_text())
+                binding = state["verify_binding"]
+                self.assertEqual(prompt.exists(), not fail_event)
+                if not fail_event:
+                    rows = [json.loads(line) for line in events.read_text().splitlines()]
+                    self.assertEqual(rows[-1]["event"], "resume")
+                    rows[-1]["test_key_after_resume_id"] = True
+                    events.write_text("".join(json.dumps(row) + "\n" for row in rows))
+                r = self._stage(dest, new.name, "gate", "--json")
+                self.assertEqual(r.returncode, 1)
+                self.assertIn("RESUME_INCOMPLETE", json.loads(r.stdout)["reason_codes"])
+                self.assertEqual(run_ledger._cmd_resume(args, new, self.state_dir), 0)
+                self.assertFalse(prompt.exists())
+                self.assertEqual(json.loads(new.read_text())["verify_binding"], binding)
+                self.assertEqual(sum(json.loads(line)["event"] == "resume" for line in events.read_text().splitlines()), 1)
+
     def test_gate_matrix_verify_cmd_recheck_and_land_refs(self) -> None:
         # Table-driven obligations: rollback, skip execute, recheck-size (+ unmerged conflict), edit invalidation, ask, remotes, 1 python process
         r = self._init_repo("gm")
@@ -308,6 +1361,55 @@ assert.equal(rows[0].cwd, "/tmp/pe"); assert.ok(rows.some(r => r.cwd === "/tmp/o
         run_cmd(["git", "-C", str(par), "add", "."], env=self.env); run_cmd(["git", "-C", str(par), "commit", "-qm", "p"], env=self.env)
         run_cmd(["git", "-C", str(par), "-c", "protocol.file.allow=always", "submodule", "add", "-q", f"file://{co}", "sub"], env=self.env)
         self.assertIn("session=sub-1", run_cmd([bash_exe(), "-c", pcmd], env=self.env, input=json.dumps({"session_id": "sub-1", "turn_id": "t", "cwd": str(par / "sub")})).stdout)
+
+    def test_contract_lock_session_pins_policy_before_publish(self) -> None:
+        from unittest.mock import patch
+
+        c = self.contract
+        src = self._init_repo("contract-pin-src")
+        dest = self._linked_worktree(src, "contract-pin-dst")
+        sid = "contract-pin"
+        r = self._stage(src, sid, "start", "--ticket", "#99", "execute,verify")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        sf = self.state_dir / sid
+        saved = sf.read_bytes()
+        lock = c.contract_lock_path(src, self.state_dir)
+        for wt in (src, dest):
+            (wt / ".jstack").mkdir()
+            (wt / ".jstack/task.json").write_text('{"required_checks":["pwd"]}')
+        (src / ".jstack/weaker.json").write_text('{"required_checks":[]}')
+        for repo, owner in ((src, "no-such-session"), (dest, sid)):
+            r = self._run_cli(src, ["--session", owner, "contract", "lock", ".jstack/task.json", "--repo", str(repo)], sid=None)
+            self.assertEqual(r.returncode, 1, r.stdout or r.stderr)
+            self.assertFalse(c.contract_lock_path(repo, self.state_dir).exists())
+            self.assertEqual(sf.read_bytes(), saved)
+
+        write = c.config.atomic_write
+        def fail_at(path_to_fail):
+            def write_or_fail(path, *args, **kwargs):
+                if path == path_to_fail: raise OSError("fixture write failure")
+                return write(path, *args, **kwargs)
+            return patch.object(c.config, "atomic_write", side_effect=write_or_fail)
+
+        for path in (sf, lock):
+            with fail_at(path), self.assertRaisesRegex(OSError, "fixture write failure"):
+                c.lock_contract(src, ".jstack/task.json", sessions_dir=self.state_dir, session_id=sid)
+            self.assertFalse(lock.exists())
+        pinned = json.loads(sf.read_bytes())["contract_policy"]
+        self.assertIsNotNone(pinned)
+        _, doc = c.lock_contract(src, ".jstack/task.json", sessions_dir=self.state_dir, session_id=sid)
+        self.assertEqual(c.policy_id(doc), pinned)
+        before = lock.read_bytes()
+
+        # An older unpinned run also cannot replace a live signed policy with a weaker one.
+        for state in (sf.read_bytes(), saved):
+            sf.write_bytes(state)
+            with self.assertRaisesRegex(c.ContractError, "原始契约策略"):
+                c.lock_contract(src, ".jstack/weaker.json", sessions_dir=self.state_dir, session_id=sid)
+            self.assertEqual(lock.read_bytes(), before)
+            self.assertEqual(sf.read_bytes(), state)
+        self.assertTrue(c.unlock_contract(src, sessions_dir=self.state_dir, session_id=sid))
+        self.assertEqual(json.loads(sf.read_bytes())["contract_policy"], pinned)
 
     def test_contract_lock_scope_hmac_and_pre_push(self) -> None:
         contract = self.contract

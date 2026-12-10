@@ -47,7 +47,21 @@ Before `stage.sh start` on a known ticket in a new session, run `stage.sh resume
 stage.sh resume <run-id> --from-session <old-session> --ticket <current-ticket>
 ```
 
-Takeover preserves `run-id` and prior receipts, marks older gate evidence as historical, and rewinds to `verify` if the prior stage was `verify` or later. Re-verify before advancing.
+Takeover preserves `run-id`, marks prior gate evidence as historical, and rewinds to the earliest applicable gate if the prior stage was `verify` or later. Re-verify before advancing.
+
+To resume in a **different linked worktree** of the same local Git repository, inspect the target checkout and explicitly select it:
+
+```bash
+stage.sh resume --repo <target-worktree> <run-id> --from-session <session-id> --ticket <current-ticket> --rebind-worktree
+```
+
+Pass the current session ID to rebind in place, or the old session ID to take over from another session. The target must contain the original task base in its HEAD history; a separate clone is not eligible even if its remote is identical. The scope baseline retains its original checkout, commit, and fingerprints. Ordinary verification uses the current worktree settings. Rebinding instead preserves a recorded `verify.command` and its effective `verify.timeout_s`; verifying changed settings in the source does not replace that snapshot. For an older run without the snapshot, it can reconstruct those settings only from a tracked config at the recorded start tree. If it cannot establish the required settings, it refuses the move. A malformed configuration observed before the original command could be recorded leaves that run ineligible for rebinding.
+
+If the run recorded a signed contract policy, or still has an active source lock, lock the same contract file with the same original contract base in the target first. A session-bound lock cannot replace its original policy. If publishing a lock is interrupted after pinning it to the task, retry the same lock command. A repository-only lock operation can prepare a different checkout without changing the task's pin. Older runs cannot recover a removed contract that was never recorded.
+
+A signed source receipt that explicitly attests to no configured command under the retained contract (or no lock when no contract was retained) does not establish a `verify.command` obligation. A trusted receipt issued before this binding, or belonging to another task binding, does not establish one either. An ambiguous legacy receipt or a configured command observed during the binding may still prevent a rebind when the original command is unknown. The verifier records signed observations outside the receipt cache: standalone observations are worktree-wide, and rebound task observations are specific to their binding. Even a cache hit records the observation. Rotating a receipt does not discard unresolved legacy command history. Verification reruns instead of reusing cached results with missing or different provenance.
+
+Rebinding validates the target against the lock; it does not copy files or receipts. Source evidence becomes historical. The run gate rejects changes to the retained command, timeout, or contract policy. After every rebind, receipt-backed task gates require a receipt signed for that binding, even on return to a previously verified worktree. Only a failure matching the same binding, tree, and lock can supersede task success. Use `stage.sh verify` (or the task's `receipt` alias), then check the result in the task session or with `--run` and collect new review, landing, and archive evidence. A task's `check-receipt` always checks its bound verification worktree. Git pre-push remains repository-scoped: it checks the checkout and the tree being pushed, using the repository's latest success and matching failure, regardless of the selected task. An ordinary repository receipt can satisfy pre-push but cannot satisfy a rebound task. If a handoff was interrupted, retry the original command with the same source and destination sessions and arguments. The pending snapshot moves atomically from source to destination. It cannot be used as a fresh takeover source, and retrying finalizes cleanup and the resume event without changing the binding again—even if the old session has already been reused.
 
 ## Finish Report Publishing
 
