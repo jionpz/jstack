@@ -351,6 +351,22 @@ class HooksAndProtocolsTests(unittest.TestCase):
         res = run_seq(pdir)
         self.assertNotEqual(res.returncode, 0); self.assertIn("补丁序号不连续", res.stdout)
 
+    def test_flow_tree_sync_check(self) -> None:
+        fn = extract_shell_func([CHECK_SH], "check_flow_tree_sync")
+        run_sync = lambda d: run_cmd([bash_exe(), "-c", f'set -eu\nsay() {{ printf "%s\\n" "$*"; }}\n{fn}\ncheck_flow_tree_sync {str(d)!r}\n'], env=self.env)
+        ws = self.base / "flow-sync"
+        shutil.copytree(REPO / "src/flow", ws / "src/flow"); shutil.copytree(REPO / "plugins/flow", ws / "plugins/flow"); (ws / "scripts").mkdir()
+        self.assertEqual(run_sync(ws).returncode, 0)
+        (ws / "src/flow/skills/route/drift.txt").write_text("x\n")
+        self.assertNotEqual(run_sync(ws).returncode, 0)
+        (ws / "src/flow/skills/route/drift.txt").unlink()
+        mf = ws / "plugins/flow/.claude-plugin/plugin.json"
+        orig = mf.read_text(); mf.write_text(orig.replace('"flow"', '"other"', 1))
+        self.assertNotEqual(run_sync(ws).returncode, 0)
+        mf.write_text(orig)
+        (ws / "src/flow/skills/route/__pycache__").mkdir(); (ws / "src/flow/skills/route/__pycache__/x.pyc").write_bytes(b"")
+        self.assertNotEqual(run_sync(ws).returncode, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

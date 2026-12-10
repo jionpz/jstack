@@ -323,7 +323,7 @@ except mod.TerminatedError: sys.exit(143)
             buf = io.StringIO()
             with redirect_stdout(buf): upd["check"](src_u, proj_u, True)
             self.assertEqual(json.loads(buf.getvalue())["status"], "unknown")
-        self.assertIn("usage: jstack doctor --updates", run_cmd([sys.executable, "-I", str(REPO / "scripts/updates.py"), "--help"]).stdout)
+        self.assertIn("usage: jstack doctor --updates", run_cmd([sys.executable, "-IB", str(REPO / "scripts/updates.py"), "--help"]).stdout)
 
     def test_structured_doctor_and_mcp_probe(self) -> None:
         r = self.iso.base / "doc-cap"; init_git_repo(r)

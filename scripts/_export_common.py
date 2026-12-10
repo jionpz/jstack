@@ -6,6 +6,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+sys.dont_write_bytecode = True
 ROUTE_DIR = Path(__file__).resolve().parent.parent / "src/flow/skills/route"
 if str(ROUTE_DIR) not in sys.path:
     sys.path.insert(0, str(ROUTE_DIR))

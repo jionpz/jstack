@@ -3,6 +3,6 @@ node_modules/
 .scratch/
 .claude/worktrees/
 __pycache__/
-*.pyc
+*.py[cod]
 evals/results.jsonl
 evals/reports/

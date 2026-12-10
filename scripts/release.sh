@@ -42,7 +42,7 @@ require_new_version() {
 	local published
 	published=$(gh api --hostname "$host" --paginate "repos/$repo/releases?per_page=100" \
 		--jq '.[] | select(.draft == false and .prerelease == false) | .tag_name')
-	printf '%s\n' "$published" | python3 -I -c '
+	printf '%s\n' "$published" | python3 -IB -c '
 import re, sys
 pattern = re.compile(r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
 candidate = tuple(map(int, pattern.fullmatch(sys.argv[1]).groups()))
