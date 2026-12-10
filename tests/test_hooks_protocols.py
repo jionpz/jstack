@@ -342,6 +342,15 @@ class HooksAndProtocolsTests(unittest.TestCase):
         conf_cmd = run_cmd([sys.executable, "-IB", str(ws / "scripts/compile-protocols.py"), "--root", str(ws), "--flow-dir", str(ws / "src/flow"), "--out-dir", str(out1), "--repo", str(ws)], env=self.env)
         self.assertNotEqual(conf_cmd.returncode, 0); self.assertIn("冲突", conf_cmd.stderr)
 
+    def test_patch_sequence_check(self) -> None:
+        fn = extract_shell_func([CHECK_SH], "check_patch_sequence")
+        run_seq = lambda d: run_cmd([bash_exe(), "-c", f'set -eu\nsay() {{ printf "%s\\n" "$*"; }}\n{fn}\ncheck_patch_sequence {str(d)!r} pstack\n'], env=self.env)
+        self.assertEqual(run_seq(REPO / "patches/pstack").returncode, 0)
+        pdir = self.base / "patches-gap"; pdir.mkdir()
+        (pdir / "0001-a.patch").write_text(""); (pdir / "0003-b.patch").write_text("")
+        res = run_seq(pdir)
+        self.assertNotEqual(res.returncode, 0); self.assertIn("补丁序号不连续", res.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()
