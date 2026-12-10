@@ -19,7 +19,10 @@ MUTATING_COMMANDS = SUBAGENT_RUN_COMMANDS | {"start", "enter", "size", "verify",
 RECHECK_STAGES = ("verify", "review", "land", "archive")
 
 class LedgerError(Exception):
-    def __init__(self, msg: str, code: int = 1) -> None: super().__init__(msg); self.code = code
+    def __init__(self, msg: str, code: int = 1, *, kind: str = "LEDGER_ERROR") -> None:
+        super().__init__(msg)
+        self.code = code
+        self.kind = kind
 
 class UsageError(Exception): pass
 
@@ -55,8 +58,8 @@ def _tree_id(repo: Path) -> str:
     except (OSError, contract.ContractError, subprocess.SubprocessError): return ""
 
 def _need_state(sf: Path) -> dict[str, object]:
-    if not sf.is_file(): raise LedgerError("还没有阶段记录，先运行 stage.sh start <阶段>,<阶段>,...")
-    if (d := config.load_state(sf)) is None: raise LedgerError("阶段状态格式损坏")
+    if not sf.is_file(): raise LedgerError("还没有阶段记录，先运行 stage.sh start <阶段>,<阶段>,...", kind="RUN_NOT_FOUND")
+    if (d := config.load_state(sf)) is None: raise LedgerError("阶段状态格式损坏", kind="STATE_CORRUPT")
     return d
 
 def _session_files(sdir: Path):
@@ -172,6 +175,8 @@ def _cmd_start(args: list[str], sf: Path, sdir: Path, def_stages: Path) -> int:
         if not ticket and branch and (m := re.search(r"[Ii]ssue-([0-9]+)", branch)): ticket, texp = f"#{m.group(1)}", True
         ticket = re.sub(r"[\r\n]", " ", ticket or branch or "-"); now = time.time()
         run_id = f"{datetime.fromtimestamp(now, tz=timezone.utc).strftime('%Y%m%dT%H%M%SZ')}-{sf.name}"
+        if any((_run_root(sdir) / location / f"{run_id}.jsonl").exists() for location in ("done", "events")):
+            run_id = f"{run_id}-{time.time_ns()}"
         vrepo, stree, first, vreq = config.find_repo_root(repo) or repo, _tree_id(repo), stages_list[0], False
         if (vrepo / ".jstack/config.json").is_file():
             try: vreq = config.verify_settings(vrepo) is not None
@@ -257,11 +262,38 @@ def _cmd_verify(args: list[str], sf: Path) -> int:
     if rc == contract.NO_COMMAND: raise LedgerError("仓库没有配置 verify.command")
     raise LedgerError(msg.strip() or "配置的验证命令未能完成")
 
-def _cmd_review(args: list[str], sf: Path, sdir: Path, actor: str | None) -> int:
+def in_worktree(state: dict, root: Path) -> bool:
+    return state.get("repo") == str(root) and (state.get("worktree") or state["repo"]) == str(root)
+
+def _resolution_logged(sdir: Path, run_id: str, fid: str, resolution: dict) -> bool:
+    """A retry may follow a persisted snapshot whose event append failed."""
+    log = _run_root(sdir) / "events" / f"{run_id}.jsonl"
+    if not log.is_file():
+        return False
+    last = None
+    with log.open(encoding="utf-8") as events:
+        for number, line in enumerate(events, 1):
+            try:
+                event = json.loads(line)
+                if not isinstance(event, dict): raise ValueError()
+            except ValueError:
+                raise LedgerError(f"运行事件日志第 {number} 行损坏", kind="STATE_CORRUPT") from None
+            if event.get("id") == fid and event.get("event") in ("finding", "resolution"):
+                last = event
+    return bool(last and last["event"] == "resolution" and
+                all(last.get(key) == value for key, value in resolution.items()))
+
+def _cmd_review(args: list[str], sf: Path, sdir: Path, actor: str | None, *, bound_run: tuple[str, Path] | None = None) -> int:
     if len(args) < 2: raise UsageError()
     kind, rest = args[0], args[1:]
     def _fn(d):
-        if d.get("stage") != "review": raise LedgerError("先 enter review 再记录审查")
+        if bound_run:
+            run_id, root = bound_run
+            if d.get("run_id") != run_id or not in_worktree(d, root):
+                raise LedgerError("当前工作树已无此运行，请重新列出活动运行", kind="RUN_NOT_FOUND")
+            if d.get("ask"):
+                raise LedgerError("运行正在等待人工决定，请先查看待答问题", kind="NEEDS_HUMAN_ASK")
+        if d.get("stage") != "review": raise LedgerError("先 enter review 再记录审查", kind="WRONG_STAGE")
         rev = d.setdefault("review", {"findings": {}, "resolutions": {}, "complete": ""})
         finds, resos, r, fid, act = rev.setdefault("findings", {}), rev.setdefault("resolutions", {}), rest, "", ""
         if kind in ("finding", "resolution"):
@@ -270,18 +302,27 @@ def _cmd_review(args: list[str], sf: Path, sdir: Path, actor: str | None) -> int
             if not FINDING_ID_RE.fullmatch(fid): raise LedgerError("review finding ID 只能包含字母、数字、下划线和短横线")
             if kind == "finding" and fid in finds: raise LedgerError(f"review finding ID 已存在：{fid}")
             if kind == "resolution":
-                if fid not in finds: raise LedgerError(f"review finding 不存在：{fid}")
+                if fid not in finds: raise LedgerError(f"review finding 不存在：{fid}", kind="FINDING_NOT_FOUND")
                 if not r: raise UsageError()
                 act, r = r[0], r[1:]
                 if act not in ("fixed", "dismissed"): raise LedgerError("review resolution 必须是 fixed 或 dismissed")
         elif kind != "complete": raise UsageError()
         if not (text := _collapse(r)): raise LedgerError("review 结论或处置原因不能为空")
         if kind == "finding": finds[fid], entry, ev, pay = text, f"review finding {fid} {text}", "finding", {"id": fid, "text": text}
-        elif kind == "resolution": resos[fid], entry, ev, pay = {"action": act, "text": text}, f"review resolution {fid} {act} {text}", "resolution", {"id": fid, "action": act, "text": text}
+        elif kind == "resolution":
+            resolution = {"action": act, "text": text}
+            if bound_run and fid in resos:
+                if not isinstance(resos[fid], dict) or not {"action", "text"} <= resos[fid].keys():
+                    raise LedgerError(f"{fid} 的处置记录损坏", kind="STATE_CORRUPT")
+                if resos[fid] != resolution:
+                    raise LedgerError(f"{fid} 已有处置 {resos[fid]['action']}：{resos[fid]['text']}", kind="RESOLUTION_CONFLICT")
+                if _resolution_logged(sdir, bound_run[0], fid, resolution):
+                    return None
+            resos[fid], entry, ev, pay = resolution, f"review resolution {fid} {act} {text}", "resolution", {"id": fid, **resolution}
         else: rev["complete"], entry, ev, pay = text, f"review complete {text}", "review_complete", {"text": text}
         if kind == "complete" and (sha := _tree_id(_repo_of(d))): d.setdefault("trees", {})["review"] = sha
         else: sha = _tree_id(_repo_of(d)) if kind != "complete" else ""
-        return ev, pay, sha, f"jstack: 已记录 {entry}"
+        return ev, pay, sha, "" if bound_run else f"jstack: 已记录 {entry}"
     return _mutate(sf, sdir, actor, _fn)
 
 def _cmd_land(args: list[str], sf: Path, sdir: Path, actor: str | None) -> int:
@@ -358,8 +399,8 @@ def _cmd_end(args: list[str], sf: Path, sdir: Path) -> int:
             with runs_log.open("a", encoding="utf-8") as fh: fh.write(json.dumps(row, ensure_ascii=False, separators=(",", ":")) + "\n"); fh.flush()
         ev, done = _run_root(sdir) / "events" / f"{run_id}.jsonl", _run_root(sdir) / "done" / f"{run_id}.jsonl"
         if ev.is_file(): done.parent.mkdir(parents=True, exist_ok=True); os.replace(ev, done); (_run_root(sdir) / "events" / f"{run_id}.lock").unlink(missing_ok=True)
-        for sfx in ("", ".lock", ".prompt"): sf.with_name(sf.name + sfx).unlink(missing_ok=True)
-    lock_path.unlink(missing_ok=True); print(f"jstack: 已清除阶段记录（run {run_id}）")
+        for sfx in ("", ".prompt"): sf.with_name(sf.name + sfx).unlink(missing_ok=True)
+    print(f"jstack: 已清除阶段记录（run {run_id}）")
     if has_report:
         try: report.publish(sdir, run_id)
         except (OSError, ValueError, subprocess.SubprocessError) as err: print(f"jstack: 发布失败：{err}", file=sys.stderr); raise LedgerError(f"本地记录已保存；运行 ./jstack report {run_id} 重试发布") from None
@@ -470,11 +511,10 @@ def _cmd_resume(args: list[str], sf: Path, sdir: Path) -> int:
         if len(rest) == 5 and rest[0] and rest[1] == "--from-session" and rest[2] and rest[3] == "--ticket" and rest[4]:
             run_id, old_sid, tk = rest[0], rest[2], rest[4]
             if not config.safe_id(old_sid): raise LedgerError("旧会话 ID 不能用作文件名")
-            with config.locked(sf.with_name(sf.name + ".lock")):
-                sdir.mkdir(mode=0o700, parents=True, exist_ok=True)
-                with config.locked(sdir / ".locks/resume"):
-                    src, dst = sdir / old_sid, sf
-                    if src == dst: raise ValueError("续跑需要新的会话")
+            src, dst = sdir / old_sid, sf
+            if src == dst: raise ValueError("续跑需要新的会话")
+            with config.locked(sdir / ".locks/resume"):
+                with config.locked(sdir / f"{old_sid}.lock"), config.locked(sf.with_name(sf.name + ".lock")):
                     if not src.is_file() or dst.exists(): raise ValueError("原会话已无阶段记录，或新会话已有任务")
                     if not (d := config.load_state(src)): raise ValueError("原会话的运行快照已损坏")
                     plist, stage = [str(x) for x in (d.get("path") or [])] if isinstance(d.get("path"), list) else [], str(d.get("stage") or "")

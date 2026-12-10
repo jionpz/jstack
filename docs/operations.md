@@ -10,6 +10,12 @@
 
 **诊断顺序**：先确认 Actions 最新非 cancelled/queued 运行；定位第一条 `✗` 并用对应子测试单独复现；本地运行 `./jstack eval --selftest <任务>` 验证单题自检。
 
+## AI 调用 CLI 的配对评测
+
+`./jstack eval cli-usability --repo OWNER/REPO --pr 190 191 --samples 4 --provider PROVIDER --model MODEL` 需要已配置的 Pi 模型、可读取该仓库的 `gh` 及已合并的 PR 编号。每组用同一模型分别从两端的根帮助出发，最多调用五次，目标是在一个 JSON 中取得同一 PR 的 URL 和完整 head SHA。JStack 读取临时工作树中经 `land` 核实的交付记录，`gh` 读取 GitHub；评测前后核对这两个字段。该任务衡量发现和构参，不衡量网络延迟或远端 CI。
+
+每次试验向标准输出写一行 JSON，可重定向到文件。比较 `pass`、`calls`、`invalid` 和逐轮 `tokens`；无效调用包括越界命令、非零退出和重复无进展。模型或网络故障另列 `infrastructure_error`。有一个基线为零时报告原始次数。
+
 ## Headless Smoke 与真机首轮验收
 
 - **自动 smoke**：`./jstack smoke [all|claude-code|pi|omp|cursor|codex]`（或 `./jstack check --smoke`）。`all` 要求 `claude-code` 与 `pi` 通过（`JSTACK_SMOKE_TIMEOUT` 默认 600s，`SMOKE_SETTLE_LINE` 处理 Pi subagents 常驻句柄）；`omp`、`cursor`（调用内置 `plugins-loader.cjs`）、`codex` 为尽力而为。

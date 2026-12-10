@@ -32,6 +32,23 @@ cd jstack
 - **最小入口（默认 `--entry-mode minimal`）**：仅链接 `route`，压低常驻上下文；需暴露全部 9 个入口时传 `--entry-mode full`。
 - **升级与清退**：运行 `./jstack refresh --repo <path> ...` 刷新已有接线；预览清理运行 `./jstack uninstall --scope project --repo <path> --dry-run`。请勿对同一工具同时启用用户级和项目级 JStack。可选 `gbrain` 记忆配置见 [`docs/agents/jstack-config.md`](docs/agents/jstack-config.md#接入-gbrain-项目记忆)。
 
+## 从 CLI 查询运行和处理审查发现
+
+在任务工作树中运行下列命令。`jstack` 指上面克隆的 CLI，可用它的绝对路径调用。
+
+```bash
+jstack call run.status          # 当前会话的阶段、门禁、已记录的 PR URL 和提交 SHA
+jstack call run.list            # 没有会话 ID 时，从本工作树的活动运行中选择 run_id
+jstack schema                   # 列出操作及其读写属性
+jstack schema review.resolve    # 查看输入、输出的 JSON Schema 和调用示例
+```
+
+要查询指定运行，把 `run.list` 返回的 ID 传给 `jstack call run.status '{"run_id":"<run_id>"}'`。查询成功时读取 `data.gate` 和 `data.blockers` 判断还缺什么。`data.delivery` 是交付时的本地记录，远端 CI 状态单独标为 `unobserved`。
+
+有未处置的审查发现时，`next_actions` 给出 `operation`、已填好的 `arguments` 和待填字段 `requires`。核实该发现后，在参数中补上 `outcome`（`fixed` 或 `dismissed`）和具体 `reason`，保存为 `resolution.json`，运行 `jstack call review.resolve - < resolution.json`。相同处置可安全重试，冲突返回 `RESOLUTION_CONFLICT`。按返回的 `run.status` 动作复查；修复改动了工作树时，还需重新审查并记录结论。
+
+`schema` 和 `call` 在标准输出返回一个版本化 JSON 对象。退出码 0 表示调用成功（包括查到门禁被阻塞），1 表示运行状态或读写失败，2 表示调用参数或上下文不足。错误中的 `schema_argv` 指向参数说明。也可用 `jstack runs --format agent-v1` 或 `jstack run --run <run_id> status --format agent-v1` 取得相同结果。
+
 ## 工作流与五端支持
 
 ```text
