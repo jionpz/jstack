@@ -3,12 +3,12 @@
   "entry_mode": "minimal",
   "vendor_mode": "cas",
   "jstack": {
-    "version": "2.3.0",
-    "commit": "d802c81812458d4d36b13f04be27537f7796a4df"
+    "version": "2.4.0",
+    "commit": "82a36c4c2491cb9d2b9b61505583e894f7d2d26e"
   },
   "vendor": {
-    "tree": "4ec3f36297de6526f60f82925ef29b3547a7f4b57826ba63e0e3ac1b246aaf9c",
-    "integrity": "ea6392af01dcdd43aa2a050bf37845ed8252469728cad49fc14bb5ec8237c6dc"
+    "tree": "d9a15f6d46986e3f98430ac6073651b551f94d8ed5f92c5cd41438a2a9b3aa29",
+    "integrity": "ee2ee48487eb949529550806fdee3366e3de68cbf2db1d745a9647b8b8a8594a"
   },
   "upstream": {
     "pstack": "b7b93c36be9bcc36a74db438e0fd385d660bc559",
@@ -26,7 +26,7 @@
       "version": "1.3.2+jstack.ea62521"
     },
     "flow": {
-      "version": "2.3.0+jstack.f7cce70"
+      "version": "2.4.0+jstack.f7cce70"
     }
   },
   "harnesses": {
