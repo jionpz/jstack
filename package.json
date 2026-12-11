@@ -1,6 +1,6 @@
 {
   "name": "jstack",
-  "version": "2.3.0",
+  "version": "2.4.0",
   "description": "jstack：pstack、spec、flow 三个插件的多 harness 分发，支持 Claude Code、Pi、OMP、Cursor、Codex。",
   "license": "MIT",
   "keywords": [
