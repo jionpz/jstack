@@ -15,9 +15,9 @@ PROVIDERS = {
     "review": "src/flow/skills/review/SKILL.md",
     "land": "src/flow/skills/land/SKILL.md",
 }
-ROUTE, STAGES, EXECUTE, PLAN, POLICY = (
+ROUTE, STAGES, EXECUTE, PLAN, ADVISORY_PLAN, POLICY = (
     "src/flow/skills/route/SKILL.md", "src/flow/skills/route/stages.md",
-    "src/managed/investigate.md", "src/managed/plan.md", "src/flow/skills/route/tool-policy.json",
+    "src/managed/investigate.md", "src/managed/plan.md", "src/managed/plan-advisory.md", "src/flow/skills/route/tool-policy.json",
 )
 
 
@@ -38,6 +38,7 @@ class ManagedToolsTests(unittest.TestCase):
         for f in ("scripts/managed-export.py", "scripts/tool-policy.py", "scripts/_export_common.py", "src/flow/skills/route/stage_table.py"):
             shutil.copy2(REPO / f, root / f)
         (root / EXECUTE).write_text("只读调查。\n"); (root / PLAN).write_text("输出 ticket 图。\n")
+        (root / ADVISORY_PLAN).write_text("自主规划提示。\n")
         if not ticket:
             (root / ROUTE).write_text("# route\n| Question | investigation | execute only |\n")
             (root / STAGES).write_text("| Stage |\n| execute |\n")
@@ -126,11 +127,14 @@ class ManagedToolsTests(unittest.TestCase):
         self.assertIn("investigation 模式仅支持 protocol_version=1.0", run_cmd([*tk_cmd, "--protocol-version", "2.0"]).stderr)
         self.assertIn("不支持的 completion target", run_cmd([*tk_cmd, "--route", "--completion-target", "deploy_prod"]).stderr)
 
-        # Protocol 2.0 autonomous_cycle contract (route + ticket M + merged + digest stability + v1 unchanged)
+        # Protocol 2.0 autonomous_cycle & advisory planning contract
         rt_v1_implicit = json.loads(run_cmd([*tk_cmd, "--route"]).stdout)
         rt_v1_explicit = json.loads(run_cmd([*tk_cmd, "--route", "--protocol-version", "1.0"]).stdout)
         self.assertEqual(rt_v1_implicit["content_digest"], rt_v1_explicit["content_digest"])
         rt_v2 = json.loads(run_cmd([*tk_cmd, "--route", "--protocol-version", "2.0", "--completion-target", "merged"]).stdout)
+        rt_v2_strict = json.loads(run_cmd([*tk_cmd, "--route", "--protocol-version", "2.0", "--planning-contract", "strict", "--completion-target", "merged"]).stdout)
+        self.assertEqual(rt_v2["content_digest"], rt_v2_strict["content_digest"])
+        self.assertNotIn("planning_contract", rt_v2)
         self.assertEqual((rt_v2["protocol_version"], rt_v2["execution_model"], rt_v2["completion_target"], rt_v2["direct_single_ticket_sizes"], rt_v2["content_digest"]),
                          ("2.0", "autonomous_cycle", "merged", ["XS", "S"], _digest(rt_v2)))
         ob = rt_v2["obligations"]
@@ -139,9 +143,22 @@ class ManagedToolsTests(unittest.TestCase):
         self.assertEqual([g["stage"] for g in ob["independent_gates"]], ["verify", "review"])
         self.assertTrue(all(g["fresh_context"] and g["author_self_report_excluded"] for g in ob["independent_gates"]))
 
+        rt_adv = json.loads(run_cmd([*tk_cmd, "--route", "--protocol-version", "2.0", "--planning-contract", "advisory", "--completion-target", "merged"]).stdout)
+        self.assertEqual((rt_adv["protocol_version"], rt_adv["execution_model"], rt_adv["planning_contract"], rt_adv["direct_single_ticket_sizes"], rt_adv["content_digest"]),
+                         ("2.0", "autonomous_cycle", "advisory", ["XS", "S", "M", "L", "XL"], _digest(rt_adv)))
+        self.assertTrue(all((r["min_tickets"], r["max_tickets"]) == (1, 20) for r in rt_adv["route_rules"]))
+        self.assertIn(ADVISORY_PLAN, [s["path"] for s in rt_adv["sources"]])
+        self.assertNotEqual(rt_v2["content_digest"], rt_adv["content_digest"])
+        for bad_adv in (["--route", "--planning-contract", "advisory"], ["--planning-contract", "advisory"], ["--route", "--protocol-version", "2.0", "--planning-contract", "unknown"]):
+            self.assertNotEqual(run_cmd([*tk_cmd, *bad_adv]).returncode, 0)
+
         tk_v2 = json.loads(run_cmd([*tk_cmd, "--ticket-id", "JT-202", "--size", "M", "--protocol-version", "2.0", "--completion-target", "merged"]).stdout)
         self.assertEqual((tk_v2["protocol_version"], tk_v2["execution_model"], tk_v2["route"]["size"], tk_v2["completion_target"], tk_v2["content_digest"]),
                          ("2.0", "autonomous_cycle", "M", "merged", _digest(tk_v2)))
+        tk_adv = json.loads(run_cmd([*tk_cmd, "--ticket-id", "JT-203", "--size", "XL", "--protocol-version", "2.0", "--planning-contract", "advisory", "--completion-target", "merged"]).stdout)
+        self.assertEqual((tk_adv["protocol_version"], tk_adv["planning_contract"], tk_adv["route"]["size"], tk_adv["content_digest"]),
+                         ("2.0", "advisory", "XL", _digest(tk_adv)))
+        self.assertNotEqual(run_cmd([*tk_cmd, "--ticket-id", "JT-203", "--size", "XL", "--protocol-version", "2.0"]).returncode, 0)
 
         # Reject independent gate polluted with author edit/write capability in 2.0
         bad_pol = json.loads((tr / POLICY).read_text())
@@ -151,12 +168,17 @@ class ManagedToolsTests(unittest.TestCase):
         self.assertIn("不得包含作者写权限", run_cmd([*tk_cmd, "--route", "--protocol-version", "2.0"]).stderr)
         (tr / POLICY).write_text(orig_pol)
 
-        # Real repo CLI export smoke check for 2.0 merged route package
+        # Real repo CLI export smoke check for 2.0 strict & advisory merged route packages
         real_v2_res = run_cmd([str(REPO / "jstack"), "managed-export", "--route", "--protocol-version", "2.0", "--completion-target", "merged"], cwd=REPO)
         self.assertEqual(real_v2_res.returncode, 0, real_v2_res.stderr)
         real_v2 = json.loads(real_v2_res.stdout)
         self.assertEqual((real_v2["protocol_version"], real_v2["execution_model"], real_v2["completion_target"], real_v2["content_digest"]),
                          ("2.0", "autonomous_cycle", "merged", _digest(real_v2)))
+        real_adv_res = run_cmd([str(REPO / "jstack"), "managed-export", "--route", "--protocol-version", "2.0", "--planning-contract", "advisory", "--completion-target", "merged"], cwd=REPO)
+        self.assertEqual(real_adv_res.returncode, 0, real_adv_res.stderr)
+        real_adv = json.loads(real_adv_res.stdout)
+        self.assertEqual((real_adv["protocol_version"], real_adv["execution_model"], real_adv["planning_contract"], real_adv["direct_single_ticket_sizes"], real_adv["content_digest"]),
+                         ("2.0", "autonomous_cycle", "advisory", ["XS", "S", "M", "L", "XL"], _digest(real_adv)))
 
         (tr / PROVIDERS["verify"]).unlink(); self.assertNotEqual(run_cmd([*tk_cmd, "--ticket-id", "JT-101"]).returncode, 0)
         (tr / PROVIDERS["verify"]).write_text("ok\n")
