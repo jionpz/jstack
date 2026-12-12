@@ -121,15 +121,18 @@ SHA 的必需 check 通过。
 `--ticket-description` 可选携带 1..20000 字符的 ticket 正文，缺省不写入
 `ticket.description`，兼容既有包。
 
-## 自治轮次契约（`--protocol-version 2.0`）与兼容矩阵
+## 自治轮次与自主规划契约（`--protocol-version 2.0` / `--planning-contract advisory`）
 
 显式传入 `--protocol-version 2.0`（见 [ADR-0015](adr/0015-autonomous-managed-contract.md)）时，导出器继续以 `stages.md` 和 `tool-policy.json` 为单一事实源，在不改动默认 `1.0` 行为的前提下增加 `execution_model="autonomous_cycle"`、route 包 `direct_single_ticket_sizes=["XS","S"]` 与 `obligations`（分离 `author_turn` 单轮可组合能力与干净提交结算、`independent_gates` 隔离上下文且排除作者写权限的 `verify`/`review` 可并行义务、以及 `delivery_settlement` 的 `land` 确定性控制面结算），所有新增字段纳入 `content_digest`。
 
-| 协议版本 | 模式 | 允许 `--size` | 允许 `--completion-target` | 执行语义与兼容诊断 |
-|---|---|---|---|---|
-| `1.0`（默认） | `investigation` | 不适用 | 不适用 | 只读调查影子包；传 `--protocol-version 2.0` 显式报错拒绝 |
-| `1.0`（默认） | `ticket` / `route` | `ticket`: `XS/S`；`route`: 五档 | `branch_ready` / `pr_ready` / `merged` | 固定四阶段顺序；在途与旧版 Keel 完全兼容 |
-| `2.0`（显式） | `ticket` / `route` | `ticket`: `XS/S/M`；`route`: 五档（`XS/S` 支持单逻辑节点直通） | `branch_ready` / `pr_ready` / `merged` | `autonomous_cycle` + `obligations`；仅支持 `1.0` 的旧版 Keel 明确报协议版本不支持，不静默回退 |
-| 其他未知版本 | 任意 | 任意 | 任意 | `managed-export` 与 Keel 均显式报错拒绝 |
+当支持该能力的 Keel 消费者显式传入 `--protocol-version 2.0 --planning-contract advisory` 时，导出器在 route/ticket 顶层声明 `planning_contract="advisory"`、将 `instructions.plan` 切换到 `src/managed/plan-advisory.md`、将 route 规则的 `min_tickets..max_tickets` 放宽为 `1..20`、`direct_single_ticket_sizes` 设为 `["XS","S","M","L","XL"]` 且单 ticket `--size` 接受 `XS/S/M/L/XL`：规模与 `scope_paths` 仅作为规划建议而非票数/权限门禁，仍保留独立 `verify`/`review`、tool-policy、`must_stop`、`content_digest` 与 DAG 无环/唯一 ID/依赖存在性保护；不支持该字段的旧版 Keel 因 schema 严格校验直接拒绝，不会静默误读。默认未传 `--planning-contract` 或传 `strict` 时，`1.0` 与 `2.0` 输出字节级与摘要完全不变。
 
-验证：`python3 -I -B -m unittest discover -s tests -p 'test_managed_tools.py'` 覆盖调查包、`1.0`/`2.0` ticket 与 route、三类完成目标、`obligations` 独立写权限隔离校验、未知版本/非法组合诊断、8 个来源摘要、archive gate、摘要稳定性与越界软链。
+| 协议组合 | 模式 | 允许 `--size` | route_rules / 直通约束 | 兼容诊断与降级顺序 |
+|---|---|---|---|---|
+| `1.0`（默认） | `investigation` | 不适用 | 不适用 | 只读调查影子包；传 `2.0` 或 `advisory` 显式报错拒绝 |
+| `1.0`（默认/`strict`） | `ticket` / `route` | `ticket`: `XS/S`；`route`: 五档 | 固定四阶段顺序与 `1..1/1..3/2..12/2..20`；图内仅 `XS/S/M` | 在途与旧版 Keel 完全兼容 |
+| `2.0`（默认 `strict`） | `ticket` / `route` | `ticket`: `XS/S/M`；`route`: 五档 | `direct_single_ticket_sizes=["XS","S"]`；固定 `route_rules` 与 `XS/S/M` 节点尺寸 | 保持既有 `2.0` 摘要与语义不变，先升级 Keel 再按需启用 `advisory` |
+| `2.0 --planning-contract advisory` | `ticket` / `route` | `ticket`: 五档；`route`: 五档 | `route_rules` 为 `1..20`；五档均可单节点直通或自主拆分/重排 | 不支持 `planning_contract` 的旧版 Keel 按严格 schema 报错拒绝；回滚时重新导出 `strict` 即可 |
+| 其他未知版本或非法组合 | 任意 | 任意 | 任意 | `managed-export` 与 Keel 均显式报错拒绝 |
+
+验证：`python3 -I -B -m unittest discover -s tests -p 'test_managed_tools.py'` 覆盖调查包、`1.0`/`2.0`/`2.0+advisory` ticket 与 route、三类完成目标、`obligations` 独立写权限隔离校验、未知版本/非法组合诊断、来源摘要、archive gate、摘要稳定性与越界软链。
