@@ -1,5 +1,7 @@
 # 命令权限归 harness 与资源侧，workflow 只做风险自判
 
+> 本文记录当时的决定。Stop 检查和动作确认规则已由 [ADR-0016](0016-harness-boundary.md) 取代。
+
 日期：2026-12-02
 
 flow 曾经自带 `guard.sh`，在五个 harness 上拦截 shell 和编辑工具，并用 `must_stop` 清单触发确认或拒绝。它带来三份 hook 实现、两套输入协议、命令解析器、子代理绕过的持续修补，以及一份只能覆盖部分工具的“必须停”清单。真正阻止命令的从来不是这份清单：Cursor 的 `preToolUse` 不执行 `ask`，Codex 只认 `deny`，Pi/OMP 非交互模式没有确认框；资源侧的权限才是最后一道门。

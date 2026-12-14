@@ -146,6 +146,8 @@ class AgentCliTests(unittest.TestCase):
         self.assertEqual(paused["next_actions"], [])
         self.assertEqual(self.reply(*resolve, rc=1)["error"]["code"], "NEEDS_HUMAN_ASK")
         self.run_stage("enter", "execute")
+        self.assertIn("NEEDS_HUMAN_ASK", [b["code"] for b in self.reply(*status_args)["data"]["blockers"]])
+        self.run_stage("answer", "采用新的返回值吗？", "保留原值")
         self.assertEqual(self.reply(*resolve, rc=1)["error"]["code"], "WRONG_STAGE")
         sf.write_text(json.dumps({**old, "evidence": 3}))
         self.assertEqual(self.reply(*status_args, rc=1)["error"]["code"], "STATE_CORRUPT")

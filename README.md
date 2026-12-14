@@ -4,7 +4,9 @@
 
 [![CI](https://github.com/jionpz/jstack/actions/workflows/check.yml/badge.svg)](https://github.com/jionpz/jstack/actions/workflows/check.yml)
 
-JStack 是面向 Claude Code、Pi、OMP、Cursor 和 Codex 的软件工程工作流，通过三个插件将需求澄清、拆解、实现、验证、审查、PR-ready 落地与归档串联成结构化阶段（[设计原则：ADR-0002](docs/adr/0002-flow-is-the-product.md)）。普通改动追求少打断的合理默认值；高风险或不可逆操作交由人工确认；有远程仓库时止步于 CI 通过的 **PR-ready**，合并始终由用户决定（[ADR-0007](docs/adr/0007-flow-ends-at-pr-ready.md)）。
+JStack 将不同来源的插件、技能和工作流组合起来，服务个人日常任务和项目开发，支持 Claude Code、Pi、OMP、Cursor 和 Codex。开发时，flow 按任务规模选择阶段和工具，记录进度和验收结果。宿主负责权限、审批和回合结束。中途结束对话后，可以继续上次的任务。远程仓库默认交付到 CI 通过的 **PR-ready**，由用户决定合并。
+
+[工作流设计](docs/adr/0002-flow-is-the-product.md) · [宿主职责与消融实验](docs/adr/0016-harness-boundary.md) · [交付边界](docs/adr/0007-flow-ends-at-pr-ready.md)
 
 ## 快速开始
 

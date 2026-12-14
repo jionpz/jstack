@@ -79,6 +79,8 @@ class LedgerAndGatesTests(unittest.TestCase):
         self._run_cli(repo, ["review", "complete", "clean"]); self._run_cli(repo, ["decision", "flat -> simple"])
         self._run_cli(repo, ["ask", "Keep timeout?"])
         self.assertIn("当前阶段 review", run_cmd([bash_exe(), str(PROMPT_SH)], cwd=repo, env={**self.env, "JSTACK_SESSION_ID": "lg-sid", "CLAUDE_PLUGIN_ROOT": str(FLOW_BUILT)}, input='{"session_id":"lg-sid","hook_event_name":"UserPromptSubmit","prompt":"yes"}').stdout)
+        self.assertEqual(json.loads(self._run_cli(repo, ["status", "--json"]).stdout)["asks"], ["Keep timeout?"])
+        self.assertEqual(self._run_cli(repo, ["answer", "Keep timeout?", "Keep it."]).returncode, 0)
         self._run_cli(repo, ["enter", "land"])
         run_cmd(["git", "-C", str(repo), "add", "-A"], env=self.env); run_cmd(["git", "-C", str(repo), "commit", "-qm", "u"], env=self.env)
         sha = run_cmd(["git", "-C", str(repo), "rev-parse", "HEAD"], env=self.env).stdout.strip()
@@ -89,7 +91,7 @@ class LedgerAndGatesTests(unittest.TestCase):
         self.assertFalse((self.state_root / f"runs/events/{run_id}.jsonl").exists())
         self.assertTrue((self.state_root / f"runs/done/{run_id}.jsonl").is_file())
         ev_names = [json.loads(l)["event"] for l in self._run_cli(repo, ["events", "--run", run_id], sid=None).stdout.splitlines() if l.strip()]
-        self.assertEqual(ev_names, ["start", "enter", "evidence", "enter", "finding", "resolution", "review_complete", "decision", "ask", "clear_ask", "enter", "commit", "end"])
+        self.assertEqual(ev_names, ["start", "enter", "evidence", "enter", "finding", "resolution", "review_complete", "decision", "ask", "answer", "enter", "commit", "end"])
         rec = json.loads((self.state_root / "runs.jsonl").read_text().splitlines()[-1])
         self.assertIn("\x01\x0b\x1f", rec["report"])
         self.assertIn("lg-sid", run_cmd([str(JSTACK), "runs"], env=self.env).stdout)
@@ -119,6 +121,26 @@ class LedgerAndGatesTests(unittest.TestCase):
         res_f = self._run_cli(r_con, ["start", "execute,verify"], sid="new-1")
         self.assertIn("已清理 1 条过期或孤儿运行记录", res_f.stdout)
         self.assertFalse((self.state_dir / "old-1").exists()); self.assertFalse(orph.exists())
+
+    def test_questions_follow_the_run_and_settle_one_at_a_time(self) -> None:
+        repo = self._init_repo("questions")
+        first, second = "Which format?", "保留旧格式？"
+        for step in (["start", "--ticket", "#1", "execute,verify"], ["ask", first], ["ask", second],
+                     ["enter", "execute", "--ticket", "#2"], ["enter", "verify"], ["evidence", "checked"]):
+            self.assertEqual(self._run_cli(repo, step).returncode, 0)
+        status = json.loads(self._run_cli(repo, ["status", "--json"]).stdout)
+        self.assertEqual(status["asks"], [first, second])
+        run = ["--run", status["run_id"]]
+        for q, a in (("Unknown?", "yes"), (first, " ")):
+            self.assertNotEqual(self._run_cli(repo, [*run, "answer", q, a], sid=None).returncode, 0)
+        self.assertEqual(self._run_cli(repo, [*run, "answer", second, "不保留"], sid=None).returncode, 0)
+        self.assertEqual(json.loads(self._run_cli(repo, ["status", "--json"]).stdout)["asks"], [first])
+        self.assertNotEqual(self._run_cli(repo, ["end"]).returncode, 0)
+        self.assertEqual(self._run_cli(repo, ["answer", first, "JSON"]).returncode, 0)
+        self.assertEqual(self._run_cli(repo, ["end"]).returncode, 0)
+        events = map(json.loads, self._run_cli(repo, [*run, "events"], sid=None).stdout.splitlines())
+        self.assertEqual([(e["question"], e["answer"]) for e in events if e["event"] == "answer"],
+                         [(second, "不保留"), (first, "JSON")])
 
     def test_resume_discovery_takeover_and_revalidation(self) -> None:
         def setup_remote_repo(name: str) -> Path:
@@ -1344,7 +1366,7 @@ class LedgerAndGatesTests(unittest.TestCase):
             (repo.parent / "second").unlink()
             self._stage(repo, sid, "ask", "Which format?")
             self.assertEqual(self._stage(repo, sid, "end").returncode, 1)
-            self._stage(repo, sid, "_clear-ask")
+            self.assertEqual(self._stage(repo, sid, "answer", "Which format?", "JSON").returncode, 0)
             self.assertEqual(self._stage(repo, sid, "end").returncode, 0)
 
     def test_extensions_and_codex_hook_discovery(self) -> None:

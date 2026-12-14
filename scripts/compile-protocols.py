@@ -17,7 +17,7 @@ from _export_common import read_required_utf8  # noqa: E402
 PROTOCOL_NAMES = ("investigate", "patch", "feature", "refactor", "epic")
 MAX_PROTOCOL_TOKENS = 900
 REQUIRED_STAGES = ("clarify", "plan", "investigate", "execute", "verify", "review", "land", "archive")
-REQUIRED_COMMANDS = ("start", "enter", "evidence", "verify", "receipt", "check-receipt", "review", "land", "default", "ask", "pending", "settled", "contract", "end")
+REQUIRED_COMMANDS = ("start", "enter", "evidence", "verify", "receipt", "check-receipt", "review", "land", "default", "ask", "answer", "pending", "settled", "contract", "end")
 DEFAULT_STAGE_PROVIDERS = {
     "size": ["flow:route"],
     "clarify": ["spec:grill-with-docs"],
@@ -74,10 +74,6 @@ def _load_commands(commands_path: Path) -> set[str]:
     return cmds
 
 
-def _compact_gate(gate_text: str) -> str:
-    return " ".join(gate_text.split()).rstrip(".").split(". ")[0]
-
-
 def _load_ssot(root: Path, flow_dir: Path, repo_root: Path | None = None) -> tuple[dict[str, dict[str, object]], dict[str, dict[str, object]]]:
     route_dir = flow_dir / "skills" / "route"
     if str(route_dir) not in sys.path:
@@ -125,16 +121,17 @@ def _stage_addon(resolved: dict[str, dict[str, object]] | None, stage: str) -> s
 
 
 def _compile_all(stages: dict[str, dict[str, object]], resolved: dict[str, dict[str, object]] | None = None) -> dict[str, str]:
+    # Every clause can change the gate. Reject oversize protocols rather than excerpting rules.
     inv_gate, exec_gate, verify_gate, review_gate, land_gate, archive_gate = (
-        _compact_gate(str(stages[k]["gate"])) for k in ("investigate", "execute", "verify", "review", "land", "archive")
+        str(stages[k]["gate"]) for k in ("investigate", "execute", "verify", "review", "land", "archive")
     )
     a_inv, a_exec, a_ver, a_rev, a_land, a_arch, a_clar, a_plan = (
         _stage_addon(resolved, k) for k in ("investigate", "execute", "verify", "review", "land", "archive", "clarify", "plan")
     )
     stage_helper = (
-        "Run stage commands with `$STAGE` (the `stage.sh` beside `route`: "
-        "`.claude/skills/route/stage.sh` or `.agents/skills/route/stage.sh`) from the repo root. "
-        "Follow harness decisions without repeat approvals. If tracking is inactive, report results directly. Do not read extra skill files."
+        "From repo root use `$STAGE` (route's `stage.sh`, e.g. `.claude/skills/route/stage.sh` or `.agents/skills/route/stage.sh`). "
+        "Honor harness decisions; don't ask twice. If tracking is off, report directly. No extra skill reads. "
+        'Only after a user decision, record `"$STAGE" answer "<exact question?>" "<decision>"` for that question.'
     )
     finish_block = (
         "Finish: pipe a Markdown summary (`## 目标`, `## 状态`, `## 改动`, `## 需要你处理`) "
@@ -225,14 +222,14 @@ Gates: verify ({verify_gate}); review ({review_gate}); land ({land_gate}); archi
 
     epic = f"""# Fast-Path Protocol: Epic (`L` / `XL` Scale Valve)
 
-Scope: Cross-module feature, multi-ticket change, or multi-session initiative (`L` / `XL`).
+Scope: Cross-module, multi-ticket or multi-session work.
 Path: `clarify,plan,execute,verify,review,land,archive`.
 Gates: verify ({verify_gate}); review ({review_gate}); land ({land_gate}); archive ({archive_gate}).
 {stage_helper}
 
 ## Flow
 1. **Start & Clarify:** `"$STAGE" start --size <L|XL> clarify,plan,execute,verify,review,land,archive`. Read `GLOSSARY.md`, `docs/adr/`, and `.jstack/config.json` tracker config. Settle facts from code. Ask only unresolved high-cost forks via `"$STAGE" ask "<question?>"` in **one numbered round** with recommended defaults; record reversible choices with `"$STAGE" default "<decision> -> <why>"`; record `clarify` evidence.{a_clar}
-2. **Plan (Vertical DAG):** `"$STAGE" enter plan`. Write concise spec and publish an acyclic ticket DAG (`XS`/`S`/`M` vertical slices) in GitHub/local tracker with `Blocked by`, scope paths, and falsifiable acceptance criteria (`plan` evidence). For `XL`, freeze settled architecture seams in an ADR and hand off cleanly between batches.{a_plan}
+2. **Plan (Vertical DAG):** `"$STAGE" enter plan`. Publish a spec and ticket DAG (`XS`/`S`/`M` slices) in the tracker with `Blocked by`, scope paths and testable criteria (`plan` evidence). For `XL`, freeze settled architecture seams in an ADR and hand off cleanly between batches.{a_plan}
 3. **Per-Ticket Frontier (`execute` -> `verify` -> `review` -> `land`):{a_exec}**
    - Pick only unblocked tickets; `"$STAGE" enter execute --ticket <ref>`. Optionally lock per-ticket `.jstack/scratch/task-contract.md` via `"$STAGE" contract lock`.
    - Implement slice + tests in main session; commit on ticket branch.

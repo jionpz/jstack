@@ -153,6 +153,7 @@ class HooksAndProtocolsTests(unittest.TestCase):
         for n, t in texts.items():
             self.assertEqual(t, (VENDOR_FLOW / f"protocols/{n}.md").read_text())
             self.assertLessEqual(cmod["check_protocol_text"](n, t), 900)
+            self.assertIn('answer "<exact question?>" "<decision>"', t)
         self.assertIn("--size Question investigate", texts["investigate"]); self.assertIn("--size XS", texts["patch"])
         self.assertIn("2 independent fresh-context verifiers", texts["epic"]); self.assertIn("memory.gbrain=true", texts["epic"])
         for name in ("feature", "refactor", "epic"):
@@ -219,6 +220,8 @@ class HooksAndProtocolsTests(unittest.TestCase):
             p_cx = json.loads(self._hook("prompt", json.dumps({"session_id": sid, "turn_id": "t1", "hook_event_name": "UserPromptSubmit", "prompt": "hi"}), env=mode_env).stdout)["hookSpecificOutput"]["additionalContext"]
             for ptxt in (p_cl, p_cu, p_cx):
                 self.assertIn("当前阶段 execute", ptxt)
+                self.assertIn("待答问题", ptxt)
+            self.assertEqual(json.loads((self.state_dir / sid).read_text())["ask"], ["排序按 due 还是按标题？"])
             # First-turn no-state injection + bad sid rejection
             fresh = "fresh-receipt-01"
             for raw, ext_fn in ((json.dumps({"session_id": fresh, "hook_event_name": "UserPromptSubmit", "prompt": "hi"}), lambda s: s),
@@ -252,6 +255,53 @@ class HooksAndProtocolsTests(unittest.TestCase):
         for code in (0, 37):
             ws = run_cmd([sys.executable, "-IB", str(FLOW_ROUTE / "with-scratch.py"), "--", bash_exe(), "-c", 'printf "%s\\n" "$JSTACK_SCRATCH_DIR"; exit "$1"', "_", str(code)], env=self.env)
             self.assertEqual(ws.returncode, code); self.assertFalse(Path(ws.stdout.strip()).exists())
+
+    def test_code_size_counts_non_whitespace_bytes_and_enforces_line_cap(self) -> None:
+        ws = self.base / "size"
+        init_git_repo(ws)
+        source = ws / "jstack"
+        source.touch()
+        run_cmd(["git", "add", "jstack"], cwd=ws)
+        check = extract_shell_func([CHECK_SH], "check_repo_size_budget")
+
+        def measure() -> subprocess.CompletedProcess[str]:
+            return run_cmd([bash_exe(), "-c", f'ROOT="$PWD"\n{check}\ncheck_repo_size_budget'], cwd=ws, env=self.env)
+
+        for data in (b"x = 1; y = 2\n", b"x=1;\n  y=2\n"):
+            source.write_bytes(data)
+            result = measure()
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("代码非空白字节 7（仅诊断）", result.stdout)
+        source.write_bytes(b"x\n" * 7801)
+        self.assertNotEqual(measure().returncode, 0)
+
+    def test_protocols_preserve_gate_clauses_or_fail_before_writing(self) -> None:
+        compiler = runpy.run_path(str(COMPILER))
+        flow = self.base / "flow"
+        shutil.copytree(FLOW_SRC, flow)
+        table = flow / "skills/route/stages.md"
+        out = self.base / "protocols"
+        compile_all = compiler["compile_protocols"]
+        gates = runpy.run_path(str(STAGE_TABLE))["parse_stage_table"](table.read_text())
+        # Exercise punctuation, a long first sentence and a mandatory final clause.
+        gate = "Verify the precise candidate revision and check each recorded result against it. Require all checks."
+        source = table.read_text().replace(gates["verify"]["gate"], gate)
+        table.write_text(source)
+        compile_all(REPO, flow, out)
+        before = {p.name: p.read_text() for p in out.glob("*.md")}
+        for name, text in before.items():
+            if name == "investigate.md":
+                self.assertIn(gates["investigate"]["gate"], text)
+            else:
+                self.assertIn(gate, text)
+                if name != "patch.md":
+                    self.assertIn(gates["review"]["gate"], text)
+                for stage in ("land", "archive"):
+                    self.assertIn(gates[stage]["gate"], text)
+        table.write_text(source.replace(gate, gate + " Do not drop this." * 250))
+        with self.assertRaisesRegex(compiler["CompileError"], "超出预算"):
+            compile_all(REPO, flow, out)
+        self.assertEqual(before, {p.name: p.read_text() for p in out.glob("*.md")})
 
     def test_composable_and_replaceable_stage_providers(self) -> None:
         cmod = runpy.run_path(str(COMPILER))

@@ -36,7 +36,9 @@ On XS/S paths with `execute,verify,land` in a Git checkout (Python 3.9+ and a `r
 - `verify` and `review` receipts bind to the working tree snapshot; later code edits invalidate them and require re-running and re-recording.
 - `land commit <SHA>` checks the commit exists in current `HEAD` history; with a remote, `land pr <PR URL>` checks the PR head ref matches `HEAD` and `land commit`.
 - With `verify.command`, run `stage.sh verify` before landing (use `--retry` after transient failure). `status`, `gate`, and `end` read evidence without starting verification. Retry failed extra checks on the same tree with `stage.sh verify --retry -- <original command>`; an unrelated success leaves that failure visible.
-- To pause for a human decision, record the question with `stage.sh ask "<question?>"` and ask it once. Continue independent work.
+- To pause for a human decision, record the question with `stage.sh ask "<question?>"` and ask it once. Continue independent work. Stage changes, ticket switches and prompts leave the queue intact. After an explicit user decision, the main session records only that item with `stage.sh answer "<exact question?>" "<decision>"` (headless: `stage.sh --run <run-id> answer ...`). Use `status` to check pending questions; `end` waits for all answers. Record a short, non-sensitive decision, not raw chat. This logs a decision, not an authorization.
+
+An idempotent `start` retains the active run. A conflicting explicit ticket, size, repo, or missing requested recheck baseline is rejected. Use `enter execute --ticket <ref>` to switch tickets within an epic and `size` to resize an active task.
 
 ## Cross-Session Resume (`resume`)
 
@@ -65,3 +67,5 @@ Rebinding validates the target against the lock; it does not copy files or recei
 ## Finish Report Publishing
 
 Pass a Markdown excerpt containing `## 目标`, `## 状态`, `## 改动`, and `## 需要你处理` to `stage.sh end --report-file -` via a quoted heredoc. `stage.sh end` appends `## 验证` and `## 默认决定`, archives locally, and publishes to the registered GitHub issue, PR body summary section, or local Markdown ticket. If publishing fails, retry from any directory using the printed run ID: `./jstack report <run-id>`.
+
+For a multi-ticket run, `ticket_results` records each named ticket's latest evidence and PRs. Retries, pre-resume attempts, and unnamed historical entries never grant current evidence. Reports select only the target's checks. Entries originating in another worktree remain in the local archive. Tracked Markdown tickets do not change on `end`; explicitly run `./jstack report <run-id>` to update them in the worktree.

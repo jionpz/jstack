@@ -12,6 +12,7 @@ core	land commit <SHA>	在 land 阶段记录当前分支上的完整提交 SHA
 core	land pr <PR URL>	有远端时记录指向当前提交的 PR/MR URL
 extra	default "<决定> -> <理由>"	记录一个替用户采用的默认决定，供收尾摘要列出
 core	ask "<具体问题？>"	排队需用户拍板的问题，并继续推进独立工作
+extra	answer "<原问题？>" "<用户决定>"	仅在用户明确答复后，由主会话记录决定并结清这一问
 core	end [--report-file <Markdown 文件或 ->]	所需阶段产出齐全后写运行记录、发布摘要并清理会话记录
 extra	show	打印当前阶段记录、凭据快照与 verify 回执
 extra	gate [--json]	检查当前阶段门禁还欠哪些凭据（只读）

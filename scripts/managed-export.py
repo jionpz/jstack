@@ -12,10 +12,16 @@ _DIR = str(Path(__file__).resolve().parent)
 if _DIR not in sys.path:
     sys.path.insert(0, _DIR)
 from _export_common import compute_content_digest, digest_text, read_required_utf8, source_commit  # noqa: E402
+from _tool_policy import ToolPolicyError, parse_policy, policy_payload  # noqa: E402
 from stage_table import StageTableError, parse_stage_table, stage_tiers  # noqa: E402
 
 ROUTE_PATH, STAGES_PATH = Path("src/flow/skills/route/SKILL.md"), Path("src/flow/skills/route/stages.md")
-EXECUTE_PATH, PLAN_PATH, ADVISORY_PLAN_PATH = Path("src/managed/investigate.md"), Path("src/managed/plan.md"), Path("src/managed/plan-advisory.md")
+EXECUTE_PATH = Path("src/managed/investigate.md")
+PLANS = {
+    ("1.0", "strict"): Path("src/managed/plan.md"),
+    ("2.0", "strict"): Path("src/managed/plan-strict-v2.md"),
+    ("2.0", "advisory"): Path("src/managed/plan-advisory.md"),
+}
 TOOL_POLICY_PATH = Path("src/flow/skills/route/tool-policy.json")
 MUST_STOP_TEXT = "must-stop 守卫已停用。权限与审批由 launcher、harness 和资源侧管理。"
 TICKET_SIZES_V1, TICKET_SIZES_V2, ROUTE_SIZES = ("XS", "S"), ("XS", "S", "M"), ("XS", "S", "M", "L", "XL")
@@ -120,24 +126,7 @@ def managed_stages(root: Path, stage_table: dict[str, dict[str, object]], source
 
 def build_tool_policy(root: Path, stages: dict[str, dict[str, object]]) -> tuple[dict[str, object], dict[str, object]]:
     raw_text, manifest = read_source(root, TOOL_POLICY_PATH)
-    try:
-        raw = json.loads(raw_text)
-    except json.JSONDecodeError as exc:
-        raise ExportError(f"tool-policy.json 不是合法 JSON：{exc}") from exc
-    if not isinstance(raw, dict) or raw.get("protocol_version") != "1.0":
-        raise ExportError("tool-policy.json protocol_version 必须是 1.0")
-    profiles, harnesses = raw.get("profiles"), raw.get("harnesses")
-    if not isinstance(profiles, dict) or not profiles:
-        raise ExportError("tool-policy.json profiles 必须是非空对象")
-    if not isinstance(harnesses, dict) or not harnesses:
-        raise ExportError("tool-policy.json harnesses 必须是非空对象")
-    stage_profiles = {st: row["tool_profile"] for st, row in stages.items()}
-    for st, prof in stage_profiles.items():
-        if prof not in profiles:
-            raise ExportError(f"阶段 {st} 引用了不存在的 tool profile：{prof}")
-    policy: dict[str, object] = {"protocol_version": "1.0", "source_commit": source_commit(root), "stages": stage_profiles, "profiles": profiles, "harnesses": harnesses}
-    policy["content_digest"] = digest_payload(policy)
-    return policy, manifest
+    return policy_payload(root, *parse_policy(raw_text, stages)), manifest
 
 
 def export_investigation(root: Path) -> dict[str, object]:
@@ -265,7 +254,7 @@ def export_route(root: Path, completion_target: str, *, include_stage_tiers: boo
     validate_protocol_and_target(protocol_version, completion_target, planning_contract)
     route, route_m = read_source(root, ROUTE_PATH)
     stages_text, stages_m = read_source(root, STAGES_PATH)
-    plan, plan_m = read_source(root, ADVISORY_PLAN_PATH if planning_contract == "advisory" else PLAN_PATH)
+    plan, plan_m = read_source(root, PLANS[protocol_version, planning_contract])
     stage_table = parse_stage_table(stages_text, require_tiers=include_stage_tiers)
     tool_policy, policy_m = build_tool_policy(root, stage_table)
     archive = stage_table.get("archive")
@@ -328,7 +317,7 @@ def main(argv: list[str] | None = None) -> int:
             payload = export_investigation(root)
         else:
             payload = export_ticket(root, args.ticket_id, args.ticket_title or args.ticket_id, args.ticket_description, args.size or "S", args.completion_target or "branch_ready", include_stage_tiers=args.with_stage_tiers, protocol_version=protocol_version, planning_contract=args.planning_contract)
-    except (ExportError, StageTableError, OSError) as exc:
+    except (ExportError, ToolPolicyError, StageTableError, OSError) as exc:
         print(f"managed-export: 错误：{exc}", file=sys.stderr)
         return 1
     json.dump(payload, sys.stdout, ensure_ascii=False, separators=(",", ":")); sys.stdout.write("\n")

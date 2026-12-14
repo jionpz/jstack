@@ -83,7 +83,7 @@ def _session_record(data: dict[str, Any], sid: str) -> dict[str, Any]:
         "path": ",".join(str(x) for x in raw_path) if isinstance(raw_path, list) else str(raw_path or ""),
         "stage": data.get("stage") or "",
         "asks": data.get("asks", 0),
-        "needs_human": bool(data.get("asks") or data.get("ask")),
+        "needs_human": bool(data.get("ask")),
         "evidence": ev,
         "defaults": data.get("defaults") or [],
         "prs": land.get("prs") or [],

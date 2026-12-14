@@ -71,7 +71,6 @@ def _prompt(payload: dict[str, object], script: str, commands_arg: str) -> int:
         lines = [x for x in (receipt, warn) if x]
         if receipt: lines.append(f"jstack: 修改、审查、排错和仓库代码问题先加载本仓库的 route，按其阶段表执行。若技能列表里没有它，读取 {_ROUTE}/SKILL.md。普通对话直接回复；用户已明确调用其他入口时直接沿用。")
         _emit("\n".join(lines), proto); return 0
-    if data.get("ask"): run_ledger._cmd_clear_ask(sf, state_dir)
     path = [str(s) for s in (data.get("path") or [])] if isinstance(data.get("path"), list) else []
     stage = str(data.get("stage") or "")
     if not path or not stage: return 0
@@ -100,8 +99,9 @@ def _prompt(payload: dict[str, object], script: str, commands_arg: str) -> int:
         owe = _steady_owed(data, stage, n, repo)
         seg = (f" | 待补：{owe}" if owe else "") + (f" | 已采用的默认决定：{d} 条" if d else "")
         line3 = f"仓库配置：{cfg_one} | {warn}" if cfg_one and warn else (f"仓库配置：{cfg_one}" if cfg_one else warn)
-        out = [receipt, f"jstack 阶段门禁：当前阶段 {stage} | 证据 {n} 条{seg} | 下一步：{f'enter {nxt}' if nxt else 'end'} | {st}"]
+        out = [receipt, f"jstack 阶段门禁：当前阶段 {stage} | 证据 {n} 条{seg} | 下一步：{f'enter {nxt}' if nxt else ('status' if data.get('ask') else 'end')} | {st}"]
         if line3: out.append(line3)
+    if data.get("ask"): out[1] += " | 有待答问题，查看 status；用户明确答复后逐条用 answer 记录"
     _emit("\n".join(out), proto); return 0
 def main() -> int:
     mode, script, cmds, argv = sys.argv[1], "", "", sys.argv[2:]

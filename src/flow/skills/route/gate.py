@@ -28,7 +28,7 @@ def _needs_receipt_check(rdir: Path | None, vreq: bool, lock_data: dict[str, obj
     try: return config.verify_settings(rdir) is not None
     except ValueError: return True
 def _compute_recovery(ok: bool, path: list[str], stage: str, paused: bool, evidence_status: str, codes: list[str], missing: list[str], has_receipt: bool, open_findings: tuple[str, ...] = ()) -> tuple[list[str], dict[str, object]]:
-    if paused: return [], {"kind": "human_decision", "hint": "存在待用户拍板的问题（stage.sh ask），等待回复后再继续", "commands": []}
+    if paused: return [], {"kind": "human_decision", "hint": '仅在用户明确答复后逐条运行 stage.sh answer "<原问题>" "<决定>"', "commands": []}
     if evidence_status == "running": return ["stage.sh verify"], {"kind": "external_wait", "hint": "验证命令正在运行，等待完成", "commands": ["stage.sh verify"]}
     hard = {"STATE_CORRUPT", "TREE_HASH_FAILED", "CONTRACT_TAMPERED", "SCOPE_VIOLATION", "VERIFY_CONFIG_ERROR", "VERIFY_REQUIRED_MISSING_COMMAND", "RECEIPT_CORRUPT", "RECEIPT_BAD_SIGNATURE"}
     if any(c in hard for c in codes): return ["stage.sh show"], {"kind": "human_decision", "hint": missing[0] if missing else "状态或契约异常，需人工核查", "commands": ["stage.sh show"]}
