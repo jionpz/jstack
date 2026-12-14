@@ -17,10 +17,9 @@ All `stage.sh` subcommands live in [commands.txt](commands.txt) (single source f
 
 `Tool profile` in `stages.md` references `tool-policy.json` (used by managed launchers via `./jstack tools`; see `docs/harness.md`). Never claim a profile is enforced unless the session was launched with it.
 
-## Harness Gates & Reporting Honesty
+## Session tracking
 
-- A session ID or hook config file alone never proves gates ran. Report prompt injection as `observed` only if `jstack 提示门禁注入：session=<id>` appeared in injected context for this session; otherwise `unobserved`.
-- Report Stop as `observed` only if the harness actually enforced it; otherwise `unverified`. A missing session ID means tracking is inactive.
+- Prompt hooks provide context. The harness owns permissions and turn completion. Missing session ID disables tracking; continue the task and report checks directly.
 - Delegated workers return results to the main session and must not run `stage.sh start`, `stage.sh end`, or `stage.sh evidence` to mutate parent state (`JSTACK_SUBAGENT_ID` is rejected). Keep main session responsible for recording results.
 
 ## Custom `stages_file`
@@ -36,8 +35,8 @@ On XS/S paths with `execute,verify,land` in a Git checkout (Python 3.9+ and a `r
 - Once the working tree differs from `start_tree`, all downstream obligations (`verify`, `review`, `land`, `archive`) apply regardless of moving `stage.sh enter` backward or skipping stages.
 - `verify` and `review` receipts bind to the working tree snapshot; later code edits invalidate them and require re-running and re-recording.
 - `land commit <SHA>` checks the commit exists in current `HEAD` history; with a remote, `land pr <PR URL>` checks the PR head ref matches `HEAD` and `land commit`.
-- With `verify.command`, run `stage.sh verify` before landing (use `--retry` after transient failure). Stop triggers the same verifier (waiting up to 4s before returning pending).
-- To pause for a human decision, queue a concrete question with `stage.sh ask "<exact question?>"` and include it verbatim in your reply. Cursor cannot inspect the final reply and relies on the queued question alone; report that degradation. Never skip `verify` even if asked.
+- With `verify.command`, run `stage.sh verify` before landing (use `--retry` after transient failure). `status`, `gate`, and `end` read evidence without starting verification. Retry failed extra checks on the same tree with `stage.sh verify --retry -- <original command>`; an unrelated success leaves that failure visible.
+- To pause for a human decision, record the question with `stage.sh ask "<question?>"` and ask it once. Continue independent work.
 
 ## Cross-Session Resume (`resume`)
 

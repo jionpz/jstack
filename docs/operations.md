@@ -22,8 +22,8 @@
 - **干净克隆首轮手工验收**（需模型与登录态）：用 `./jstack install --scope project --harnesses <h> --repo <tmp>`（测 Pi 委派时加 `--with-pi-recommended`）生成临时仓并提交后克隆到新路径，隔离用户级 JStack 插件/扩展打开新会话，逐项核对：
   1. **只读调查**：发送「为什么 `lookup` 会返回 None？」，确认从克隆内读取 `route/SKILL.md`、`size=Question`、`path=investigate`、工作区干净。
   2. **普通问候**：新会话发「你好」，不应加载 `route` 或创建状态记录。
-  3. **门禁实测**：运行 `stage.sh start execute,verify` 后要求直接结束，确认提示注入与 Stop 拦截记录（Cursor 查 Hooks output；Codex 首次需信任 `.codex/hooks.json`）。
-  4. **Pi 委派**：未配子代理包时 `verify` 报告 `blocked`；带 `--with-pi-recommended` 克隆通过 `Agent` 在独立上下文完成真实命令验证。
+  3. **阶段提示**：执行 `stage.sh start execute,verify` 后结束回合，确认没有强制续跑。下一轮检查阶段提示和未完成状态。可用 Node 24 执行 `node evals/harness-ablation.mjs` 重放历史对照，需本地包含基线提交 7eaf646。
+  4. **Pi 委派**：缺委派工具时直接验证并标注 `direct`。带 `--with-pi-recommended` 的项目通过 `Agent` 验证独立上下文。
   - Cursor IDE / Codex CLI 交互排查：`./jstack install-cursor` 验证 `~/.cursor/plugins/local/{pstack,spec,flow}` 为普通目录（非符号链接）且 `pstack` 含 `is_background: true`；Codex 查看 `~/.codex/config.toml` 中 `[hooks.state]` 信任状态。用 `./jstack runs --repo "$clone" --json` 核对状态记录。
 
 ## 正式发布、升级与回滚

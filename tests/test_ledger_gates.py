@@ -16,7 +16,6 @@ import unittest
 from _harness import FLOW_BUILT, FLOW_HOOKS, FLOW_ROUTE, FLOW_SRC, IsolatedEnv, JSTACK, REPO, bash_exe, init_git_repo, run_cmd
 
 STAGE_SH = FLOW_ROUTE / "stage.sh"
-STOP_SH = FLOW_HOOKS / "stop.sh"
 PROMPT_SH = FLOW_HOOKS / "prompt.sh"
 CONTRACT_PY = FLOW_ROUTE / "contract.py"
 RECHECK_PY = FLOW_ROUTE / "recheck.py"
@@ -63,11 +62,6 @@ class LedgerAndGatesTests(unittest.TestCase):
     def _stage(self, repo: Path, sid: str, *args: str, cwd: Path | None = None, extra: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
         e = {**self.env, "CLAUDE_CODE_SESSION_ID": sid, **(extra or {})}
         return run_cmd([bash_exe(), str(STAGE_SH), *args], cwd=cwd or repo, env=e)
-
-    def _stop(self, repo: Path, sid: str, payload: dict[str, object], *, cwd: Path | None = None, extra: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
-        e = {**self.env, "CLAUDE_CODE_SESSION_ID": sid, **(extra or {})}
-        body = {"session_id": sid, "hook_event_name": "Stop", "stop_hook_active": False, **payload}
-        return run_cmd([bash_exe(), str(STOP_SH)], cwd=cwd or repo, env=e, input=json.dumps(body))
 
     def test_ledger_lifecycle_subagent_concurrency_and_cleanup(self) -> None:
         self.assertLessEqual(len((FLOW_SRC / "skills/route/stage.sh").read_text().splitlines()), 60)
@@ -165,9 +159,9 @@ class LedgerAndGatesTests(unittest.TestCase):
         winner = "succ-a" if (self.state_dir / "succ-a").exists() else "succ-b"
         wdata = json.loads((self.state_dir / winner).read_text())
         self.assertEqual(wdata["run_id"], run_id); self.assertFalse((self.state_dir / "old-w").exists())
-        self.assertIn("verify 缺少本阶段", self._stop(repo, winner, {}).stdout)
+        self.assertIn("verify 缺少本阶段", self._stage(repo, winner, "gate").stdout)
         self._stage(repo, winner, "evidence", "fresh -> ok")
-        self.assertNotIn("verify 缺少本阶段", self._stop(repo, winner, {}).stdout)
+        self.assertNotIn("verify 缺少本阶段", self._stage(repo, winner, "gate").stdout)
 
         # Handoff from land + resumed run with failed receipt requires revalidation
         self._stage(repo, winner, "enter", "review"); self._stage(repo, winner, "review", "complete", "c2")
@@ -184,7 +178,9 @@ class LedgerAndGatesTests(unittest.TestCase):
         vrid = json.loads((self.state_dir / "bv").read_text())["run_id"]
         self.assertEqual(self._stage(vr, "av", "resume", vrid, "--from-session", "bv", "--ticket", "#57").returncode, 0)
         self._stage(vr, "av", "evidence", "f -> pass"); self.assertNotEqual(self._stage(vr, "av", "end").returncode, 0)
-        (vr / ".jstack/config.json").write_text('{"verify":{"command":"exit 0"}}\n'); self.assertEqual(self._stage(vr, "av", "end").returncode, 0)
+        (vr / ".jstack/config.json").write_text('{"verify":{"command":"exit 0"}}\n')
+        self.assertEqual(self._stage(vr, "av", "verify").returncode, 0)
+        self.assertEqual(self._stage(vr, "av", "end").returncode, 0)
 
     def _linked_worktree(self, repo: Path, name: str, ref: str = "HEAD") -> Path:
         dest = self.base / name
@@ -594,16 +590,16 @@ class LedgerAndGatesTests(unittest.TestCase):
         self.assertEqual(r.returncode, 1)
         self.assertEqual(json.loads(r.stdout)["reason_code"], "RECEIPT_MISSING")
 
-    def test_verify_stop_refreshes_failure_when_command_provenance_changes(self) -> None:
+    def test_verify_refreshes_failure_when_command_provenance_changes(self) -> None:
         from unittest.mock import patch
 
         repo = self._init_repo("receipt-fail")
         cfg = repo / ".jstack/config.json"
         log = self.base / "verify-failure.log"
         command = 'if [ -n "$VERIFY_LOG" ]; then printf "%s\\n" "$VERIFY_PROBE" >> "$VERIFY_LOG"; fi; exit 23'
-        def stop(probe: str):
+        def verify(probe: str):
             with patch.dict(os.environ, {"VERIFY_LOG": str(log), "VERIFY_PROBE": probe}):
-                return self.contract.run_verify_stop(repo, sessions_dir=self.state_dir)
+                return self.contract.run_verify(repo, sessions_dir=self.state_dir)[:2]
         dest = self._linked_worktree(repo, "receipt-fail-target")
         with (repo / ".git/info/exclude").open("a") as f:
             f.write("\n/.jstack/config.json\n")
@@ -622,7 +618,7 @@ class LedgerAndGatesTests(unittest.TestCase):
         self.assertEqual((contract_only["exitCode"], contract_only["verifyCommandId"]), (23, None))
 
         cfg.write_text(json.dumps({"verify": {"command": command}}))
-        rc, msg = stop("configured-miss")
+        rc, msg = verify("configured-miss")
         self.assertEqual(rc, 1, msg)
         configured = json.loads(receipt.read_text())
         self.assertEqual(configured["treeSha"], contract_only["treeSha"])
@@ -635,13 +631,13 @@ class LedgerAndGatesTests(unittest.TestCase):
         self.assertEqual(self._stage(repo, fresh, "start", "--ticket", "#97", "execute,verify").returncode, 0)
         fresh_saved = (self.state_dir / fresh).read_bytes()
         cfg.write_text(json.dumps({"verify": {"command": command}}))
-        self.assertEqual(stop("configured-hit")[0], 1)
+        self.assertEqual(verify("configured-hit")[0], 1)
         self.assertEqual(json.loads(receipt.read_text()), configured)
         cfg.unlink()
 
         self.assertEqual(self._stage(repo, sid, "contract", "unlock").returncode, 0)
         self.contract.lock_contract(repo, ".jstack/task.json", sessions_dir=self.state_dir)
-        self.assertEqual(stop("contract-only")[0], 1)
+        self.assertEqual(verify("contract-only")[0], 1)
         self.assertEqual(log.read_text().splitlines(), ["configured-miss", "contract-only"])
         rotated = json.loads(receipt.read_text())
         self.assertEqual((rotated["exitCode"], rotated["verifyCommandId"]), (23, None))
@@ -703,7 +699,7 @@ class LedgerAndGatesTests(unittest.TestCase):
         run = json.loads((self.state_dir / sid).read_text())["run_id"]
 
         seen = set()
-        for source, target, mode in ((src, dest, "receipt"), (dest, src, "stop"), (src, dest, "end")):
+        for source, target, mode in ((src, dest, "receipt"), (dest, src, "verify"), (src, dest, "end")):
             with self.subTest(mode=mode):
                 receipt = self.contract.receipt_directory(target, self.state_dir) / "latest.json"
                 prior = json.loads(receipt.read_text())
@@ -734,14 +730,14 @@ class LedgerAndGatesTests(unittest.TestCase):
                 self.assertEqual(json.loads(receipt.read_text()), standalone)
 
                 probe = {"VERIFY_PROBE": mode}
-                if mode == "stop":
+                if mode == "verify":
                     r = run_cmd([str(JSTACK), "verify", "--repo", str(target), "--retry"],
                                 env={**self.env, "FAIL_TRANSIENT": "1"})
                     self.assertEqual(r.returncode, 1)
                     fail = json.loads(receipt.with_name("last-fail.json").read_text())
                     self.assertNotIn("runBinding", fail)
-                    r = self._stop(target, sid, {}, extra=probe)  # no reuse of another binding's failure cache
-                    self.assertEqual((r.returncode, r.stdout), (0, ""), r.stderr)
+                    r = self._stage(target, sid, "verify", extra=probe)  # no reuse of another binding's failure cache
+                    self.assertEqual(r.returncode, 0, r.stderr)
                 elif mode == "receipt":
                     for bad_id in ("unknown-run", ""):
                         r = self._run_cli(target, ["--run", bad_id, "check-receipt", "--json"], sid=None)
@@ -759,6 +755,8 @@ class LedgerAndGatesTests(unittest.TestCase):
                     r = self._run_cli(source, ["--run", run, "receipt", "--repo", str(target)], sid=None, extra=probe)
                     self.assertEqual(r.returncode, 0, r.stderr)
                 else:
+                    self.assertNotEqual(self._stage(target, sid, "end").returncode, 0)
+                    self.assertEqual(self._stage(target, sid, "verify", extra=probe).returncode, 0)
                     r = self._stage(target, sid, mode, extra=probe)
                     self.assertEqual(r.returncode, 0, r.stderr)
                 fresh = json.loads(receipt.read_text())
@@ -795,7 +793,7 @@ class LedgerAndGatesTests(unittest.TestCase):
         run = gate._run_verify
 
         receipt = self.contract.receipt_directory(dest, self.state_dir) / "latest.json"
-        for mode in ("wait", "stop"):
+        for mode in ("wait", "retry"):
             for restore in (False, True):
                 def verify_after_config_change(*args, **kwargs):
                     cfg.write_text('{"verify":{"command":"true","timeout_s":60}}')
@@ -849,7 +847,7 @@ class LedgerAndGatesTests(unittest.TestCase):
         state["verify_repo"] = str(src)
         sf.write_text(json.dumps(state))
         self.assertEqual(self.contract.run_verify(src, sessions_dir=self.state_dir, binding=state["verify_binding"])[0], 0)
-        for mode in ("readonly", "wait", "stop"):
+        for mode in ("readonly", "wait", "retry"):
             with self.subTest(mode=mode), patch.object(gate, "_run_verify", wraps=verify) as worker:
                 result = gate.evaluate_gate(sf, mode=mode)
                 worker.assert_not_called()
@@ -957,8 +955,8 @@ class LedgerAndGatesTests(unittest.TestCase):
         r = self._stage(dest, b, "verify")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(state.read_bytes(), baseline)
-        r = self._stop(dest, b, {})
-        self.assertEqual((r.returncode, r.stdout), (0, ""), r.stderr)
+        r = self._stage(dest, b, "gate")
+        self.assertEqual(r.returncode, 0, r.stderr)
         cfg.unlink()
         receipt = self.contract.receipt_directory(dest, self.state_dir) / "latest.json"
         doc = json.loads(receipt.read_text())
@@ -1275,10 +1273,10 @@ class LedgerAndGatesTests(unittest.TestCase):
         au = self._init_repo("assume"); (au / ".jstack").mkdir(); (au / ".jstack/config.json").write_text('{"verify":{"command":"grep -qx pass README.md"}}\n')
         (au / "README.md").write_text("pass\n"); run_cmd(["git", "-C", str(au), "add", "-A"], env=self.env); run_cmd(["git", "-C", str(au), "commit", "-qm", "c"], env=self.env)
         self._stage(au, "au1", "start", "execute,verify"); self._stage(au, "au1", "enter", "verify")
-        self.assertEqual(self._stop(au, "au1", {}).stdout, "")
+        self.assertEqual(self._stage(au, "au1", "verify").returncode, 0)
         run_cmd(["git", "-C", str(au), "update-index", "--assume-unchanged", "--skip-worktree", "README.md"], env=self.env)
         (au / "README.md").write_text("fail\n")
-        self.assertEqual(json.loads(self._stop(au, "au1", {}).stdout)["decision"], "block")
+        self.assertEqual(self._stage(au, "au1", "verify").returncode, 1)
         run_cmd(["git", "-C", str(au), "update-index", "--no-assume-unchanged", "--no-skip-worktree", "README.md"], env=self.env)
         (au / "README.md").write_text("pass\n")
         head_up = run_cmd(["git", "-C", str(au), "rev-parse", "HEAD"], env=self.env).stdout.strip().upper()
@@ -1304,27 +1302,56 @@ class LedgerAndGatesTests(unittest.TestCase):
             hd = run_cmd(["git", "-C", str(rr), "rev-parse", "HEAD"], env=self.env).stdout.strip()
             self._stage(rr, f"s-{label}", "enter", "verify", cwd=outside); self._stage(rr, f"s-{label}", "evidence", "ok -> pass", cwd=outside)
             self._stage(rr, f"s-{label}", "enter", "land", cwd=outside); self._stage(rr, f"s-{label}", "land", "commit", hd, cwd=outside)
-            self.assertIn("PR URL", self._stop(rr, f"s-{label}", {}, cwd=outside).stdout)
+            self.assertIn("PR URL", self._stage(rr, f"s-{label}", "gate", cwd=outside).stdout)
             self.assertEqual(self._stage(rr, f"s-{label}", "land", "pr", p_url, cwd=outside).returncode, 0)
-            self.assertEqual(self._stop(rr, f"s-{label}", {}, cwd=outside).stdout.strip(), "")
+            self.assertEqual(self._stage(rr, f"s-{label}", "gate", cwd=outside).returncode, 0)
+            run_cmd(["git", "commit", "--allow-empty", "-qm", "new head"], cwd=rr, env=self.env)
+            new_head = run_cmd(["git", "rev-parse", "HEAD"], cwd=rr, env=self.env).stdout.strip()
+            self.assertEqual(self._stage(rr, f"s-{label}", "land", "commit", new_head).returncode, 0)
+            self.assertIn("LAND_PR_MISSING", self._stage(rr, f"s-{label}", "gate", "--json").stdout)
 
-        # Single Python process per stop.sh / gate call
+        # Single Python process per gate call
         ctr = self.base / "py.calls"; sdir = self.base / "pyshim"; sdir.mkdir()
         (sdir / "python3").write_text(f"#!/bin/sh\necho 1 >> {str(ctr)!r}\nexec {sys.executable!r} \"$@\"\n")
         (sdir / "python3").chmod(0o755)
         pe = {"PATH": f"{sdir}:{os.environ.get('PATH', '')}"}
-        self.assertEqual(json.loads(self._stop(r, "s1", {}, extra=pe).stdout)["decision"], "block")
-        self.assertEqual(len(ctr.read_text().splitlines()), 1)
-        ctr.unlink()
         self._stage(r, "s1", "gate", "--json", extra=pe)
         self.assertEqual(len(ctr.read_text().splitlines()), 1)
+
+    def test_end_reads_evidence_without_launching_or_overwriting_checks(self):
+        for configured in (True, False):
+            repo = self._init_repo(f"explicit-{configured}")
+            sid = repo.name
+            if configured:
+                (repo / ".jstack").mkdir()
+                (repo / ".jstack/config.json").write_text('{"verify":{"command":"git diff --check"}}')
+            self._stage(repo, sid, "start", "execute,verify")
+            self._stage(repo, sid, "enter", "verify")
+            self.assertEqual(self._stage(repo, sid, "verify", "--", "git diff --check").returncode, 0)
+            self._stage(repo, sid, "evidence", "git diff --check -> pass")
+            self.assertEqual(self._stage(repo, sid, "verify", "--", "test -f ../first").returncode, 1)
+            self.assertEqual(self._stage(repo, sid, "end").returncode, 1)
+            self.assertEqual(json.loads(self._stage(repo, sid, "status", "--json").stdout)["evidence_status"], "failed")
+            self.assertEqual(self._stage(repo, sid, "verify", "--", "pwd").returncode, 0)
+            self.assertEqual(self._stage(repo, sid, "end").returncode, 1)
+            self.assertEqual(self._stage(repo, sid, "verify", "--", "test -f ../second").returncode, 1)
+            (repo.parent / "first").touch()
+            self.assertEqual(self._stage(repo, sid, "verify", "--retry", "--", "test -f ../first").returncode, 0)
+            self.assertEqual(self._stage(repo, sid, "end").returncode, 1)
+            (repo.parent / "second").touch()
+            self.assertEqual(self._stage(repo, sid, "verify", "--retry", "--", "test -f ../second").returncode, 0)
+            (repo.parent / "first").unlink()
+            (repo.parent / "second").unlink()
+            self._stage(repo, sid, "ask", "Which format?")
+            self.assertEqual(self._stage(repo, sid, "end").returncode, 1)
+            self._stage(repo, sid, "_clear-ask")
+            self.assertEqual(self._stage(repo, sid, "end").returncode, 0)
 
     def test_extensions_and_codex_hook_discovery(self) -> None:
         node = shutil.which("node"); self.assertIsNotNone(node)
         ff = self.base / "fake-flow"; hd = ff / "hooks"; hd.mkdir(parents=True); plog = self.base / "hlog.jsonl"
         (hd / "prompt.sh").write_text(f'#!/usr/bin/env bash\nin=$(cat)\nif [ "${{FAKE_SLEEP:-0}}" -eq 1 ]; then sleep 1; exit 0; fi\nprintf "%s\\n" "$in" >> {str(plog)!r}\n')
-        (hd / "stop.sh").write_text(f'#!/usr/bin/env bash\nin=$(cat); printf "%s\\n" "$in" >> {str(plog)!r}\nprintf "{{\\"decision\\":\\"block\\",\\"reason\\":\\"v\\"}}\\n"\n')
-        (hd / "prompt.sh").chmod(0o755); (hd / "stop.sh").chmod(0o755)
+        (hd / "prompt.sh").chmod(0o755)
         drv = self.base / "ext.mjs"
         drv.write_text(f"""import assert from "node:assert/strict"; import fs from "node:fs";
 import {{ runHook }} from {str((FLOW_SRC / "extensions/common.ts").resolve().as_uri())!r};
@@ -1336,17 +1363,11 @@ assert.equal(td.error, "timeout"); assert.ok(ticks >= 2); delete process.env.FAK
 const mk = e => {{ const m = new Map(); e({{ on(k, f) {{ m.set(k, f); }} }}); return m; }};
 const ph = mk(piExt), pc = {{ cwd: "/tmp/pc", sessionManager: {{ getSessionId: () => "ps", getHeader: () => ({{}}) }} }};
 await ph.get("before_agent_start")({{ messageType: "user", prompt: "hi", cwd: "/tmp/pe" }}, pc);
-assert.equal((await ph.get("agent_before_settle")({{ outcome: "completed" }}, pc))?.continue, true);
-assert.equal((await ph.get("agent_before_settle")({{ outcome: "completed" }}, pc))?.continue, true);
-await ph.get("before_agent_start")({{ messageType: "user", isContinuation: true, prompt: "c" }}, pc);
-assert.equal((await ph.get("agent_before_settle")({{ outcome: "completed" }}, pc))?.continue, true);
-assert.equal(await ph.get("agent_before_settle")({{ outcome: "completed" }}, pc), undefined);
-await ph.get("before_agent_start")({{ messageType: "user", prompt: "next" }}, pc);
-assert.equal((await ph.get("agent_before_settle")({{ outcome: "completed" }}, pc))?.continue, true);
+assert.equal(ph.has("agent_before_settle"), false);
 const oh = mk(ompExt), oc = {{ cwd: "/tmp/oc", sessionManager: {{ getSessionId: () => "os", getHeader: () => ({{}}) }} }};
 await oh.get("session_start")({{}}, oc); await oh.get("before_agent_start")({{ messageType: "user", prompt: "hi" }}, oc);
-for (let i=0;i<3;i++) assert.equal((await oh.get("session_stop")({{}}, oc))?.decision, "block");
-assert.equal(await oh.get("session_stop")({{}}, oc), undefined); await oh.get("session_end")({{}}, oc);
+assert.equal(oh.has("session_stop"), false);
+await oh.get("session_end")({{}}, oc);
 const rows = fs.readFileSync({str(plog)!r}, "utf8").trim().split("\\n").map(JSON.parse);
 assert.equal(rows[0].cwd, "/tmp/pe"); assert.ok(rows.some(r => r.cwd === "/tmp/oc"));
 """)
@@ -1436,7 +1457,7 @@ assert.equal(rows[0].cwd, "/tmp/pe"); assert.ok(rows.some(r => r.cwd === "/tmp/o
             with self.assertRaisesRegex(contract.ContractError, "CONTRACT_TAMPERED"): contract.verify_and_issue(r, ["true"])
             self._stage(r, "t-sid", "start", "execute,verify")
             self.assertIn("CONTRACT_TAMPERED", self._stage(r, "t-sid", "gate").stdout)
-            self.assertIn("CONTRACT_TAMPERED", self._stop(r, "t-sid", {}).stdout)
+            self.assertIn("CONTRACT_TAMPERED", self._stage(r, "t-sid", "gate", "--json").stdout)
         finally:
             if old_s is None: os.environ.pop("JSTACK_STATE_DIR", None)
             else: os.environ["JSTACK_STATE_DIR"] = old_s

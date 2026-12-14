@@ -1,8 +1,8 @@
 # Fast-Path Protocol: Investigate (`Question`)
 
 Scope: Read-only engineering investigation, "why"/"how" question, or PR-status check.
-Stage path: `investigate`. Gate: The answer is supported by inspected evidence; no code change or PR is requ.
-Run stage commands with `$STAGE` (the `stage.sh` beside `route`: `.claude/skills/route/stage.sh` or `.agents/skills/route/stage.sh`) from the repo root. Self-contained single-hop protocol; do not read extra skill files.
+Stage path: `investigate`. Gate: Cite inspected evidence.
+Run stage commands with `$STAGE` (the `stage.sh` beside `route`: `.claude/skills/route/stage.sh` or `.agents/skills/route/stage.sh`) from the repo root. Follow harness decisions without repeat approvals. If tracking is inactive, report results directly. Do not read extra skill files.
 
 ## Rules
 1. Start: `"$STAGE" start --size Question investigate`.

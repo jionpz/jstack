@@ -17,7 +17,7 @@ from stage_table import StageTableError, parse_stage_table, stage_tiers  # noqa:
 ROUTE_PATH, STAGES_PATH = Path("src/flow/skills/route/SKILL.md"), Path("src/flow/skills/route/stages.md")
 EXECUTE_PATH, PLAN_PATH, ADVISORY_PLAN_PATH = Path("src/managed/investigate.md"), Path("src/managed/plan.md"), Path("src/managed/plan-advisory.md")
 TOOL_POLICY_PATH = Path("src/flow/skills/route/tool-policy.json")
-MUST_STOP_TEXT = "must-stop 守卫已停用。命令权限由 harness 的权限设置与资源侧共同管理；破坏性、不可逆或跨边界的动作仍须用户确认。"
+MUST_STOP_TEXT = "must-stop 守卫已停用。权限与审批由 launcher、harness 和资源侧管理。"
 TICKET_SIZES_V1, TICKET_SIZES_V2, ROUTE_SIZES = ("XS", "S"), ("XS", "S", "M"), ("XS", "S", "M", "L", "XL")
 PROTOCOL_VERSIONS, PLANNING_CONTRACTS, COMPLETION_TARGETS = ("1.0", "2.0"), ("strict", "advisory"), ("branch_ready", "pr_ready", "merged")
 DIRECT_SINGLE_TICKET_SIZES = ("XS", "S")

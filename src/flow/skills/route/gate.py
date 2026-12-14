@@ -19,7 +19,6 @@ def _run_verify(state_path: Path, rdir: Path | None, vreq: bool, mode: str, need
     if rdir is None or not needed: return contract.NO_COMMAND, ""
     try:
         sdir = state_path.parent.resolve()
-        if mode == "stop": return contract.run_verify_stop(rdir, sessions_dir=sdir, verify_required=vreq, binding=binding)
         return contract.run_verify(rdir, sessions_dir=sdir, mode=mode, verify_required=vreq, binding=binding)[:2]
     except (AttributeError, OSError, ValueError, contract.ContractError, subprocess.SubprocessError) as exc:
         return 1, f"无法完成配置的验证命令：{exc}"
@@ -33,6 +32,9 @@ def _compute_recovery(ok: bool, path: list[str], stage: str, paused: bool, evide
     if evidence_status == "running": return ["stage.sh verify"], {"kind": "external_wait", "hint": "验证命令正在运行，等待完成", "commands": ["stage.sh verify"]}
     hard = {"STATE_CORRUPT", "TREE_HASH_FAILED", "CONTRACT_TAMPERED", "SCOPE_VIOLATION", "VERIFY_CONFIG_ERROR", "VERIFY_REQUIRED_MISSING_COMMAND", "RECEIPT_CORRUPT", "RECEIPT_BAD_SIGNATURE"}
     if any(c in hard for c in codes): return ["stage.sh show"], {"kind": "human_decision", "hint": missing[0] if missing else "状态或契约异常，需人工核查", "commands": ["stage.sh show"]}
+    if "EXTRA_CHECK_FAILED" in codes:
+        cmds = ["stage.sh verify --retry -- <命令>"]
+        return cmds, {"kind": "auto_recover", "hint": "重新执行失败的追加检查", "commands": cmds}
     if evidence_status == "failed":
         cmds = ["stage.sh enter execute", "stage.sh verify --retry"]
         return cmds, {"kind": "auto_recover", "hint": "验证失败：修复代码后回 execute，或瞬态失败重试 verify --retry", "commands": cmds}
@@ -58,7 +60,7 @@ def _compute_recovery(ok: bool, path: list[str], stage: str, paused: bool, evide
     return legal, {"kind": "none", "hint": "", "commands": legal}
 def _projection(ok: bool, missing: list[str], stage: str | None, path: list[str], changed: bool, asks: list[str], *, evidence_status: str, codes: list[str], ci_status: str, legal_next: list[str], recovery: dict[str, object], tree_error: str | None = None, current_tree: str = "") -> dict[str, object]:
     return {
-        "ok": ok, "missing": missing, "stage": stage, "path": path, "changed": changed, "paused": bool(asks), "asks": asks,
+        "ok": ok and not asks, "missing": [*asks, *missing], "stage": stage, "path": path, "changed": changed, "paused": bool(asks), "asks": asks,
         "projection_version": "1.0", "evidence_status": evidence_status, "reason_codes": list(dict.fromkeys(codes)),
         "ci_status": ci_status, "legal_next": legal_next, "recovery": recovery, "tree_error": tree_error, "current_tree": current_tree or None,
     }
@@ -115,7 +117,7 @@ def evaluate_snapshot(state_path: Path, data: dict, *, mode: str, fallback_repo:
     evidence_status, has_receipt = ("unknown" if tree_error else "valid"), False
     if "verify" in path:
         rdir, vreq, verr = _verify_repo(data, fb)
-        has_receipt = _needs_receipt_check(rdir, vreq, lock_data)
+        has_receipt = _needs_receipt_check(rdir, vreq, lock_data) or bool(data.get("explicit_check"))
         if contract_err: evidence_status = "failed"
         elif verr: evidence_status = "failed"; block("VERIFY_CONFIG_ERROR", verr)
         elif mode == "readonly":
@@ -157,10 +159,15 @@ def evaluate_snapshot(state_path: Path, data: dict, *, mode: str, fallback_repo:
                     block("VERIFY_EVIDENCE_MISSING", 'verify 缺少本阶段的验证结果：先 enter verify，再 evidence "<命令> -> <结果>"')
                     if evidence_status == "valid": evidence_status = "unverified"
             else:
-                is_pend = v_out.strip() == contract.PENDING
-                evidence_status = "running" if is_pend else "failed"
+                evidence_status = "failed"
                 for line in [ln for ln in v_out.splitlines() if ln] or ["配置的验证命令未能完成"]:
-                    block("VERIFY_RUNNING" if is_pend else "VERIFY_FAILED", line)
+                    block("VERIFY_FAILED", line)
+        failures = data.get("failed_checks") or {}
+        if not isinstance(failures, dict):
+            block("STATE_CORRUPT", "追加检查记录格式错误")
+        elif current_tree and current_tree in failures.values():
+            evidence_status = "failed"
+            block("EXTRA_CHECK_FAILED", "当前版本仍有失败的追加检查，请对原命令执行 verify --retry -- <命令>")
     if "review" in path:
         if trees.get("review") and current_tree and trees["review"] != current_tree:
             block("REVIEW_STALE", "review 结论已过期：审查后代码有改动，重新 enter review 并记录 review complete")
@@ -198,7 +205,7 @@ def evaluate_snapshot(state_path: Path, data: dict, *, mode: str, fallback_repo:
     return dict(_projection(ok, missing, stage, path, changed, asks, evidence_status=evidence_status, codes=codes, ci_status=ci_status, legal_next=legal, recovery=rec, tree_error=tree_error, current_tree=current_tree), blockers=blockers)
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="gate.py"); cp = p.add_subparsers(dest="cmd", required=True).add_parser("check")
-    cp.add_argument("state_file", type=Path); cp.add_argument("--mode", default="wait", choices=("readonly", "wait", "stop", "retry"))
+    cp.add_argument("state_file", type=Path); cp.add_argument("--mode", default="wait", choices=("readonly", "wait", "retry"))
     cp.add_argument("--repo", default=""); cp.add_argument("--json", action="store_true"); cp.add_argument("--exit-status", action="store_true")
     args = p.parse_args(argv); res = evaluate_gate(args.state_file, mode=args.mode, fallback_repo=Path(args.repo) if args.repo else Path.cwd())
     if args.json: print(json.dumps(res, ensure_ascii=False))

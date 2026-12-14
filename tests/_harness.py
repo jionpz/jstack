@@ -22,7 +22,6 @@ PROJECT_INSTALL = REPO / "scripts/project-install.py"
 STAGE_SH = FLOW_BUILT / "skills/route/stage.sh"
 LOCATE_SH = FLOW_BUILT / "skills/route/locate.sh"
 PROMPT_SH = FLOW_BUILT / "hooks/prompt.sh"
-STOP_SH = FLOW_BUILT / "hooks/stop.sh"
 
 
 def bash_exe() -> str:

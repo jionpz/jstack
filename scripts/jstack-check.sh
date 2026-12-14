@@ -157,7 +157,7 @@ check_static_artifacts() {
 			if grep -q '"hooks"[[:space:]]*:' "$OUT/.cursor-plugin/plugin.json"; then
 				hooks_rel=$(json_get hooks "$OUT/.cursor-plugin/plugin.json")
 				if [ ! -f "$OUT/$hooks_rel" ]; then hits="${hits:+$hits, }hooks 文件不存在"
-				elif ! jq -e '(.version == 1) and (.hooks | has("beforeShellExecution") or has("preToolUse") | not) and ((.hooks.beforeSubmitPrompt // []) | length == 1) and ((.hooks.stop // []) | length == 1)' "$OUT/$hooks_rel" >/dev/null 2>&1; then
+				elif ! jq -e '(.version == 1) and (.hooks | keys == ["beforeSubmitPrompt"]) and (.hooks.beforeSubmitPrompt | length == 1)' "$OUT/$hooks_rel" >/dev/null 2>&1; then
 					hits="${hits:+$hits, }hooks 事件不完整"
 				fi
 			fi
@@ -178,7 +178,7 @@ check_static_artifacts() {
 		grep -qF '"./plugins/flow/extensions/pi.ts"' "$ROOT/package.json" || hits="${hits:+$hits, }plugins/flow/extensions/pi.ts 未列出"
 		for rel in pi.ts omp.ts common.ts; do [ -f "$ROOT/plugins/flow/extensions/$rel" ] || hits="${hits:+$hits, }extensions/$rel 不存在"; done
 	fi
-	[ -z "$hits" ] && say "✓ Pi package manifest 暴露了三个插件的 skills 和 flow 的门禁扩展" || { say "✗ Pi package manifest 不完整：${hits}"; rc=1; }
+	[ -z "$hits" ] && say "✓ Pi package manifest 暴露了三个插件的 skills 和 flow 的提示扩展" || { say "✗ Pi package manifest 不完整：${hits}"; rc=1; }
 	check_flow_tree_sync "$ROOT" || rc=1
 	return "$rc"
 }

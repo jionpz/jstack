@@ -2,7 +2,7 @@
 """Event-sourced JSONL ledger and JSON session state CLI for jstack."""
 from __future__ import annotations
 
-import json, os, re, secrets, subprocess, sys, time
+import hashlib, json, os, re, secrets, subprocess, sys, time
 from contextlib import ExitStack
 from datetime import datetime, timezone
 from pathlib import Path
@@ -125,6 +125,7 @@ def _demote_prior(data: dict[str, object], *, keep_execute: bool = False) -> Non
     old_trees = {k: v for k, v in trees.items() if k != "start" and v}
     if old_ev or rev.get("findings") or rev.get("resolutions") or rev.get("complete") or land.get("commit") or land.get("prs") or old_trees:
         prior.append({"evidence": old_ev, "review": rev, "land": land, "trees": old_trees})
+    data.pop("explicit_check", None)
     data["evidence"], data["review"], data["land"] = kept, {"findings": {}, "resolutions": {}, "complete": ""}, {"commit": "", "prs": []}
     data["trees"] = {"start": trees["start"]} if trees.get("start") else {}
 def _mutate(sf: Path, sdir: Path, actor: str | None, fn) -> int:
@@ -213,6 +214,7 @@ def _cmd_enter(args: list[str], sf: Path, sdir: Path) -> int:
         if ticket:
             tk = re.sub(r"[\r\n]", " ", ticket)
             tks = [str(t) for t in (d.get("tickets") or [])] if isinstance(d.get("tickets"), list) else []
+            if tk != d.get("ticket"): d.pop("failed_checks", None)
             if tk not in tks: tks.append(tk)
             d["tickets"], d["ticket"], d["ticket_explicit"] = tks, tk, True
         if sname == "execute": _demote_prior(d)
@@ -280,10 +282,30 @@ def _cmd_verify(args: list[str], sf: Path, *, receipt_alias: bool = False, run_i
                 finally:
                     if cur != original: _write_state(sf, cur)
                 vreq = bool(cur.get("verify_required"))
+        if extra:
+            with config.locked(sf.with_name(sf.name + ".lock")):
+                cur = current()
+                if not cur.get("explicit_check"):
+                    cur["explicit_check"] = True
+                    _write_state(sf, cur)
         rc, msg, receipt = contract.run_verify(resolved, extra_commands=extra, sessions_dir=sf.parent.resolve(), mode=mode, verify_required=vreq, binding=binding, _expected=expected)
         if rc == 0:
             cur = current()
             if binding: contract.check_task_receipt_policy(cur, receipt)
+        if extra and receipt and (rc == 0 or receipt.get("cmd") == extra[0]):
+            with config.locked(sf.with_name(sf.name + ".lock")):
+                cur = current()
+                key = hashlib.sha256(extra[0].encode()).hexdigest()
+                failures = cur.setdefault("failed_checks", {})
+                if not isinstance(failures, dict):
+                    raise LedgerError("追加检查记录格式错误", kind="STATE_CORRUPT")
+                if rc == 0:
+                    failures.pop(key, None)
+                else:
+                    failures[key] = receipt["treeSha"]
+                if not failures:
+                    cur.pop("failed_checks")
+                _write_state(sf, cur)
     except (AttributeError, OSError, ValueError, contract.ContractError, subprocess.SubprocessError) as err: raise LedgerError(f"无法完成配置的验证命令：{err}") from None
     if rc == 0: print(msg or "jstack: 配置的验证命令通过"); return 0
     if rc == contract.NO_COMMAND: raise LedgerError("仓库没有配置 verify.command")
@@ -352,6 +374,8 @@ def _cmd_land(args: list[str], sf: Path, sdir: Path, actor: str | None) -> int:
             lower = val.lower()
             if config.git(repo, "rev-parse", "--verify", lower) != (0, lower): raise LedgerError("commit 要写完整的提交 SHA，用 git rev-parse HEAD 取")
             if config.git(repo, "merge-base", "--is-ancestor", lower, "HEAD")[0] != 0: raise LedgerError(f"commit {val} 不在当前 HEAD 的历史里，无法作为本次落地凭据")
+            if str(land.get("commit") or "").lower() != lower:
+                land["prs"] = []
             land["commit"], ev, pay = val, "commit", {"commit": val}
         elif kind == "pr":
             if not PR_URL_RE.match(val): raise LedgerError("PR URL 应指向 pull 或 merge_requests")
@@ -394,7 +418,7 @@ def _cmd_end(args: list[str], sf: Path, sdir: Path) -> int:
     lock_path, run_id, has_report = sf.with_name(sf.name + ".lock"), "-", False
     with config.locked(lock_path):
         d = _need_state(sf)
-        res = gate.evaluate_gate(sf, mode="wait", fallback_repo=Path(os.environ.get("JSTACK_REPO") or os.getcwd()))
+        res = gate.evaluate_gate(sf, mode="readonly", fallback_repo=Path(os.environ.get("JSTACK_REPO") or os.getcwd()))
         if not res["ok"]: raise LedgerError("阶段未完成，不能清除记录：" + "\n".join(str(m) for m in res["missing"]))  # type: ignore[index]
         report_text = (sys.stdin.read() if report_file == "-" else (Path(report_file).read_text(encoding="utf-8", errors="replace") if Path(report_file).is_file() else None)) if report_file else None
         if report_file and report_text is None: raise LedgerError(f"运行摘要文件不存在：{report_file}")
