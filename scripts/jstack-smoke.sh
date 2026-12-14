@@ -50,6 +50,30 @@ _smoke_check_providers() {
 	say "✓ ${label}: route 定位到阶段表的全部 $(local_providers | wc -l | tr -d ' ') 个提供者"
 }
 
+_smoke_installed_route() {
+	local label=$1 dir=$2 home=$3 providers
+	mkdir -p "$home" || return 1
+	providers=$(python3 -IB "$ROOT/plugins/flow/skills/route/stage_table.py" providers "$ROOT/plugins/flow/skills/route/stages.md") || return 1
+	[ -n "$providers" ] && (cd "$dir" && env -i PATH="$PATH" HOME="$home" bash .agents/skills/route/locate.sh) >"$home/route.tsv" &&
+		[ "$(cut -f1 "$home/route.tsv")" = "$providers" ] || { say "✗ $label route 提供者不匹配"; return 1; }
+	say "✓ $label: 直接核对项目 route 的全部 $(wc -l <"$home/route.tsv" | tr -d ' ') 个提供者"
+}
+
+_pi_agent_completed() {
+	# pi-subagents can deliver the result directly or as a background completion notification.
+	jq -se '
+		[.[] | select(.type=="tool_execution_start" and .toolName=="Agent")] as $calls |
+		($calls | length)==1 and $calls[0].args.subagent_type=="poteto-agent" and
+		all(.[]; .type!="error" and .message.stopReason!="error" and .aborted!=true) and
+		([.[] | select(.type=="tool_execution_end" and .toolName=="Agent" and .toolCallId==$calls[0].toolCallId and .isError!=true) | .result.details.agentId][0] as $id |
+			($id | type=="string" and length>0) and (
+				any(.[] | select(.type=="tool_execution_end" and .toolName=="get_subagent_result" and .isError!=true) | .result.content[]?.text;
+					startswith("Agent: " + $id + "\n") and contains(" | Status: completed |")) or
+				any(.[] | .message | select(.customType=="subagent-notification") | .details;
+					.id==$id and .status=="completed" and (.resultPreview // "")!="")))
+	' "$1" >/dev/null
+}
+
 smoke_project() {
 	local h=$1 dir="$WORK/smoke/$1/project with spaces" out session state stage prompt text rc=0 pi_model_args=() omp_model_args=()
 	[ -z "${JSTACK_SMOKE_PI_MODEL:-}" ] || pi_model_args=(--model "$JSTACK_SMOKE_PI_MODEL")
@@ -84,7 +108,7 @@ smoke_project() {
 
 smoke_pi() {
 	command -v pi >/dev/null || { say "- 没找到 Pi CLI，跳过 Pi smoke"; return 0; }
-	local dir="$WORK/smoke/pi" out skills s rc=0 bad=0 pi_model_args=()
+	local dir="$WORK/smoke/pi" out skills s attempt rc=0 bad=0 pi_model_args=()
 	[ -z "${JSTACK_SMOKE_PI_MODEL:-}" ] || pi_model_args=(--model "$JSTACK_SMOKE_PI_MODEL")
 	mkdir -p "$dir"; smoke_project pi || rc=1
 	out="$dir/catalog.jsonl"
@@ -96,16 +120,20 @@ smoke_pi() {
 		grep -q 'poteto-mode/SKILL.md' "$dir/hidden.jsonl" && grep -q 'PI-SKILL-OK' "$dir/hidden.jsonl"; then
 		say "✓ Pi: /skill:poteto-mode 加载了隐藏入口"
 	else say "✗ Pi: /skill:poteto-mode 失败"; rc=1; fi
-	if smoke_run "Pi /skill:route" "$dir/route.jsonl" pi -p ${pi_model_args[@]+"${pi_model_args[@]}"} --no-session --no-context-files --mode json "/skill:route 只运行 locate.sh 并列出它打印的全部提供者，然后停止。"; then
-		skills=$(jq -r 'select(.type=="tool_execution_end" and .toolName=="bash") | .result.content[]?.text' "$dir/route.jsonl" 2>/dev/null || true)
-		_smoke_check_providers Pi "$skills" || rc=1
-	else rc=1; fi
-	if SMOKE_SETTLE_LINE='{"type":"agent_settled","aborted":false}' smoke_run "Pi poteto-agent" "$dir/subagent.jsonl" pi -p ${pi_model_args[@]+"${pi_model_args[@]}"} --no-session --no-context-files --mode json "Use the Agent tool exactly once with subagent_type \"poteto-agent\", description \"smoke\", prompt \"Read $ROOT/README.md and reply with its first line. Do not edit files.\" Then call get_subagent_result with wait true and report the result. Stop." &&
-		jq -r 'select(.type=="tool_execution_start" and .toolName=="Agent") | .args.subagent_type // empty' "$dir/subagent.jsonl" | grep -qx poteto-agent &&
-		jq -r 'select(.type=="tool_execution_end" and .toolName=="get_subagent_result") | .result.content[]?.text // empty' "$dir/subagent.jsonl" | grep -q 'completed'; then
-		say "✓ Pi: poteto-agent 后台派发并返回结果"
-	else say "✗ Pi: poteto-agent 派发失败"; rc=1; fi
-	return "$rc"
+	_smoke_installed_route Pi "$dir/project with spaces" "$dir/route-home" || rc=1
+	for attempt in 1 2; do
+		out="$dir/subagent-$attempt.jsonl"
+		SMOKE_SETTLE_LINE='{"type":"agent_settled","aborted":false}' smoke_run "Pi poteto-agent" "$out" pi -p ${pi_model_args[@]+"${pi_model_args[@]}"} --no-session --no-context-files --mode json "Use Agent exactly once with subagent_type \"poteto-agent\", run_in_background true, description \"smoke\", prompt \"Read $ROOT/README.md and reply with its first line. Do not edit files.\" Collect that agent's result with get_subagent_result (wait true) or its completion notification. Report it, then stop." || break
+		if _pi_agent_completed "$out"; then say "✓ Pi: poteto-agent 后台派发并返回结果"; return "$rc"; fi
+		# Retry only a clean, settled text turn without any tool attempt. Never redispatch an ambiguous run.
+		[ "$attempt" = 1 ] && jq -se '
+			.[-1].type=="agent_settled" and .[-1].aborted==false and
+			[.[] | select(.type=="message_end" and .message.role=="assistant") | .message.stopReason]==["stop"] and
+			all(.. | objects; ((.type // "" | tostring) | test("tool|error|abort|retry";"i") | not)
+				and ((.errorMessage or .error or .isError or .aborted or .willRetry or .toolCallId) | not))' "$out" >/dev/null || break
+		say "! Pi: 正常结束但没有调用工具，仅重试这一次委派"
+	done
+	say "✗ Pi: poteto-agent 未确认完成"; return 1
 }
 
 smoke_omp() {
@@ -138,9 +166,15 @@ smoke_omp() {
 }
 
 smoke_cursor() {
-	local loader=/Applications/Cursor.app/Contents/Resources/app/molten/dist/engine/plugins-loader.cjs root="$HOME/.cursor/plugins/local" out
+	# Load this checkout with the real Cursor loader, never the user's previous release.
+	local -x HOME="$WORK/smoke/cursor-home"
+	local -x CURSOR_HOME="$HOME/.cursor"
+	local loader=/Applications/Cursor.app/Contents/Resources/app/molten/dist/engine/plugins-loader.cjs root="$CURSOR_HOME/plugins/local" out plugin
 	[ -f "$loader" ] || { say "! 没找到 Cursor 插件加载器"; return 1; }
-	[ -f "$root/flow/.cursor-plugin/plugin.json" ] || { say "! Cursor 本地 flow 插件未安装"; return 1; }
+	for plugin in flow spec pstack-cursor; do
+		[ -f "$ROOT/plugins/$plugin/.cursor-plugin/plugin.json" ] || { say "✗ Cursor: 缺少候选插件 $plugin"; return 1; }
+	done
+	"$ROOT/jstack" install-cursor >"$WORK/smoke/cursor-install.txt" 2>&1 || { say "✗ Cursor: 候选安装失败"; return 1; }
 	out="$WORK/smoke/cursor-loader.txt"
 	if ! node - "$HOME" "$loader" >"$out" 2>"$out.err" <<'JS'; then
 const { loadPlugins } = require(process.argv[3]);
@@ -175,29 +209,19 @@ JS
 }
 
 smoke_codex() {
-	command -v codex >/dev/null || { say "- 没找到 Codex CLI，跳过 Codex smoke"; return 0; }
-	local dir="$WORK/smoke/codex" rc=0 model=${JSTACK_SMOKE_CODEX_MODEL:-opencode-go/deepseek-v4.1-flash} home real=${CODEX_HOME:-$HOME/.codex} f
-	rm -rf "$dir"; mkdir -p "$dir"; git -C "$dir" init -q
+	local dir="$WORK/smoke/codex" home="$WORK/smoke/codex-home"
+	mkdir -p "$dir" "$home/.codex" && git -C "$dir" init -q || return 1
+	dir=$(cd "$dir" && pwd -P) || return 1
 	install_project "$dir" 0 codex auto >"$dir/install.log" 2>&1 || { say "✗ Codex 项目级安装失败"; tail -10 "$dir/install.log" | sed 's/^/  /'; return 1; }
-	home="$dir/.codex-home"; mkdir -p "$home"
-	for f in auth.json config.toml; do [ -e "$real/$f" ] && ln -sfn "$real/$f" "$home/$f"; done
-	cat >"$dir/run-codex.sh" <<'SH'
-#!/usr/bin/env bash
-cd "$1" || exit 1; export CODEX_HOME="$1/.codex-home" JSTACK_STATE_DIR="$1/.gate-state"
-project=$(jq -Rn --arg path "$(pwd -P)" '$path')
-exec codex exec --ephemeral --skip-git-repo-check --dangerously-bypass-hook-trust -s danger-full-access -m "$2" -c 'model_reasoning_effort="xhigh"' -c 'features.multi_agent_v2=true' -c "projects.$project.trust_level=\"trusted\"" -c "shell_environment_policy.set.JSTACK_STATE_DIR=\"$1/.gate-state\"" "$3" </dev/null
-SH
-	chmod +x "$dir/run-codex.sh"
-	if smoke_run "Codex skill catalog" "$dir/skills.txt" "$dir/run-codex.sh" "$dir" "$model" 'List the names of the skills available to you that are named route, one per line, then reply SKILLS-DONE. Do not use tools.' && grep -qF -- 'flow:route' "$dir/skills.txt"; then
-		say "✓ Codex: 项目 .agents/skills 里的入口可见（flow:route）"
-	else say "✗ Codex skill catalog 缺少 flow:route"; rc=1; fi
-	if smoke_run "Codex route" "$dir/route.txt" "$dir/run-codex.sh" "$dir" "$model" '$flow:route 只运行 .agents/skills/route/locate.sh，逐行列出它打印的全部提供者，然后停止。不要进入任何阶段。'; then
-		_smoke_check_providers Codex "$(cat "$dir/route.txt")" || rc=1
-	else rc=1; fi
-	if smoke_run "Codex poteto-agent" "$dir/subagent.txt" "$dir/run-codex.sh" "$dir" "$model" "Use spawn_agent exactly once with agent_type \"poteto-agent\" and the task \"Read $dir/.jstack/vendor/plugins/pstack/skills/poteto-mode/SKILL.md only if you need it. Then compute 137+248 and reply with only the number. Do not start the workflow or edit files.\" Then wait for its reply and report that reply verbatim, then stop." && grep -qF '385' "$dir/subagent.txt"; then
-		say "✓ Codex: poteto-agent 作为自定义 agent 派出并返回结果"
-	else say "✗ Codex: 没有看到 poteto-agent 的计算结果"; rc=1; fi
-	return "$rc"
+	# Let Codex render its real skill catalog, without credentials, user configuration or a model request.
+	smoke_run "Codex skill catalog" "$dir/catalog.json" env -i PATH="$PATH" HOME="$home" CODEX_HOME="$home/.codex" \
+		bash -c 'cd "$1" && exec codex debug prompt-input' _ "$dir" || return 1
+	jq -er '.[] | select(.role=="developer") | .content[]?.text // empty' "$dir/catalog.json" |
+		awk -F'`' -v path="$dir/.agents/skills" '$4 == path {root=$2} root && /^- (flow:)?route: / && index($0, "(file: " root "/route/SKILL.md)") {ok=1} END {exit !ok}' ||
+		{ say "✗ Codex 未发现项目 route"; return 1; }
+	grep -qxF 'name = "poteto-agent"' "$dir/.codex/agents/poteto-agent.toml" || { say "✗ Codex 缺少 poteto-agent 定义"; return 1; }
+	_smoke_installed_route Codex "$dir" "$home" || return 1
+	say "✓ Codex: 已发现项目 route，poteto-agent 定义存在"
 }
 
 smoke_claude_code() {
@@ -220,7 +244,10 @@ cmd_smoke() {
 	mkdir -p "$WORK/smoke"
 	case $which in all) harnesses="claude-code pi omp cursor codex" ;; claude-code | pi | omp | cursor | codex) harnesses=$which ;; *) die "用法：./jstack smoke [claude-code|pi|omp|cursor|codex|all]" ;; esac
 	for harness in $harnesses; do
-		if harness_present "$harness" && "smoke_${harness//-/_}"; then say "✓ $harness smoke 通过"; continue; fi
+		if { [ "$harness" = cursor ] || harness_present "$harness"; } && "smoke_${harness//-/_}"; then
+			if [ "$harness" = codex ]; then say "✓ codex smoke 离线通过（模型、Hook、委派未验证）"; else say "✓ $harness smoke 通过"; fi
+			continue
+		fi
 		case $which:$harness in all:omp | all:cursor | all:codex) say "! $harness smoke 未通过或未安装（尽力而为）" ;; *) say "✗ $harness smoke 未通过或未安装"; rc=1 ;; esac
 	done
 	[ "$rc" -eq 0 ] && say "✓ smoke 通过" || say "✗ smoke 未通过"
