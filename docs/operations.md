@@ -10,6 +10,8 @@
 
 **诊断顺序**：先确认 Actions 最新非 cancelled/queued 运行；定位第一条 `✗` 并用对应子测试单独复现；本地运行 `./jstack eval --selftest <任务>` 验证单题自检。
 
+`JSTACK_CHECK_TIMING=1 ./jstack check`（CI 已开启）仅向 stderr 追加 `jstack-check-phase` 的 unittest 耗时（整秒）和退出码，以及 `jstack-check-test` 最慢 10 个 unittest 用例（毫秒）。用例耗时不包含发现或类/模块级 fixture；默认不追加，检查顺序和失败判定不变。
+
 ## AI 调用 CLI 的配对评测
 
 `./jstack eval cli-usability --repo OWNER/REPO --pr 190 191 --samples 4 --provider PROVIDER --model MODEL` 需要已配置的 Pi 模型、可读取该仓库的 `gh` 及已合并的 PR 编号。每组用同一模型分别从两端的根帮助出发，最多调用五次，目标是在一个 JSON 中取得同一 PR 的 URL 和完整 head SHA。JStack 读取临时工作树中经 `land` 核实的交付记录，`gh` 读取 GitHub；评测前后核对这两个字段。该任务衡量发现和构参，不衡量网络延迟或远端 CI。
@@ -31,7 +33,7 @@
 
 ## 正式发布、升级与回滚
 
-1. **发布（仅干净 `main`）**：`./jstack release --check` 跑通完整 `./jstack check --smoke` 后，运行 `./jstack release --publish` 发布 `vX.Y.Z` GitHub Release（`vX.Y.Z` tag 永不移动或覆盖）。
+1. **发布（仅干净 `main`）**：已获发布授权时，直接运行 `./jstack release --publish`，由它执行完整 `./jstack check --smoke` 并发布 `vX.Y.Z` GitHub Release；它仍要求精确的 main HEAD 通过 CI，且永不移动或覆盖 tag。仅需预览时运行 `./jstack release --check`（不发布；不会替代后续发布的检查）。
 2. **检查可用更新**：`./jstack doctor --updates --repo <项目>` 只读比对项目 lock 的提交与远端最新稳定 Release（显式联网，`prompt` hook 不联网；限流时自动复用本机 `gh`）。
 3. **升级项目**：从官方 tag 检出（`git checkout --detach vX.Y.Z`），在旧 checkout 或新版本中先运行 `./jstack refresh --dry-run --repo <项目>` 预览，再执行 `./jstack refresh --repo <项目>` 与 `./jstack doctor --repo <项目>` 并提交目标仓 diff。新接入团队项目先按 [ADR-0006](adr/0006-project-level-install.md) 与 CAS 模式初始化（用户级渠道另用原生插件市场更新）。
 4. **本仓 dogfood**：本仓与用户默认路径一致使用 `--vendor-mode cas`，`.jstack/vendor` 不入库；克隆或新建 worktree 后先运行 `./jstack hydrate --repo .`（CI 在 `./jstack check` 前同样执行），缺失 vendor 时 check 直接失败而非跳过。

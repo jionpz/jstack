@@ -75,3 +75,5 @@ jobs:
         run: ./jstack hydrate --repo .
 
       - run: ./jstack check
+        env:
+          JSTACK_CHECK_TIMING: '1'

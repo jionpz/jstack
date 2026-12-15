@@ -1,6 +1,17 @@
 # shellcheck shell=bash
 # jstack 静态一致性、预算与仓内体积门禁模块（由 jstack check 加载；行为测试见 tests/test_*.py）。
 
+check_unittest() {
+	local runner=(-m unittest) started=$SECONDS status=0
+	[ "${JSTACK_CHECK_TIMING:-}" != 1 ] || runner=("$ROOT/scripts/check-unittest.py" "$WORK/unittest-times")
+	python3 -I -B "${runner[@]}" discover -s "$ROOT/tests" -p 'test_*.py' >"$WORK/t" 2>&1 || status=$?
+	if [ "${JSTACK_CHECK_TIMING:-}" = 1 ]; then
+		[ ! -f "$WORK/unittest-times" ] || cat "$WORK/unittest-times" >&2 || :
+		printf 'jstack-check-phase\tunittest\telapsed_s=%s\texit=%s\n' "$((SECONDS - started))" "$status" >&2 || :
+	fi
+	return "$status"
+}
+
 check_pstack_cursor() {
 	local src="$WORK/check/pstack-cursor-src" out="$WORK/check/pstack-cursor"
 	local rc=0 id kind scope from to n total=0 targets="$WORK/cursor-targets"
