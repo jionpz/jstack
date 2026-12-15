@@ -52,8 +52,10 @@ L/XL/pstack/land/archive 路线。现有交互式 route、命令权限与插件�
 | L | 跨模块或多项功能 | 2..12 |
 | XL | 超过一个会话能承载，或决策仍未明 | 2..20 |
 
-严格模式的 `route_size` 只描述请求本身。协议 1.0（`src/managed/plan.md`）要求规划为
-`XS/S` 节点；2.0 strict（`src/managed/plan-strict-v2.md`）支持 `XS/S/M` 节点。
+严格模式的 `route_size` 只描述请求本身。两版 strict 都直接导出 `src/managed/plan.md` 全文及其 SHA-256。
+Keel 将 `route_rules` 传入规划上下文。导出器在各条 `description` 开头写入包的 `[protocol_version=1.0]`
+或 `[protocol_version=2.0]`，前者要求 `XS/S` 节点，后者支持 `XS/S/M`。计划输出的 `schema_version` 均为 `1.0`。
+版本标记和指令都纳入包摘要。已绑定的工作流继续使用原包和原摘要，只对新任务导出新包。
 `M` 可以规划成一张票，但不能像 `XS/S` 那样跳过规划。两版 planner 都
 输出一个 `JstackRoutePlan` JSON，每张 ticket 都有稳定的 `key` / `ticket_id`、单一
 目标、验收项和仅限仓库相对路径的 `scope_paths`。`depends_on` 只列真正阻塞本 ticket

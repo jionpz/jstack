@@ -18,9 +18,8 @@ from stage_table import StageTableError, parse_stage_table, stage_tiers  # noqa:
 ROUTE_PATH, STAGES_PATH = Path("src/flow/skills/route/SKILL.md"), Path("src/flow/skills/route/stages.md")
 EXECUTE_PATH = Path("src/managed/investigate.md")
 PLANS = {
-    ("1.0", "strict"): Path("src/managed/plan.md"),
-    ("2.0", "strict"): Path("src/managed/plan-strict-v2.md"),
-    ("2.0", "advisory"): Path("src/managed/plan-advisory.md"),
+    "strict": Path("src/managed/plan.md"),
+    "advisory": Path("src/managed/plan-advisory.md"),
 }
 TOOL_POLICY_PATH = Path("src/flow/skills/route/tool-policy.json")
 MUST_STOP_TEXT = "must-stop 守卫已停用。权限与审批由 launcher、harness 和资源侧管理。"
@@ -50,7 +49,7 @@ def read_source(root: Path, relative: Path) -> tuple[str, dict[str, object]]:
     return content, {"path": relative.as_posix(), "sha256": digest_text(content), "bytes": len(content.encode("utf-8"))}
 
 
-def parse_route_rules(route_text: str, stage_path: list[object], *, advisory: bool = False) -> list[dict[str, object]]:
+def parse_route_rules(route_text: str, stage_path: list[object], *, protocol_version: str, advisory: bool) -> list[dict[str, object]]:
     rules: dict[str, dict[str, object]] = {}
     in_sizes = header_seen = False
     for raw_line in route_text.splitlines():
@@ -86,7 +85,11 @@ def parse_route_rules(route_text: str, stage_path: list[object], *, advisory: bo
                     continue
                 raise ExportError(f"route size 重复定义：{size}")
             low, high = (1, 20) if advisory else ROUTE_GRAPH_LIMITS[size]
-            rules[size] = {"size": size, "stage_path": stage_path, "min_tickets": low, "max_tickets": high, "description": f"{signals}；{path}"[:2000]}
+            description = f"{signals}；{path}"
+            if not advisory:
+                # Keel exposes route_rules to the planner but omits the package envelope.
+                description = f"[protocol_version={protocol_version}] {description}"
+            rules[size] = {"size": size, "stage_path": stage_path, "min_tickets": low, "max_tickets": high, "description": description[:2000]}
     if missing := [s for s in ROUTE_SIZES if s not in rules]:
         raise ExportError("route size 表缺少规模：" + ",".join(missing))
     return [rules[s] for s in ROUTE_SIZES]
@@ -254,7 +257,7 @@ def export_route(root: Path, completion_target: str, *, include_stage_tiers: boo
     validate_protocol_and_target(protocol_version, completion_target, planning_contract)
     route, route_m = read_source(root, ROUTE_PATH)
     stages_text, stages_m = read_source(root, STAGES_PATH)
-    plan, plan_m = read_source(root, PLANS[protocol_version, planning_contract])
+    plan, plan_m = read_source(root, PLANS[planning_contract])
     stage_table = parse_stage_table(stages_text, require_tiers=include_stage_tiers)
     tool_policy, policy_m = build_tool_policy(root, stage_table)
     archive = stage_table.get("archive")
@@ -267,7 +270,9 @@ def export_route(root: Path, completion_target: str, *, include_stage_tiers: boo
     stage_templates = managed_stages(root, stage_table, sources)
     pkg: dict[str, object] = {
         "protocol_version": protocol_version, "workflow_id": "jstack", "mode": "route", "source_commit": source_commit(root),
-        "completion_target": completion_target, "route_rules": parse_route_rules(route, [s["stage"] for s in stage_templates], advisory=planning_contract == "advisory"),
+        "completion_target": completion_target,
+        "route_rules": parse_route_rules(route, [s["stage"] for s in stage_templates],
+                                         protocol_version=protocol_version, advisory=planning_contract == "advisory"),
         "stage_templates": stage_templates, "instructions": {"route": route, "stages": stages_text, "plan": plan, "must_stop": MUST_STOP_TEXT},
         "tool_policy": tool_policy, "must_stop": {"content": MUST_STOP_TEXT, "actions": [], "content_digest": digest_text(MUST_STOP_TEXT)},
         "archive_gate": archive_gate, "sources": sources,

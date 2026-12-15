@@ -26,7 +26,8 @@
   2. **普通问候**：新会话发「你好」，不应加载 `route` 或创建状态记录。
   3. **阶段提示**：执行 `stage.sh start execute,verify` 后结束回合，确认没有强制续跑。下一轮检查阶段提示和未完成状态。可用 Node 24 执行 `node evals/harness-ablation.mjs` 重放历史对照，需本地包含基线提交 7eaf646。
   4. **Pi 委派**：缺委派工具时直接验证并标注 `direct`。带 `--with-pi-recommended` 的项目通过 `Agent` 验证独立上下文。
-  - Cursor IDE / Codex CLI 交互排查：`./jstack install-cursor` 验证 `~/.cursor/plugins/local/{pstack,spec,flow}` 为普通目录（非符号链接）且 `pstack` 含 `is_background: true`；Codex 查看 `~/.codex/config.toml` 中 `[hooks.state]` 信任状态。用 `./jstack runs --repo "$clone" --json` 核对状态记录。
+  5. **Codex 交互验收**：在隔离的普通项目上，保留一个无关 Hook，从旧版安装开始，先预览再连续刷新两次。核对预览零写入、两次结果相同、用户 Hook 保留。用已登录的 Codex 打开项目，由用户在原生界面核准信任。在 `/hooks` 核对项目 `UserPromptSubmit` 已启用且 JStack 的 Stop 已清退。实际发送开发请求，检查阶段提示。暂停后在下一轮用 `./jstack runs --repo "$clone" --json` 核对同一运行 ID 和阶段。显式 `verify` 前检查命令调用次数应为零，完成后核对回执、提交和远端 CI。跳过信任或仅离线发现入口时保留待验状态。
+  - Cursor IDE 排查：`./jstack install-cursor` 验证 `~/.cursor/plugins/local/{pstack,spec,flow}` 为普通目录（非符号链接）且包含 `is_background: true`。
 
 ## 正式发布、升级与回滚
 

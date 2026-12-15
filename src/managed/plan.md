@@ -29,13 +29,20 @@ quick repository look. Question-only work does not belong in this managed route.
 
 ## Publish the graph
 
-Every ticket must:
+Read the managed protocol from the prefix of `facts.route_rules[].description` for the
+chosen route. The output schema version is `1.0` for both protocols.
+
+- `[protocol_version=1.0]` permits only `XS` or `S` tickets. Split larger units.
+- `[protocol_version=2.0]` permits `XS`, `S` or `M` tickets. Keep a cohesive module as one
+  `M` ticket when appropriate. Only `XS` and `S` requests can skip planning.
+
+Follow the route's `min_tickets` and `max_tickets`. For `XS` and `S` requests the single
+node must match the request size. Every ticket must:
 
 - have a stable `key` unique in this plan;
 - have a stable `ticket_id`; use the tracker issue when one is explicitly present, otherwise
   use a deterministic local id;
-- have `size` set to `XS` or `S`; split a larger unit into dependent tickets instead of
-  publishing an `M`, `L` or `XL` ticket (`jstack managed-export` accepts only XS and S);
+- have a `size` permitted by the managed protocol;
 - have one clear outcome and concrete `acceptance` items;
 - list every blocking ticket in `depends_on`; independent tickets must not depend on each
   other;
