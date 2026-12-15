@@ -107,11 +107,6 @@ def evaluate_snapshot(state_path: Path, data: dict, *, mode: str, fallback_repo:
             contract_err = str(exc); prefix = contract_err.partition(":")[0]
             block(prefix if prefix in ("SCOPE_VIOLATION", "VERIFY_CONFIG_ERROR") else "CONTRACT_TAMPERED", contract_err)
     changed = bool(start_tree and current_tree and start_tree != current_tree)
-    before_execute = stage not in ("verify", "review", "land", "archive") and ("execute" not in path or path.index(stage) < path.index("execute"))
-    if not changed and not contract_err and not tree_error and before_execute and (not state_path.is_file() or config.load_state(state_path) == data):
-        ev_st = "unverified" if "verify" in path else "valid"
-        legal, rec = _compute_recovery(True, path, stage, bool(asks), ev_st, codes, [], False)
-        return dict(_projection(True, [], stage, path, False, asks, evidence_status=ev_st, codes=codes, ci_status="unobserved", legal_next=legal, recovery=rec, current_tree=current_tree), blockers=blockers)
     if tree_error: block("TREE_HASH_FAILED", f"无法计算工作树摘要：{tree_error}")
     ev_stages = {str(e["stage"]) for e in (data.get("evidence") or []) if isinstance(e, dict) and e.get("stage")}  # type: ignore[union-attr]
     evidence_status, has_receipt = ("unknown" if tree_error else "valid"), False

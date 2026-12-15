@@ -32,7 +32,7 @@ On XS/S paths with `execute,verify,land` in a Git checkout (Python 3.9+ and a `r
 
 ## Obligation Tracking, `verify.command`, and `ask`
 
-- Once the working tree differs from `start_tree`, all downstream obligations (`verify`, `review`, `land`, `archive`) apply regardless of moving `stage.sh enter` backward or skipping stages.
+- `end` checks the obligations in the selected path, including during clarification and planning on an unchanged tree. To pause, end the conversation and resume the run later. Investigation-only paths can close directly.
 - `verify` and `review` receipts bind to the working tree snapshot; later code edits invalidate them and require re-running and re-recording.
 - `land commit <SHA>` checks the commit exists in current `HEAD` history; with a remote, `land pr <PR URL>` checks the PR head ref matches `HEAD` and `land commit`.
 - With `verify.command`, run `stage.sh verify` before landing (use `--retry` after transient failure). `status`, `gate`, and `end` read evidence without starting verification. Retry failed extra checks on the same tree with `stage.sh verify --retry -- <original command>`; an unrelated success leaves that failure visible.

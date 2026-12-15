@@ -1340,6 +1340,50 @@ class LedgerAndGatesTests(unittest.TestCase):
         self._stage(r, "s1", "gate", "--json", extra=pe)
         self.assertEqual(len(ctr.read_text().splitlines()), 1)
 
+    def test_unfinished_planning_survives_end_and_resumes(self) -> None:
+        for size, stage, route in (
+            ("M", "clarify", "clarify,execute,verify,review,land,archive"),
+            ("L", "plan", "clarify,plan,execute,verify,review,land,archive"),
+        ):
+            with self.subTest(size=size):
+                repo = self._init_repo(size)
+                if size == "L":
+                    (repo / ".jstack").mkdir()
+                    (repo / ".jstack/config.json").write_text('{"verify":{"command":"touch ../ran"}}')
+                self.assertEqual(self._stage(repo, size, "start", "--size", size, "--ticket", "task", route).returncode, 0)
+                if stage == "plan":
+                    self.assertEqual(self._stage(repo, size, "enter", stage).returncode, 0)
+                state = json.loads(self._stage(repo, size, "status", "--json").stdout)
+                run_id = state["run_id"]
+                view = json.loads(self._run_cli(repo, ["--run", run_id, "status", "--format", "agent-v1"], sid=None).stdout)
+                gate = json.loads(self._stage(repo, size, "gate", "--json").stdout)
+                end = self._stage(repo, size, "end")
+                self.assertEqual((state["ok"], state["evidence_status"], view["data"]["gate"], end.returncode),
+                                 (False, "unverified", "blocked", 1))
+                self.assertFalse(state["asks"] or gate["changed"] or gate["ok"])
+                self.assertFalse(any("stage.sh end" in cmd for cmd in state["legal_next"]))
+                self.assertFalse((self.state_root / "runs.jsonl").exists())
+                self.assertFalse((self.state_root / f"runs/done/{run_id}.jsonl").exists())
+                resumed = self._stage(repo, size + "-next", "resume", run_id, "--from-session", size, "--ticket", "task")
+                self.assertEqual(resumed.returncode, 0, resumed.stderr)
+                current = json.loads(self._stage(repo, size + "-next", "status", "--json").stdout)
+                self.assertEqual((current["active"], current["run_id"], current["stage"]), (True, run_id, stage))
+                self.assertFalse((self.base / "ran").exists())
+
+    def test_no_edits_required_for_investigation_or_verified_result(self) -> None:
+        repo = self._init_repo("no-edits")
+        self.assertEqual(self._stage(repo, "question", "start", "investigate").returncode, 0)
+        self.assertEqual(self._stage(repo, "question", "end").returncode, 0)
+        self.assertEqual(self._stage(repo, "checked", "start", "clarify,execute,verify").returncode, 0)
+        self.assertEqual(self._stage(repo, "checked", "verify", "--", "false").returncode, 1)
+        view = json.loads(self._stage(repo, "checked", "gate", "--json").stdout)
+        self.assertEqual(view["evidence_status"], "failed")
+        self.assertEqual(self._stage(repo, "checked", "end").returncode, 1)
+        self.assertEqual(self._stage(repo, "no-change", "start", "clarify,execute,verify").returncode, 0)
+        self.assertEqual(self._stage(repo, "no-change", "enter", "verify").returncode, 0)
+        self.assertEqual(self._stage(repo, "no-change", "evidence", "Reproduced expected behavior, no change needed").returncode, 0)
+        self.assertEqual(self._stage(repo, "no-change", "end").returncode, 0)
+
     def test_end_reads_evidence_without_launching_or_overwriting_checks(self):
         for configured in (True, False):
             repo = self._init_repo(f"explicit-{configured}")
