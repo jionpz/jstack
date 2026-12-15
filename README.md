@@ -4,7 +4,9 @@
 
 [![CI](https://github.com/jionpz/jstack/actions/workflows/check.yml/badge.svg)](https://github.com/jionpz/jstack/actions/workflows/check.yml)
 
-JStack 是面向 Claude Code、Pi、OMP、Cursor 和 Codex 的软件工程工作流，通过三个插件将需求澄清、拆解、实现、验证、审查、PR-ready 落地与归档串联成结构化阶段（[设计原则：ADR-0002](docs/adr/0002-flow-is-the-product.md)）。普通改动追求少打断的合理默认值；高风险或不可逆操作交由人工确认；有远程仓库时止步于 CI 通过的 **PR-ready**，合并始终由用户决定（[ADR-0007](docs/adr/0007-flow-ends-at-pr-ready.md)）。
+JStack 将不同来源的插件、技能和工作流组合起来，服务个人日常任务和项目开发，支持 Claude Code、Pi、OMP、Cursor 和 Codex。开发时，flow 按任务规模选择阶段和工具，记录进度和验收结果。宿主负责权限、审批和回合结束。中途结束对话后，可以继续上次的任务。远程仓库默认交付到 CI 通过的 **PR-ready**，由用户决定合并。
+
+[工作流设计](docs/adr/0002-flow-is-the-product.md) · [宿主职责与消融实验](docs/adr/0016-harness-boundary.md) · [交付边界](docs/adr/0007-flow-ends-at-pr-ready.md)
 
 ## 快速开始
 
@@ -56,16 +58,16 @@ jstack schema review.resolve    # 查看输入、输出的 JSON Schema 和调用
                            └─ XS / S / M / L / XL ─→ [澄清/规划] ─→ 实现 ─→ 验证(tree receipt) ─→ [审查] ─→ PR-ready ─→ 归档
 ```
 
-- **阶段定义与单跳协议**：真源表在 [`src/flow/skills/route/stages.md`](src/flow/skills/route/stages.md)；`./jstack build` 编译为 5 份自包含快路径协议 `plugins/flow/protocols/*.md`（每份 `≤ 900` Tokens），`Question`/`XS` 可单跳直通、`S`/`M`/`L` 仍强制独立 `flow:verify`，同时保留 `stages.md` 与 `tool-policy.json` 兼容 Keel（[`docs/managed.md`](docs/managed.md)）。
+- **阶段定义与单跳协议**：真源表在 [`src/flow/skills/route/stages.md`](src/flow/skills/route/stages.md)；`./jstack build` 编译为 5 份自包含快路径协议 `plugins/flow/protocols/*.md`（每份 `≤ 900` Tokens），`Question`/`XS` 可单跳直通、`S`/`M`/`L` 优先独立验证，缺少委派工具时直接验收并注明方式，同时保留 `stages.md` 与 `tool-policy.json` 兼容 Keel（[`docs/managed.md`](docs/managed.md)）。
 - **三插件分工**：**flow**（自研阶段控制、门禁、`execute`/`verify`/`review`/`land`/`archive`）、**spec**（`mattpocock/skills` 澄清/建模/拆票）、**pstack**（`poteto-mode` 复杂多任务编排）。
-- **账本与续跑**：运行状态与回执落在用户状态目录，可用 `./jstack runs`、收尾重试 `./jstack report <run-id>` 及跨会话 `stage.sh resume`；工作区改动经单轨 `tree receipt` 绑定验证与 `pre-push` 物理门禁。
+- **账本与续跑**：运行状态与回执落在用户状态目录，可用 `./jstack runs`、收尾重试 `./jstack report <run-id>` 及跨会话 `stage.sh resume`；工作区改动经单轨 `tree receipt` 绑定验证，可选安装 Git `pre-push` 检查。
 
 | 工具 | 用户级安装 / 项目入口 | 任务调用 | 模型、权限与门禁边界 |
 |---|---|---|---|
 | **Claude Code** | `claude plugin` / `.claude/skills` + `.claude/settings.json` | `/flow:route`（项目 `/route`） | [五端能力矩阵](docs/harness.md) |
 | **Pi** | `./jstack install-pi` / `.agents/skills` + `.pi/extensions/` | `/skill:route` | 支持 `--with-pi-recommended` |
 | **OMP** | OMP marketplace / `.agents/skills` + `.omp/extensions/` | `/skill:route` | 尽力而为；需扩展文件生效 |
-| **Cursor** | `./jstack install-cursor` / `.agents/skills` + `.cursor/hooks.json` | `/route` | 尽力而为；`stop` 无末条文本 |
+| **Cursor** | `./jstack install-cursor` / `.agents/skills` + `.cursor/hooks.json` | `/route` | 尽力而为；原生阶段提示 |
 | **Codex** | `codex` marketplace / `.agents/skills` + `.codex/agents/*.toml` | `$flow:route` / `/skills` | 尽力而为；需信任 `.codex/hooks.json` |
 
 ## 开发、验收与文档导航

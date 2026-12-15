@@ -4,7 +4,7 @@
 
 - 无 `--ticket-id`：JT-01 只读调查包；
 - `--route`：JT-04 XS/S/M/L/XL 路线与多 ticket 规划包；
-- `--ticket-id`：JT-02C XS/S 单 ticket 工程包。
+- `--ticket-id`：JT-02C 单 ticket 工程包，允许的规模由协议版本和规划契约决定。
 
 ```bash
 ./jstack managed-export > /tmp/jstack-investigation.json
@@ -52,8 +52,11 @@ L/XL/pstack/land/archive 路线。现有交互式 route、命令权限与插件�
 | L | 跨模块或多项功能 | 2..12 |
 | XL | 超过一个会话能承载，或决策仍未明 | 2..20 |
 
-`route_size` 只描述请求本身。图里的每张 ticket 必须继续拆到 `XS`、`S` 或 `M`，
-不能把 `L` / `XL` 原样放进 ticket 图。`src/managed/plan.md` 定义规划约束：planner
+严格模式的 `route_size` 只描述请求本身。两版 strict 都直接导出 `src/managed/plan.md` 全文及其 SHA-256。
+Keel 将 `route_rules` 传入规划上下文。导出器在各条 `description` 开头写入包的 `[protocol_version=1.0]`
+或 `[protocol_version=2.0]`，前者要求 `XS/S` 节点，后者支持 `XS/S/M`。计划输出的 `schema_version` 均为 `1.0`。
+版本标记和指令都纳入包摘要。已绑定的工作流继续使用原包和原摘要，只对新任务导出新包。
+`M` 可以规划成一张票，但不能像 `XS/S` 那样跳过规划。两版 planner 都
 输出一个 `JstackRoutePlan` JSON，每张 ticket 都有稳定的 `key` / `ticket_id`、单一
 目标、验收项和仅限仓库相对路径的 `scope_paths`。`depends_on` 只列真正阻塞本 ticket
 的节点；引用必须存在，图必须无环，独立 ticket 不能互相依赖。等待人工的 ticket 不
@@ -85,7 +88,7 @@ branch_ready|pr_ready|merged` 显式指定完成边界。与 ticket 模式一样
 | | 单 ticket 包 | route 包 |
 |---|---|---|
 | 输入 | 一个显式 ticket，可带正文 | 一段工程请求，不接收 ticket 参数 |
-| size | `XS` / `S` | `route_size` 为五档；图内 ticket 为 `XS/S/M` |
+| size | 1.0：`XS/S`；2.0 strict：`XS/S/M` | `route_size` 为五档，节点遵循相应的 planner 约束 |
 | 包形状 | `ticket` + 四个执行阶段 | `route_rules` + planner + 固定阶段模板 |
 | 默认完成目标 | `branch_ready` | `pr_ready` |
 
@@ -111,7 +114,8 @@ verify 应报告 `blocked`。Keel 1.0 会接受单份通过报告，双验证需
 `tool-policy.json` 并生成 stage/profile/harness 映射及 `content_digest`。`sources`
 记录每个固定来源的路径、SHA256 与字节数；包的 `content_digest` 覆盖完整包内容，
 排除该字段本身。provider 文件缺失、为空、越界软链、stage 行缺 provider/profile、
-tool profile 不存在或来源内容变化都会拒绝导出或改变摘要。
+tool profile 不存在或来源内容变化都会拒绝导出或改变摘要。两种工程包与 `tools export`
+共用同一策略校验器，重复字段、未知能力或不完整的宿主映射都会阻止导出。
 
 `completion_target` 缺省为 `branch_ready`，可用 `--completion-target pr_ready`
 显式导出 managed 自动交付包。两者都只声明包期望的完成边界：导出器本身不执行
@@ -125,13 +129,13 @@ SHA 的必需 check 通过。
 
 显式传入 `--protocol-version 2.0`（见 [ADR-0015](adr/0015-autonomous-managed-contract.md)）时，导出器继续以 `stages.md` 和 `tool-policy.json` 为单一事实源，在不改动默认 `1.0` 行为的前提下增加 `execution_model="autonomous_cycle"`、route 包 `direct_single_ticket_sizes=["XS","S"]` 与 `obligations`（分离 `author_turn` 单轮可组合能力与干净提交结算、`independent_gates` 隔离上下文且排除作者写权限的 `verify`/`review` 可并行义务、以及 `delivery_settlement` 的 `land` 确定性控制面结算），所有新增字段纳入 `content_digest`。
 
-当支持该能力的 Keel 消费者显式传入 `--protocol-version 2.0 --planning-contract advisory` 时，导出器在 route/ticket 顶层声明 `planning_contract="advisory"`、将 `instructions.plan` 切换到 `src/managed/plan-advisory.md`、将 route 规则的 `min_tickets..max_tickets` 放宽为 `1..20`、`direct_single_ticket_sizes` 设为 `["XS","S","M","L","XL"]` 且单 ticket `--size` 接受 `XS/S/M/L/XL`：规模与 `scope_paths` 仅作为规划建议而非票数/权限门禁，仍保留独立 `verify`/`review`、tool-policy、`must_stop`、`content_digest` 与 DAG 无环/唯一 ID/依赖存在性保护；不支持该字段的旧版 Keel 因 schema 严格校验直接拒绝，不会静默误读。默认未传 `--planning-contract` 或传 `strict` 时，`1.0` 与 `2.0` 输出字节级与摘要完全不变。
+当支持该能力的 Keel 消费者显式传入 `--protocol-version 2.0 --planning-contract advisory` 时，导出器在 route/ticket 顶层声明 `planning_contract="advisory"`、将 `instructions.plan` 切换到 `src/managed/plan-advisory.md`、将 route 规则的 `min_tickets..max_tickets` 放宽为 `1..20`、`direct_single_ticket_sizes` 设为 `["XS","S","M","L","XL"]` 且单 ticket `--size` 接受 `XS/S/M/L/XL`：规模与 `scope_paths` 仅作为规划建议而非票数/权限门禁，仍保留独立 `verify`/`review`、tool-policy、`must_stop`、`content_digest` 与 DAG 无环/唯一 ID/依赖存在性保护；不支持该字段的旧版 Keel 因 schema 严格校验直接拒绝，不会静默误读。同一版本下，省略 `--planning-contract` 与显式传 `strict` 导出的内容和摘要相同。
 
 | 协议组合 | 模式 | 允许 `--size` | route_rules / 直通约束 | 兼容诊断与降级顺序 |
 |---|---|---|---|---|
 | `1.0`（默认） | `investigation` | 不适用 | 不适用 | 只读调查影子包；传 `2.0` 或 `advisory` 显式报错拒绝 |
-| `1.0`（默认/`strict`） | `ticket` / `route` | `ticket`: `XS/S`；`route`: 五档 | 固定四阶段顺序与 `1..1/1..3/2..12/2..20`；图内仅 `XS/S/M` | 在途与旧版 Keel 完全兼容 |
-| `2.0`（默认 `strict`） | `ticket` / `route` | `ticket`: `XS/S/M`；`route`: 五档 | `direct_single_ticket_sizes=["XS","S"]`；固定 `route_rules` 与 `XS/S/M` 节点尺寸 | 保持既有 `2.0` 摘要与语义不变，先升级 Keel 再按需启用 `advisory` |
+| `1.0`（默认/`strict`） | `ticket` / `route` | `ticket`: `XS/S`；`route`: 五档 | 固定四阶段顺序与 `1..1/1..3/2..12/2..20`；规划为 `XS/S` | 在途与旧版 Keel 完全兼容 |
+| `2.0`（默认 `strict`） | `ticket` / `route` | `ticket`: `XS/S/M`；`route`: 五档 | `direct_single_ticket_sizes=["XS","S"]`；固定 `route_rules` 与 `XS/S/M` 节点尺寸 | 严格规划提示已更新，重新导出时以新摘要为准；先升级 Keel 再按需启用 `advisory` |
 | `2.0 --planning-contract advisory` | `ticket` / `route` | `ticket`: 五档；`route`: 五档 | `route_rules` 为 `1..20`；五档均可单节点直通或自主拆分/重排 | 不支持 `planning_contract` 的旧版 Keel 按严格 schema 报错拒绝；回滚时重新导出 `strict` 即可 |
 | 其他未知版本或非法组合 | 任意 | 任意 | 任意 | `managed-export` 与 Keel 均显式报错拒绝 |
 

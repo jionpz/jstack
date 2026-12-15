@@ -224,9 +224,20 @@ def build_run_record(data: dict[str, object], sid: str, status: str = "unfinishe
     rc, head = git(repo, "rev-parse", "HEAD") if repo != "-" and Path(repo).is_dir() else (1, "")
     raw_asks = data.get("asks", 0)
     asks = int(raw_asks) if isinstance(raw_asks, (int, float)) or (isinstance(raw_asks, str) and raw_asks.isdigit()) else 0
-    ev = [f"{e['stage']} {e['text']}" for e in (data.get("evidence") or []) if isinstance(e, dict)]  # type: ignore[union-attr]
-    land = data.get("land") if isinstance(data.get("land"), dict) else {}
-    prs = [str(p) for p in (land.get("prs") or [])] if isinstance(land.get("prs"), list) else []
+    # Last handoff per ticket wins; the active attempt supersedes a previous visit.
+    slices = {s["report_ticket"]: s for s in data.get("prior") or [] if isinstance(s, dict) and s.get("report_ticket")}
+    slices[ticket] = data
+    results = {}
+    for ref, part in slices.items():
+        land = part.get("land") or {}
+        results[ref] = {
+            "worktree": part.get("worktree") or repo,
+            "explicit": bool(part is not data or data.get("ticket_explicit")),
+            "evidence": [f"{e['stage']} {e['text']}" for e in part.get("evidence") or [] if isinstance(e, dict)],
+            "prs": list(land.get("prs") or []),
+        }
+    ev = [line for part in results.values() for line in part["evidence"]]
+    prs = list(dict.fromkeys(p for part in results.values() for p in part["prs"]))
     raw_path = data.get("path")
     prem = os.environ.get("JSTACK_PREMIUM_TOKENS", "")
     return {
@@ -234,8 +245,8 @@ def build_run_record(data: dict[str, object], sid: str, status: str = "unfinishe
         "ended_at": ended, "duration_s": duration, "repo": repo, "ticket": ticket, "ticket_explicit": bool(data.get("ticket_explicit")),
         "current_ticket": ticket, "tickets": tickets, "session": sid, "worktree": str(data.get("worktree") or repo),
         "size": str(data.get("size") or "-"), "path": ",".join(str(x) for x in raw_path) if isinstance(raw_path, list) else str(raw_path or ""),
-        "stage": str(data.get("stage") or ""), "asks": asks, "needs_human": asks > 0 or bool(data.get("ask")),
-        "evidence": ev, "defaults": [str(d) for d in (data.get("defaults") or [])] if isinstance(data.get("defaults"), list) else [],
+        "stage": str(data.get("stage") or ""), "asks": asks, "needs_human": bool(data.get("ask")),
+        "evidence": ev, "ticket_results": results, "defaults": [str(d) for d in (data.get("defaults") or [])] if isinstance(data.get("defaults"), list) else [],
         "prs": prs, "report": report_text if status == "completed" else None, "base": str(data.get("base") or "-"),
         "head": (head if rc == 0 else "") or "-", "premium_tokens": int(prem) if prem.isdigit() else None,
     }

@@ -157,7 +157,7 @@ check_static_artifacts() {
 			if grep -q '"hooks"[[:space:]]*:' "$OUT/.cursor-plugin/plugin.json"; then
 				hooks_rel=$(json_get hooks "$OUT/.cursor-plugin/plugin.json")
 				if [ ! -f "$OUT/$hooks_rel" ]; then hits="${hits:+$hits, }hooks 文件不存在"
-				elif ! jq -e '(.version == 1) and (.hooks | has("beforeShellExecution") or has("preToolUse") | not) and ((.hooks.beforeSubmitPrompt // []) | length == 1) and ((.hooks.stop // []) | length == 1)' "$OUT/$hooks_rel" >/dev/null 2>&1; then
+				elif ! jq -e '(.version == 1) and (.hooks | keys == ["beforeSubmitPrompt"]) and (.hooks.beforeSubmitPrompt | length == 1)' "$OUT/$hooks_rel" >/dev/null 2>&1; then
 					hits="${hits:+$hits, }hooks 事件不完整"
 				fi
 			fi
@@ -178,7 +178,7 @@ check_static_artifacts() {
 		grep -qF '"./plugins/flow/extensions/pi.ts"' "$ROOT/package.json" || hits="${hits:+$hits, }plugins/flow/extensions/pi.ts 未列出"
 		for rel in pi.ts omp.ts common.ts; do [ -f "$ROOT/plugins/flow/extensions/$rel" ] || hits="${hits:+$hits, }extensions/$rel 不存在"; done
 	fi
-	[ -z "$hits" ] && say "✓ Pi package manifest 暴露了三个插件的 skills 和 flow 的门禁扩展" || { say "✗ Pi package manifest 不完整：${hits}"; rc=1; }
+	[ -z "$hits" ] && say "✓ Pi package manifest 暴露了三个插件的 skills 和 flow 的提示扩展" || { say "✗ Pi package manifest 不完整：${hits}"; rc=1; }
 	check_flow_tree_sync "$ROOT" || rc=1
 	return "$rc"
 }
@@ -225,16 +225,18 @@ import subprocess, sys
 root = Path(sys.argv[1])
 excl = ("upstream/", "patches/", "plugins/", ".jstack/", ".agents/", ".claude/", ".codex/", ".cursor/", ".omp/", ".pi/")
 raw = subprocess.check_output(["git", "-C", str(root), "ls-files", "-z"]).decode("utf-8", errors="surrogateescape")
-code = docs = tests = evals = other = 0
+code = docs = tests = evals = other = code_bytes = 0
 for rel in raw.split("\0"):
     if not rel or rel.startswith(excl):
         continue
     p = root / rel
     if not p.is_file():
         continue
-    n = len(p.read_bytes().splitlines())
+    data = p.read_bytes()
+    n = len(data.splitlines())
     if rel == "jstack" or rel.startswith(("src/", "scripts/")):
         code += n
+        code_bytes += len(b''.join(data.split()))
     elif rel.startswith("docs/") or ("/" not in rel and p.suffix == ".md"):
         docs += n
     elif rel.startswith("tests/"):
@@ -248,7 +250,7 @@ errs = []
 for label, val, cap in (("自研代码 (jstack+src+scripts)", code, 7800), ("自研文档 (*.md+docs)", docs, 1400), ("自有总行数", total, 16500)):
     if val > cap:
         errs.append(f"{label} {val} > {cap}")
-print(f"{'✗' if errs else '✓'} 仓内自研体积门禁：代码 {code}/7800，文档 {docs}/1400，测试 {tests}，评测 {evals}，其他 {other}，自有总计 {total}/16500")
+print(f"{'✗' if errs else '✓'} 仓内自研体积门禁：代码 {code}/7800，文档 {docs}/1400，测试 {tests}，评测 {evals}，其他 {other}，自有总计 {total}/16500；代码非空白字节 {code_bytes}（仅诊断）")
 if errs:
     print("  超限：" + "；".join(errs), file=sys.stderr)
     sys.exit(1)

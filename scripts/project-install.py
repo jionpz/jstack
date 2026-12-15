@@ -38,7 +38,8 @@ FLOW = ".jstack/vendor/plugins/flow"
 LEGACY_CODEX = re.compile(r'^"(?P<root>/[^"]+)/' + re.escape(FLOW) + r'"/hooks/(?P<script>prompt|guard|stop)\.sh$')
 ABSOLUTE_FLOW = re.compile(r'(?<![\w$}])/[^\n";]*?/\.jstack/vendor/plugins/flow')
 PI_SOURCE, SHA256 = re.compile(r"npm:@tintinweb/pi-subagents@\d+\.\d+\.\d+(?:[-+][\w.+-]+)?"), re.compile(r"[0-9a-f]{64}")
-HOOK_EVENTS = {"prompt": (("UserPromptSubmit", {}, "beforeSubmitPrompt"),), "stop": (("Stop", {}, "stop"),)}
+# Stop is recognized only for validating and retiring earlier installation records.
+OWNED_HOOK_EVENTS = {"prompt": (("UserPromptSubmit", {}, "beforeSubmitPrompt"),), "stop": (("Stop", {}, "stop"),)}
 LEGACY_GUARD_TARGETS = {
     ".claude/settings.json": (("PreToolUse", {"matcher": "Bash"}), ("PreToolUse", {"matcher": "Write|Edit|MultiEdit|NotebookEdit"})),
     ".cursor/hooks.json": (("beforeShellExecution", {}), ("preToolUse", {})),
@@ -419,13 +420,12 @@ def generated_handlers(doc, path):
     return fragments
 
 def check_hook_targets(repo):
-    for script in HOOK_EVENTS:
-        rel = f"{FLOW}/hooks/{script}.sh"
-        kind = mode(checked_path(repo, rel))
-        if kind is None or not stat.S_ISREG(kind) or not kind & stat.S_IXUSR: raise ProjectError(f"项目门禁需要可执行的 vendor 脚本：{rel}")
+    rel = f"{FLOW}/hooks/prompt.sh"
+    kind = mode(checked_path(repo, rel))
+    if kind is None or not stat.S_ISREG(kind) or not kind & stat.S_IXUSR: raise ProjectError(f"阶段提示需要可执行的 vendor 脚本：{rel}")
 
 def owned_hook_forms(path):
-    for script, targets in HOOK_EVENTS.items():
+    for script, targets in OWNED_HOOK_EVENTS.items():
         cursor_cmd = f'"${{CURSOR_PROJECT_DIR}}/{FLOW}"/hooks/{script}.sh'
         for event, context, cursor_event in targets:
             if path == CURSOR_HOOKS:
@@ -492,7 +492,8 @@ def validate_proof(path, proof, *, custom_skills=None):
     forms = list(owned_hook_forms(path))
     counts = [sum(f in opts for f in fragments) for opts in forms]
     unknown = [f for f in fragments if not any(f in opts for opts in forms) and not legacy_guard_fragment(path, f)]
-    if unknown or any(c != 1 for c in counts): raise ProjectError(f"{path} 的门禁证明必须指向项目内 jstack 脚本")
+    prompt_count, legacy_stop_count = counts
+    if unknown or prompt_count != 1 or legacy_stop_count > 1: raise ProjectError(f"{path} 的门禁证明必须指向项目内 jstack 脚本")
     events, allowed_events = proof.get("created_events"), {opts[0][0] for opts in forms} | {ev for ev, _ in LEGACY_GUARD_TARGETS.get(path, ())}
     if not isinstance(events, list) or any(not isinstance(e, str) or e not in allowed_events for e in events): raise ProjectError(f"{path} 的门禁事件证明无效")
     if path == CURSOR_HOOKS and proof.get("version") != 1: raise ProjectError(f"{path} 的配置版本证明无效")
@@ -553,7 +554,7 @@ def install_hooks(repo, stage, path, prior, desired_settings=None):
     proof = shared_config_proof(
         "hooks", expected, created_file=mode(source) is None or bool(prior and prior.get("created_file")),
         created_hooks="hooks" not in original or bool(prior and prior.get("created_hooks")),
-        created_events=sorted((created_events | set((prior or {}).get("created_events", []))) - retired),
+        created_events=sorted((created_events | set((prior or {}).get("created_events", []))) & set(generated["hooks"])),
     )
     if cursor: proof.update(version=version, created_version=created_version)
     _apply_managed_settings(current, path, desired_settings or {}, proof)
@@ -836,14 +837,14 @@ def _stage_agent_file(h: str, name: str, src_a: Path, dst_a: Path, *, source_lab
 
 def _stage_hook_json(stage: Path, path: str) -> None:
     dst = stage / path; dst.parent.mkdir(parents=True, exist_ok=True)
-    if path == ".claude/settings.json":
-        doc = {"hooks": {ev: [{"hooks": [{"type": "command", "command": f'JSTACK_CURSOR_HOOK_SOURCE=claude-project exec "${{CLAUDE_PROJECT_DIR}}/{FLOW}/hooks/{sc}.sh"', "timeout": 10}]}] for sc, ev in (("prompt", "UserPromptSubmit"), ("stop", "Stop"))}}
-    elif path == CURSOR_HOOKS:
-        doc = {"version": 1, "hooks": {"beforeSubmitPrompt": [{"command": f'"${{CURSOR_PROJECT_DIR}}/{FLOW}"/hooks/prompt.sh', "timeout": 10}],
-                                       "stop": [{"command": f'"${{CURSOR_PROJECT_DIR}}/{FLOW}"/hooks/stop.sh', "timeout": 10, "loop_limit": 3}]}}
+    if path == CURSOR_HOOKS:
+        doc = {"version": 1, "hooks": {"beforeSubmitPrompt": [{"command": f'"${{CURSOR_PROJECT_DIR}}/{FLOW}"/hooks/prompt.sh', "timeout": 10}]}}
     else:
-        forms = list(owned_hook_forms(CODEX_HOOKS))
-        doc = {"hooks": {forms[0][0][0]: [{"hooks": [forms[0][0][2]]}], forms[1][0][0]: [{"hooks": [forms[1][0][2]]}]}}
+        if path == CODEX_HOOKS:
+            handler = next(owned_hook_forms(path))[0][2]
+        else:
+            handler = {"type": "command", "command": f'JSTACK_CURSOR_HOOK_SOURCE=claude-project exec "${{CLAUDE_PROJECT_DIR}}/{FLOW}/hooks/prompt.sh"', "timeout": 10}
+        doc = {"hooks": {"UserPromptSubmit": [{"hooks": [handler]}]}}
     dst.write_bytes(encoded(doc))
 
 def stage_project(source_root: Path, stage: Path, entry_mode: str, vendor_mode: str, harnesses: list[str], *, repo: Path | None = None) -> dict[str, object]:

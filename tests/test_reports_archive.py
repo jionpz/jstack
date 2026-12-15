@@ -37,8 +37,8 @@ with log.open("a", encoding="utf-8") as fh:
     fh.write(json.dumps({"method": method, "host": host, "endpoint": endpoint, "argv": args, "input": body, "archived_before_publish": archived, "failed": failed}, ensure_ascii=False) + "\n")
 if failed: print("fixture GitHub failure", file=sys.stderr); raise SystemExit(1)
 if endpoint == "/user" and method == "GET": resp = {"login": "fixture"}
-elif endpoint.endswith("repos/example/repo/issues/60/comments") and method == "GET":
-    resp = [{"body": json.loads(it["input"]).get("body", "")} for it in reqs if it["method"] == "POST" and it["endpoint"].endswith("repos/example/repo/issues/60/comments")]
+elif endpoint.startswith("repos/example/repo/issues/") and method == "GET":
+    resp = [{"body": json.loads(it["input"]).get("body", "")} for it in reqs if it["method"] == "POST" and it["endpoint"] == endpoint and not it["failed"]]
 elif endpoint.endswith("repos/example/repo/pulls/7") and method == "GET":
     patches = [it for it in reqs if it["method"] == "PATCH" and it["endpoint"].endswith("repos/example/repo/pulls/7")]
     resp = {"title": "Fixture pull request", "body": json.loads(patches[-1]["input"]).get("body", "") if patches else "Existing PR description.\n"}
@@ -110,6 +110,67 @@ class FlowReportTests(unittest.TestCase):
 
     def row(self, run_id: str, repo: Path | None = None) -> dict[str, object]:
         return next(r for r in self.run_rows(repo) if r["run_id"] == run_id)
+
+    def test_restart_only_preserves_matching_identity(self) -> None:
+        sid = "same-owner"
+        self.start_run(sid, ticket="#60")
+        current = self.iso.state_dir / sid
+        saved = current.read_bytes()
+        for issue, size, ok in (("#60", "M", True), ("#61", "M", False), ("#60", "L", False)):
+            res = self.stage(sid, "start", "--ticket", issue, "--size", size, "execute,verify")
+            self.assertEqual(res.returncode == 0, ok, res.stderr)
+            self.assertEqual(current.read_bytes(), saved)
+        for env in ({"JSTACK_SIZE": "L"}, {"JSTACK_TICKET": "#61"}):
+            self.assertNotEqual(self.stage(sid, "start", "execute,verify", extra_env=env).returncode, 0)
+            self.assertEqual(current.read_bytes(), saved)
+
+    def test_two_tickets_latest_per_ticket_and_retry(self) -> None:
+        sid = "epic"
+        rid = self.start_run(sid, ticket="#60")
+        for ref, result in (("#61", "second"), ("#60", "first-rechecked")):
+            for step in (("enter", "execute", "--ticket", ref), ("enter", "verify"), ("evidence", result)):
+                self.assertEqual(self.stage(sid, *step).returncode, 0)
+        self.assertEqual(self.publish(sid, rid).returncode, 0)
+        row = self.row(rid)
+        self.assertCountEqual(row["evidence"], ["verify first-rechecked", "verify second"])
+        self.assertEqual(self.cli("report", rid).returncode, 0)
+        posts = [r for r in self.request_rows() if r["method"] == "POST"]
+        self.assertEqual(len(posts), 2)
+        for num, own, other in (("60", "first-rechecked", "second"), ("61", "second", "first-rechecked")):
+            body = next(json.loads(p["input"])["body"] for p in posts if p["endpoint"].endswith(f"issues/{num}/comments"))
+            self.assertIn(f"[#{num}] {own}", body)
+            self.assertNotIn(other, body)
+            self.assertNotIn("./check", body)
+
+    def test_multi_local_only_write_tracked_on_explicit_report(self) -> None:
+        repo = self.make_repo("epic-local", github=False)
+        first, second = ("docs/agents/tickets/" + t for t in ("01.md", "02.md"))
+        for ref in (first, second): (repo / ref).write_text("# Local ticket\n")
+        run_cmd(["git", "add", "."], cwd=repo)
+        run_cmd(["git", "commit", "-qm", "local tickets"], cwd=repo)
+        sid = "local-report"
+        rid = self.start_run(sid, ticket=first, repo=repo)
+        for step in (("enter", "execute", "--ticket", second), ("enter", "verify"), ("evidence", "build -> ok")):
+            self.assertEqual(self.stage(sid, *step, repo=repo).returncode, 0)
+        end = self.publish(sid, rid, repo=repo)
+        self.assertEqual(end.returncode, 0, end.stderr)
+        self.assertIn(f"./jstack report {rid}", end.stdout)
+        self.assertEqual(run_cmd(["git", "status", "--porcelain"], cwd=repo).stdout, "")
+        for _ in range(2): self.assertEqual(self.cli("report", rid, repo=repo).returncode, 0)
+        self.assertIn("./check -> passed", (repo / first).read_text())
+        self.assertIn("build -> ok", (repo / second).read_text())
+        for ref in (first, second): self.assertEqual((repo / ref).read_text().count("## 验证"), 1)
+
+    def test_resolved_question_keeps_count_but_not_needs_human(self) -> None:
+        sid = "resolved-question"
+        rid = self.start_run(sid)
+        self.assertEqual(self.stage(sid, "ask", "Which format?").returncode, 0)
+        self.assertTrue(self.row(rid)["needs_human"])
+        self.assertEqual(self.stage(sid, "answer", "Which format?", "JSON").returncode, 0)
+        self.assertFalse(self.row(rid)["needs_human"])
+        self.assertEqual(self.publish(sid, rid).returncode, 0)
+        row = self.row(rid)
+        self.assertEqual((row["status"], row["asks"], row["needs_human"]), ("completed", 1, False))
 
     def test_end_archives_then_publishes_and_idempotent_retry(self) -> None:
         rid = self.start_run("report-normal", ticket="#60", with_pr=True)

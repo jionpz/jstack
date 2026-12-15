@@ -19,7 +19,7 @@ Unless `仓库配置` sets a custom `stages_file` or the user asks for `locate.s
 
 Locate `protocols/<mode>.md` at `.jstack/vendor/plugins/flow/protocols/<mode>.md` (project installs) or `../../protocols/<mode>.md` relative to `route/SKILL.md` (`"${CLAUDE_SKILL_DIR}/../../protocols/<mode>.md"`). Run `stage.sh` beside this file (`"${CLAUDE_SKILL_DIR}/stage.sh"`, `.claude/skills/route/stage.sh`, or `.agents/skills/route/stage.sh`).
 
-**Fallback / provider lookup:** Read [stages.md](stages.md) / [reference.md](reference.md) and run `locate.sh` beside this file only when `仓库配置` sets `stages_file`, the user asks for `locate.sh`/providers, resuming via `stage.sh resume`, or invoking conditional `pstack:interrogate`, `pstack:swarm`, `pstack:poteto-mode` (multi-day), or `spec:setup-matt-pocock-skills`. If a needed provider is missing, stop and tell the user.
+**Fallback / provider lookup:** Read [stages.md](stages.md) / [reference.md](reference.md) and run `locate.sh` beside this file only when `仓库配置` sets `stages_file`, the user asks for `locate.sh`/providers, resuming via `stage.sh resume`, or invoking conditional `pstack:interrogate`, `pstack:swarm`, `pstack:poteto-mode` (multi-day), or `spec:setup-matt-pocock-skills`. If an optional provider is missing, use the stage criteria directly and disclose the fallback. Honor explicit project requirements.
 
 ## 2. Size the task and pick the stage path
 
@@ -38,28 +38,30 @@ The repo's `CLAUDE.md` or `.claude/rules/` overrides sizes, spec paths, and gate
 
 ## 3. Walk the stages
 
-Keep the task repo as cwd and invoke `stage.sh` by absolute path (`"${CLAUDE_SKILL_DIR}/stage.sh"` in Claude Code). Use `stage.sh --help` (backed by [commands.txt](commands.txt)) for full usage of `start`, `enter`, `size`, `evidence`, `verify`, `review`, `land`, `default`, `ask`, `end`, `show`, `resume`, `pending`, and `settled`. Read [reference.md](reference.md) for `--recheck-size` (pass on Git XS/S `execute,verify,land` paths before edits), cross-session `resume`, custom `stages_file`, `verify.command`, and gate-reporting nuances.
+Keep the task repo as cwd. Use the absolute `stage.sh` path and `--help` for commands. Before Git XS/S edits use `--recheck-size`. See [reference.md](reference.md) for custom stages and resume.
 
 Walk stages in order; mark each done only when its gate passes:
 - **clarify, plan.** Run spec providers (`to-spec` then `to-tickets` for L; `wayfinder` first for XL; `handoff` if session must end). Run `setup-matt-pocock-skills` only if `docs/agents/issue-tracker.md` is missing (fold setup questions into round 1 with recommended defaults).
 - **investigate.** Produce a cited answer from inspected evidence; make no code changes or PRs.
 - **execute.** Return committed candidate, run instructions, author checks, and self-review. Self-review satisfies `review` only if recorded via `stage.sh review` after entering `review`; otherwise run `flow:review`. Pass existing PR URLs to `land`.
-- **verify.** Follow `flow:verify` (XS: direct checks; S/M: 1 fresh verifier; L: 2 independent fresh verifiers). Each report needs command, observation, and `pass`/`fail`/`blocked`. Record passing checks with `stage.sh evidence` (and `stage.sh verify` when `verify.command` is configured). Author checks do not count; failures return to `execute`.
-- **review.** Default is `flow:review`. Run `pstack:interrogate` only for contested designs, permission/install wiring changes, or user request (`pstack:swarm` only when swarm review is needed). Record findings/resolutions and `review complete`.
+- **verify.** Check XS directly. Prefer one fresh verifier for S/M and two for L/XL. Each report needs command, observation, and `pass`/`fail`/`blocked`. Record passing checks with `stage.sh evidence` (and `stage.sh verify` when `verify.command` is configured). When native delegation is unavailable, run a separate acceptance check directly, label it `direct`, and continue. Honor explicit independence requirements and failed checks.
+- **review.** Default is `flow:review`. Use `pstack:interrogate` for contested designs or user request (`pstack:swarm` only when swarm review is needed). Record findings/resolutions and `review complete`.
 - **land.** No remote: branch commits meet the gate. With remote: push, open/update PR with verification + default receipts, record `land commit <SHA>` + `land pr <URL>`, and wait once for required CI. Red CI returns to `execute`. Stop at **PR-ready** (never merge or enable auto-merge unless the user's current message names that PR).
 - **archive.** Before merge: GLOSSARY.md, ADRs, optional gbrain (when `memory.gbrain=true`), lessons (`stage.sh evidence`). After merge: close tickets with evidence and clean merged worktrees; while PR stays open, run `stage.sh pending "<PR URL> <left>"` and clear merged ones on future runs via `stage.sh settled <PR URL>`.
 - **L frontier.** Start a ticket only when all blockers are closed; run `execute`–`land` per ticket and mark done after `verify`. Pass spec path, issue URL, ticket order, clarified decisions, and ADRs/GLOSSARY to `execute`.
 
-## 4. Human checkpoints
+## 4. Decisions
 
 Settle factual questions by inspecting/running tests; interrupt only for user decisions. Record non-trivial defaults with `stage.sh default "<decision> -> <why>"`.
 
-1. **High-risk actions.** Destructive, irreversible, security-sensitive, or external-boundary actions (force-push, branch/data deletion, PR merge, credentials/permissions, publishing) wait for confirmation. Never bypass a denied action.
+1. **Authority.** Follow user instructions, repository rules, and harness decisions. Continue authorized work without duplicate approval prompts. Respect denials and keep working on independent items.
 2. **Unsettled forks.** Ask only when evidence cannot settle a product/preference call and undoing is costly, readings change what gets built, or it reaches users/production; otherwise adopt and record your recommended default.
 3. **Breakdowns.** Publish L/XL breakdowns without sign-off unless there is a costly ordering/scope disagreement or unsettled testing seam (ask together in one message).
 4. **One round.** Label blocked tickets `needs-human`, keep working independent tickets, queue questions via `stage.sh ask "<question?>"`, and ask once numbered with recommended answers so "yes" accepts.
 
 ## 5. Finish
+
+A turn can end at any stage. When work remains, give the next action and keep the run resumable. Only mark a run complete with observed evidence.
 
 Pass a Markdown excerpt (`## 目标`, `## 状态`, `## 改动`, `## 需要你处理`) to `stage.sh end --report-file -` via a quoted heredoc (retry failed publishes with `./jstack report <run-id>`). End with one phone-readable summary in this exact order:
 
@@ -70,7 +72,6 @@ Pass a Markdown excerpt (`## 目标`, `## 状态`, `## 改动`, `## 需要你处
 验证：<commands run and observed output>
 采用的默认决定：<every stage.sh default with reason; 无 if none>
 需要你处理：<every queued question and needs-human ticket; 无 if none>
-门禁：<prompt injection: observed/unobserved; Stop: actually observed/unverified; inactive if no session id>
 ```
 
 Never report `PR-ready` without green CI on the inspected head, or `done` while a PR or after-merge archive is open.

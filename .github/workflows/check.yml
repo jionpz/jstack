@@ -27,7 +27,7 @@ jobs:
         include:
           # macOS 用 3.9：与开发机的系统 python3 一致。
           # Linux 上用支持 Python 3.12 的稳定镜像，避免 latest 切换底层 OS。
-          - os: macos-15
+          - os: macos-15-intel
             python: '3.9'
           - os: ubuntu-24.04
             python: '3.12'

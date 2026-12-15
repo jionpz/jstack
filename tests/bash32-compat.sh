@@ -20,13 +20,12 @@ git -C "$T/repo" commit -qm init
 loc=$(bash "$ROOT/plugins/flow/skills/route/locate.sh")
 [ -n "$loc" ]
 
-# 2. stage.sh start/enter/evidence + prompt.sh + stop.sh under /bin/bash
+# 2. stage.sh start/enter/evidence + prompt.sh under /bin/bash
 SID="bash32-sid"
 export JSTACK_SESSION_ID="$SID"
 (cd "$T/repo" && bash "$ROOT/plugins/flow/skills/route/stage.sh" start --size S execute,verify,land,archive >/dev/null)
 prompt_out=$(printf '{"session_id":"%s","cwd":"%s","prompt":"hi"}' "$SID" "$T/repo" | bash "$ROOT/plugins/flow/hooks/prompt.sh")
 printf '%s' "$prompt_out" | grep -qF "session=$SID"
 printf '%s' "$prompt_out" | grep -qF '当前阶段 execute'
-stop_block=$(printf '{"session_id":"%s","cwd":"%s","stop_hook_active":false}' "$SID" "$T/repo" | bash "$ROOT/plugins/flow/hooks/stop.sh")
-printf '%s' "$stop_block" | grep -qE '"decision": ?"block"'
+(cd "$T/repo" && bash "$ROOT/plugins/flow/skills/route/stage.sh" status --json) | grep -q 'VERIFY_EVIDENCE_MISSING'
 printf '✓ bash32-compat: thin entry scripts and hooks pass on %s\n' "${BASH_VERSION:-bash}"

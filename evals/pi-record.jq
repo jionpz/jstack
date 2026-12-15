@@ -25,9 +25,9 @@ def skill_call($name): (.toolName | tostring | test("^(Skill|skill)$"))
   and ((.args.skill // .args.name // "" | tostring) == $name);
 def skill_bash($name): (.toolName | tostring | test("^bash$"; "i"))
   and ((.args.command // "" | tostring) | test("(^|/)" + $name + "/SKILL.md"));
-# flow 扩展用 jstack-gates 自定义消息把 Stop 门禁的理由发给模型，数它就是拦截次数。
+# 兼容历史运行的续跑消息，也用于发现旧扩展残留。
 def stop_blocks: [ .[][] | .. | objects | select(.customType? == "jstack-gates")
-  | .content // empty | strings | select(contains("jstack verify 门禁")) ] | length;
+  | .content // empty | strings | select(test("jstack verify(/review/land)? 门禁")) ] | length;
 def round_error($i; $r):
   ($rcs[$i] // 0) as $rc
   | $r as $e

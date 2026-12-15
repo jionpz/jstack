@@ -171,6 +171,68 @@ class EvalReleaseTests(unittest.TestCase):
         self.assertEqual(rs.returncode, 0, rs.stdout + rs.stderr)
         self.assertIn("✓ t-setup：初始状态失败，参考解通过", rs.stdout)
 
+    def test_pi_smoke_uses_project_route_and_real_completion_events(self) -> None:
+        installed = self.iso.base / "smoke/pi/project with spaces"
+        init_git_repo(installed)
+        self.iso.write_shim("pi", "#!/bin/bash\nexit 99\n")
+        env = self.iso.env()
+        install = run_cmd([str(REPO / "jstack"), "install", "--scope", "project", "--harnesses", "pi", "--repo", str(installed)], env=env)
+        self.assertEqual(install.returncode, 0, install.stderr)
+        fixture = r'''
+set -euo pipefail
+ROOT=$1 WORK=$2
+source "$ROOT/scripts/jstack-smoke.sh"
+say() { echo "$*"; }
+smoke_project() { :; }
+smoke_run() {
+  case "$1" in
+    "Pi skill catalog") echo '{"type":"message_end","message":{"role":"system","sections":{"skills":"<name>route</name><name>grilling</name><name>setup-pstack</name>"}}}' >"$2" ;;
+    "Pi /skill:poteto-mode") echo 'poteto-mode/SKILL.md PI-SKILL-OK' >"$2" ;;
+    "Pi poteto-agent") echo dispatch; cp "$WORK/${2##*/}" "$2" ;;
+    *) return 1 ;;
+  esac
+}
+smoke_pi
+'''
+        a = {"type": "tool_execution_start", "toolName": "Agent", "toolCallId": "1", "args": {"subagent_type": "poteto-agent"}}
+        b = {"type": "tool_execution_end", "toolName": "Agent", "toolCallId": "1", "result": {"details": {"agentId": "a1"}}}
+        fetched = {"type": "tool_execution_end", "toolName": "get_subagent_result", "result": {"content": [{"text": "Agent: a1\nType: poteto-agent | Status: completed | Duration: 2s\n# JStack"}]}}
+        notice = {"type": "message_end", "message": {"customType": "subagent-notification", "details": {"status": "completed", "id": "a1", "resultPreview": "# JStack"}}}
+        quiet = [{"type": "message_end", "message": {"role": "assistant", "stopReason": "stop"}}, {"type": "agent_settled", "aborted": False}]
+        for events, ok, attempts in (([a, b, notice], True, 1), ([a, b, fetched], True, 1), (quiet, True, 2),
+                                     ([a, b, *quiet], False, 1), ([{"type": "error"}, *quiet], False, 1)):
+            for n, rows in enumerate((events, [a, b, fetched]), 1):
+                (self.iso.base / f"subagent-{n}.jsonl").write_text("".join(json.dumps(e) + "\n" for e in rows))
+            result = run_cmd(["/bin/bash", "-c", fixture, "_", str(REPO), str(self.iso.base)], env=env)
+            self.assertEqual(result.returncode == 0, ok, result.stdout + result.stderr)
+            self.assertIn("直接核对项目 route", result.stdout)
+            self.assertEqual(result.stdout.count("dispatch"), attempts)
+
+    def test_codex_smoke_uses_isolated_project_catalog(self) -> None:
+        shim = self.iso.write_shim("codex", """#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+assert sys.argv[1:] == ["debug", "prompt-input"]
+assert "SMOKE_ENV_SENTINEL" not in os.environ
+home = Path(os.environ["CODEX_HOME"])
+assert home == Path.home() / ".codex" and not list(home.iterdir())
+skills = Path.cwd() / ".agents/skills"
+assert (skills / "route/SKILL.md").is_file()
+text = f"- `r3` = `{skills}`\\n- flow:route: (file: r3/route/SKILL.md)"
+print(json.dumps([{"role":"developer","content":[{"text":text}]}]))
+""")
+        env = self.iso.env({"SMOKE_ENV_SENTINEL": "not for codex"})
+        def smoke():
+            return run_cmd(["/bin/bash", str(REPO / "jstack"), "smoke", "codex"], env=env, cwd=self.fix)
+        result = smoke()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("codex smoke 离线通过（模型、Hook、委派未验证）", result.stdout)
+        self.assertNotIn("codex smoke 通过", result.stdout)
+        shim.write_text(shim.read_text().replace("file: r3/", "file: r0/"))
+        missing = smoke()
+        self.assertNotEqual(missing.returncode, 0)
+        self.assertIn("未发现项目 route", missing.stdout)
+
     def test_release_script_checks_and_publish(self) -> None:
         real_git = shutil.which("git"); assert real_git
         fix = self.iso.base / "rel-fix"
@@ -179,6 +241,7 @@ class EvalReleaseTests(unittest.TestCase):
 set -eu; printf 'jstack %s\\n' "$*" >>"$RELEASE_CALLS"
 [ "$#" -eq 2 ] && [ "$1" = check ] && [ "$2" = --smoke ] || exit 99
 [ "${RELEASE_SMOKE_RESULT:-0}" -eq 0 ] || { printf 'stub smoke failure\\n' >&2; exit "$RELEASE_SMOKE_RESULT"; }
+[ -z "${RELEASE_CODEX:-}" ] || echo "$RELEASE_CODEX"
 printf '✓ omp smoke 通过\\n! cursor smoke 未通过或未安装（尽力而为）\\n'
 """, encoding="utf-8")
         (fix / "jstack").chmod(0o755)
@@ -219,3 +282,9 @@ esac
                     "gh-release-create release create v1.2.3 --repo github.com/jionpz/jstack --verify-tag --latest --generate-notes",
                     "omp smoke 通过", "cursor smoke 未通过或未安装", "codex smoke 未运行"):
             self.assertIn(sub, calls)
+
+        log.write_text("")
+        marker = "✓ codex smoke 离线通过（模型、Hook、委派未验证）"
+        pub = run_cmd(["bash", str(REPO / "scripts/release.sh"), str(fix), "--publish"], cwd=fix, env={**base_env, "RELEASE_CODEX": marker})
+        self.assertEqual(pub.returncode, 0, pub.stderr)
+        self.assertIn(marker[2:], log.read_text())

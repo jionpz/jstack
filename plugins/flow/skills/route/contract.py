@@ -11,7 +11,7 @@ _ROUTE_DIR = str(Path(__file__).resolve().parent)
 if _ROUTE_DIR not in sys.path: sys.path.insert(0, _ROUTE_DIR)
 import config  # noqa: E402
 
-NO_COMMAND, STOP_WAIT_SECONDS, OUTPUT_TAIL_BYTES, STALE_HINT_SECONDS = 10, 4, 2048, 86400
+NO_COMMAND, OUTPUT_TAIL_BYTES, STALE_HINT_SECONDS = 10, 2048, 86400
 PENDING = "验证命令仍在运行。请运行 stage.sh verify 等待结果，完成前保留当前阶段记录。"
 HEX_SHA_RE, ZERO_OIDS = re.compile(r"^[0-9a-fA-F]{40}$|^[0-9a-fA-F]{64}$"), {"0" * 40, "0" * 64}
 LIST_KEYS = {"allowed_globs", "allowedGlobs", "forbidden_globs", "forbiddenGlobs", "required_checks", "requiredChecks"}
@@ -458,13 +458,12 @@ def _check_verify_cache(repo: Path, pre: str, ldata: dict[str, object] | None, e
     res = inspect_receipt(repo, sessions_dir=sessions_dir, extra_commands=extra, binding=binding, _tree=pre, _lock=ldata, _include_failure=True)
     if res["reason_code"] in ("RECEIPT_CORRUPT", "RECEIPT_BAD_SIGNATURE"): raise ContractError(str(res["message"]))
     if res["ok"] and matches(res["receipt"]): return 0, str(res["message"]), res["receipt"]
-    if isinstance(fdoc := res.get("failure"), dict) and matches(fdoc) and fdoc.get("cmds") == cnames and "hmac" in fdoc: return 1, str(res["message"]), None
+    if isinstance(fdoc := res.get("failure"), dict) and matches(fdoc) and fdoc.get("cmds") == cnames and "hmac" in fdoc: return 1, str(res["message"]), fdoc
     return None
 def run_verify(repo: Path | str | None, *, extra_commands: Iterable[str] = (), sessions_dir: Path | None = None, mode: str = "wait", verify_required: bool = False, binding: str = "", _expected: dict[str, object] | None = None) -> tuple[int, str, dict[str, object] | None]:
     wroot = resolve_worktree_root(repo); root, rdir = state_root_dir(sessions_dir), receipt_directory(wroot, sessions_dir); rdir.mkdir(parents=True, exist_ok=True)
     with (rdir / ".verify.lock").open("ab") as lf:
-        try: fcntl.flock(lf, fcntl.LOCK_EX | (fcntl.LOCK_NB if mode == "worker" else 0))
-        except BlockingIOError: return 1, PENDING, None
+        fcntl.flock(lf, fcntl.LOCK_EX)
         ldata = enforce_contract(wroot, sessions_dir); cmds, _, command_id = _mandatory_commands(wroot, ldata, extra_commands)
         if verify_required and command_id is None: raise ContractError("当前任务要求验证命令，请恢复 verify.command 后重新验证")
         provenance = _verify_provenance(command_id, ldata, cmds)
@@ -484,7 +483,7 @@ def run_verify(repo: Path | str | None, *, extra_commands: Iterable[str] = (), s
                 fpay: dict[str, object] = {"schemaVersion": 2, "issuedNs": max(time.time_ns(), prev_ns + 1), "repoRoot": str(wroot), "treeSha": pre, "contractLockId": lid, "cmds": cnames, "cmd": cmd, "exitCode": st, "timedOut": to, "durationMs": ms, "outputTail": tail, "message": msg, **attempt}
                 fpay["hmac"] = _sign_payload(fpay, root); _retain_legacy_hints(wroot, sessions_dir, failure, task_failure); serialized = json.dumps(fpay, ensure_ascii=False) + "\n"
                 if binding: config.atomic_write(task_failure, serialized, mode=0o600)
-                config.atomic_write(failure, serialized, mode=0o600); return 1, msg, None
+                config.atomic_write(failure, serialized, mode=0o600); return 1, msg, fpay
             recs.append({"cmd": cmd, "exitCode": 0, "durationMs": ms, "outputTail": "\n".join(tail.splitlines()[-15:])})
         post_ldata = enforce_contract(wroot, sessions_dir)
         if (post_ldata.get("lockId") if post_ldata else None) != lid: raise ContractError("验证期间契约锁发生变化，请在当前契约下重新验证")
@@ -495,20 +494,6 @@ def run_verify(repo: Path | str | None, *, extra_commands: Iterable[str] = (), s
         config.atomic_write(archived, ser, mode=0o600); config.atomic_write(latest, ser, mode=0o600); failure.unlink(missing_ok=True)
         if binding: task_failure.unlink(missing_ok=True)
         return 0, f"jstack: 已签发 tree receipt ({post[:12]}) -> {rdir / 'latest.json'}", pay
-def run_verify_stop(repo: Path | str | None, *, sessions_dir: Path | None = None, verify_required: bool = False, binding: str = "") -> tuple[int, str]:
-    wroot = resolve_worktree_root(repo); ldata = enforce_contract(wroot, sessions_dir); cmds, _, command_id = _mandatory_commands(wroot, ldata)
-    if verify_required and command_id is None: raise ContractError("当前任务要求验证命令，请恢复 verify.command 后重新验证")
-    if command_id is not None: _record_verify_observation(wroot, sessions_dir, command_id, binding)
-    if not cmds: return NO_COMMAND, ""
-    rdir = receipt_directory(wroot, sessions_dir)
-    if binding or (rdir / "latest.json").exists() or (rdir / "last-fail.json").exists():
-        if (hit := _check_verify_cache(wroot, tree(wroot, warn_non_regular=False), ldata, (), sessions_dir, cnames=[c for c, _ in cmds], provenance=_verify_provenance(command_id, ldata, cmds), binding=binding)) is not None: return hit[0], hit[1]
-    cmd = [sys.executable, "-IB", __file__, "_verify-worker", "--repo", str(wroot)] + (["--sessions-dir", str(sessions_dir)] if sessions_dir else []) + (["--verify-required"] if verify_required else []) + (["--receipt-binding", binding] if binding else [])
-    with tempfile.TemporaryFile() as fb:
-        w = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=fb, stderr=subprocess.STDOUT, start_new_session=True)
-        try: rc = w.wait(timeout=STOP_WAIT_SECONDS)
-        except subprocess.TimeoutExpired: return 1, PENDING
-        fb.seek(0); return rc, fb.read().decode("utf-8", errors="replace")
 def verify_and_issue(repo: Path | str | None, extra_commands: list[str] | None = None, *, sessions_dir: Path | None = None) -> tuple[Path, dict[str, object]]:
     rc, msg, r = run_verify(repo, extra_commands=extra_commands or [], sessions_dir=sessions_dir, mode="retry")
     if rc == NO_COMMAND: raise ContractError("未配置 verify.command 或契约 required_checks，也未在 -- 后传入验证命令")
@@ -574,7 +559,6 @@ def main(argv: list[str] | None = None, *, session_id: str | None = None, bound_
     psub = sub.add_parser("pre-push").add_subparsers(dest="action", required=True)
     for act in ("install", "uninstall", "status"): psub.add_parser(act).add_argument("--repo", default="")
     sub.add_parser("tree").add_argument("repo")
-    pw = sub.add_parser("_verify-worker"); pw.add_argument("--repo", required=True); pw.add_argument("--sessions-dir", default=""); pw.add_argument("--verify-required", action="store_true"); pw.add_argument("--receipt-binding", default="")
     args = p.parse_args(argv)
     try:
         if args.top == "contract":
@@ -592,10 +576,6 @@ def main(argv: list[str] | None = None, *, session_id: str | None = None, bound_
             if rc == NO_COMMAND: raise ContractError("未配置 verify.command 或契约 required_checks，也未在 -- 后传入验证命令")
             if rc != 0: raise ContractError(msg or "验证命令失败")
             print(msg)
-        elif args.top == "_verify-worker":
-            rc, msg, _ = run_verify(args.repo, sessions_dir=Path(args.sessions_dir) if args.sessions_dir else None, mode="worker", verify_required=args.verify_required, binding=args.receipt_binding)
-            if msg and rc != 0: print(msg)
-            return rc
         elif args.top == "tree": print(tree(Path(args.repo).resolve()))
         elif args.top == "check-receipt":
             repo, binding, required = args.repo or None, "", False

@@ -3,12 +3,12 @@
   "entry_mode": "minimal",
   "vendor_mode": "cas",
   "jstack": {
-    "version": "2.4.0",
-    "commit": "82a36c4c2491cb9d2b9b61505583e894f7d2d26e"
+    "version": "3.0.0",
+    "commit": "72d4ba39c242dbed0fb25e4596af6cc16ceb1db2"
   },
   "vendor": {
-    "tree": "d9a15f6d46986e3f98430ac6073651b551f94d8ed5f92c5cd41438a2a9b3aa29",
-    "integrity": "ee2ee48487eb949529550806fdee3366e3de68cbf2db1d745a9647b8b8a8594a"
+    "tree": "fb3d50d93fe8f98f1bcd497a954e20682865c8f7e3f17f23cc3ff27104d8008d",
+    "integrity": "dc1bb9b42b13f98c74a58a5a29a6c7f7aa75fb45b4a1c1b69c031a28173e0c0c"
   },
   "upstream": {
     "pstack": "b7b93c36be9bcc36a74db438e0fd385d660bc559",
@@ -26,7 +26,7 @@
       "version": "1.3.2+jstack.ea62521"
     },
     "flow": {
-      "version": "2.4.0+jstack.f7cce70"
+      "version": "3.0.0+jstack.d384c03"
     }
   },
   "harnesses": {
@@ -121,7 +121,7 @@
     },
     ".claude/settings.json": {
       "kind": "hooks",
-      "sha256": "f043116737c131abcb966c94337846164cd1c1a34fd7a23230adb4fb6659ab24",
+      "sha256": "8c9daa69508d12265ef9d54c48fa48202d5194971e4075ad488291192a56c466",
       "fragments": [
         [
           "UserPromptSubmit",
@@ -129,15 +129,6 @@
           {
             "type": "command",
             "command": "JSTACK_CURSOR_HOOK_SOURCE=claude-project exec \"${CLAUDE_PROJECT_DIR}/.jstack/vendor/plugins/flow/hooks/prompt.sh\"",
-            "timeout": 10
-          }
-        ],
-        [
-          "Stop",
-          {},
-          {
-            "type": "command",
-            "command": "JSTACK_CURSOR_HOOK_SOURCE=claude-project exec \"${CLAUDE_PROJECT_DIR}/.jstack/vendor/plugins/flow/hooks/stop.sh\"",
             "timeout": 10
           }
         ]
@@ -162,7 +153,7 @@
     },
     ".codex/hooks.json": {
       "kind": "hooks",
-      "sha256": "d119466df985e45198fcc48584305fe4a10c5299ba1e6266a4193393498e955f",
+      "sha256": "8669a52df7a5063c08860577574c0dd085e812cc6826b4ae0da85daf6d00190a",
       "fragments": [
         [
           "UserPromptSubmit",
@@ -170,15 +161,6 @@
           {
             "type": "command",
             "command": "input=$(cat); cwd=; if command -v jq >/dev/null 2>&1; then cwd=$(printf '%s' \"$input\" | jq -r '.cwd // empty' 2>/dev/null || true); elif command -v python3 >/dev/null 2>&1; then cwd=$(printf '%s' \"$input\" | python3 -IB -c 'import json,sys; print(json.load(sys.stdin).get(\"cwd\") or \"\")' 2>/dev/null || true); fi; d=${cwd:-$PWD}; [ -d \"$d\" ] || d=$PWD; d=$(cd \"$d\" 2>/dev/null && pwd -P) || d=$PWD; r=; c=$d; while :; do [ -x \"$c/.jstack/vendor/plugins/flow/hooks/prompt.sh\" ] && { r=$c; break; }; [ \"$c\" = / ] && break; c=$(dirname \"$c\"); done; [ -n \"$r\" ] || r=$(git -C \"$d\" rev-parse --show-toplevel 2>/dev/null || true); [ -n \"$r\" ] && [ -x \"$r/.jstack/vendor/plugins/flow/hooks/prompt.sh\" ] || exit 0; printf '%s' \"$input\" | exec \"$r/.jstack/vendor/plugins/flow/hooks/prompt.sh\"",
-            "timeout": 10
-          }
-        ],
-        [
-          "Stop",
-          {},
-          {
-            "type": "command",
-            "command": "input=$(cat); cwd=; if command -v jq >/dev/null 2>&1; then cwd=$(printf '%s' \"$input\" | jq -r '.cwd // empty' 2>/dev/null || true); elif command -v python3 >/dev/null 2>&1; then cwd=$(printf '%s' \"$input\" | python3 -IB -c 'import json,sys; print(json.load(sys.stdin).get(\"cwd\") or \"\")' 2>/dev/null || true); fi; d=${cwd:-$PWD}; [ -d \"$d\" ] || d=$PWD; d=$(cd \"$d\" 2>/dev/null && pwd -P) || d=$PWD; r=; c=$d; while :; do [ -x \"$c/.jstack/vendor/plugins/flow/hooks/stop.sh\" ] && { r=$c; break; }; [ \"$c\" = / ] && break; c=$(dirname \"$c\"); done; [ -n \"$r\" ] || r=$(git -C \"$d\" rev-parse --show-toplevel 2>/dev/null || true); [ -n \"$r\" ] && [ -x \"$r/.jstack/vendor/plugins/flow/hooks/stop.sh\" ] || exit 0; printf '%s' \"$input\" | exec \"$r/.jstack/vendor/plugins/flow/hooks/stop.sh\"",
             "timeout": 10
           }
         ]
@@ -199,7 +181,7 @@
     },
     ".cursor/hooks.json": {
       "kind": "hooks",
-      "sha256": "90744ab8b8d26103a24a1ed0fbcead6e4afdb9341ebb81e369b08c9c7312ce07",
+      "sha256": "99ff586084466369e68a66dc0944b55c6b16b2b419212844fe2ae3cbb0dd6a3c",
       "fragments": [
         [
           "beforeSubmitPrompt",
@@ -207,15 +189,6 @@
           {
             "command": "\"${CURSOR_PROJECT_DIR}/.jstack/vendor/plugins/flow\"/hooks/prompt.sh",
             "timeout": 10
-          }
-        ],
-        [
-          "stop",
-          {},
-          {
-            "command": "\"${CURSOR_PROJECT_DIR}/.jstack/vendor/plugins/flow\"/hooks/stop.sh",
-            "timeout": 10,
-            "loop_limit": 3
           }
         ]
       ],

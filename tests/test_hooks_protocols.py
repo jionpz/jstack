@@ -153,8 +153,13 @@ class HooksAndProtocolsTests(unittest.TestCase):
         for n, t in texts.items():
             self.assertEqual(t, (VENDOR_FLOW / f"protocols/{n}.md").read_text())
             self.assertLessEqual(cmod["check_protocol_text"](n, t), 900)
+            self.assertIn('answer "<exact question?>" "<decision>"', t)
         self.assertIn("--size Question investigate", texts["investigate"]); self.assertIn("--size XS", texts["patch"])
         self.assertIn("2 independent fresh-context verifiers", texts["epic"]); self.assertIn("memory.gbrain=true", texts["epic"])
+        for name in ("feature", "refactor", "epic"):
+            self.assertIn("If delegation cannot start", texts[name])
+            self.assertIn("label them `direct`", texts[name])
+            self.assertNotIn("report `blocked` if unavailable", texts[name])
         fp_fn = extract_shell_func([CHECK_SH], "check_fast_path_protocols")
         fp_r = self.base / "fp-r"; (fp_r / "scripts").mkdir(parents=True)
         for s in ("compile-protocols.py", "_export_common.py"): shutil.copy2(REPO / "scripts" / s, fp_r / "scripts" / s)
@@ -169,22 +174,25 @@ class HooksAndProtocolsTests(unittest.TestCase):
         for args, mode in (([], "investigation"), (["--ticket-id", "JT-1", "--size", "S", "--with-stage-tiers"], "ticket"), (["--route", "--with-stage-tiers"], "route")):
             self.assertEqual(json.loads(run_cmd([sys.executable, "-IB", str(REPO / "scripts/managed-export.py"), "--root", str(REPO), *args], env=self.env).stdout)["mode"], mode)
 
-        # project-hook-adapters: stage-hooks + native Cursor prompt/stop
+        # project-hook-adapters: stage-hooks + native Cursor prompt
         ad = self.base / "repo with spaces"; init_git_repo(ad); (ad / ".claude").mkdir(); (ad / ".cursor").mkdir(); (ad / ".codex").mkdir()
         self.assertEqual(run_cmd([sys.executable, "-IB", str(PROJECT_INSTALL), "stage-hooks", str(ad)], env=self.env).returncode, 0)
         ch = json.loads((ad / ".claude/settings.json").read_text())["hooks"]
-        self.assertNotIn("PreToolUse", ch); self.assertTrue(all(h["hooks"][0]["command"].startswith("JSTACK_CURSOR_HOOK_SOURCE=claude-project exec ") for h in ch["UserPromptSubmit"] + ch["Stop"]))
+        self.assertEqual(set(ch), {"UserPromptSubmit"}); self.assertTrue(all(h["hooks"][0]["command"].startswith("JSTACK_CURSOR_HOOK_SOURCE=claude-project exec ") for h in ch["UserPromptSubmit"]))
         cuh = json.loads((ad / ".cursor/hooks.json").read_text())["hooks"]
-        self.assertNotIn("beforeShellExecution", cuh); self.assertEqual(cuh["stop"][0]["loop_limit"], 3)
+        self.assertEqual(set(cuh), {"beforeSubmitPrompt"})
+        self.assertEqual(set(json.loads((ad / ".codex/hooks.json").read_text())["hooks"]), {"UserPromptSubmit"})
         adh = ad / ".jstack/vendor/plugins/flow"; shutil.copytree(FLOW_BUILT / "hooks", adh / "hooks"); shutil.copytree(FLOW_BUILT / "skills", adh / "skills")
         (self.state_dir / "ad-sid").write_text('{"v":2,"path":["execute","verify"],"stage":"execute"}\n')
         ae = {**self.env, "JSTACK_REPO": str(ad)}
         self.assertIn("当前阶段 execute", json.loads(self._hook("prompt", '{"conversation_id":"ad-sid","hook_event_name":"beforeSubmitPrompt","prompt":"hi"}', env=ae, flow=adh).stdout)["additional_context"])
-        self.assertIn("jstack verify", json.loads(self._hook("stop", '{"conversation_id":"ad-sid","hook_event_name":"stop","status":"completed","loop_count":0}', env=ae, flow=adh).stdout)["followup_message"])
+        self.assertFalse((adh / "hooks/stop.sh").exists())
+        for filename, event in (("hooks.json", "UserPromptSubmit"), ("hooks.cursor.json", "beforeSubmitPrompt")):
+            self.assertEqual(set(json.loads((adh / "hooks" / filename).read_text())["hooks"]), {event})
 
     def test_hooks_matrix_sid_precedence_and_injection(self) -> None:
-        # hook manifests + executables + SID precedence + first-turn injection + jq/nojq stop matrix + pending + scratch
-        for f in (FLOW_BUILT / "skills/route/stage.sh", FLOW_BUILT / "hooks/prompt.sh", FLOW_BUILT / "hooks/stop.sh"):
+        # hook manifests + executables + SID precedence + first-turn injection + jq/nojq prompt matrix + pending + scratch
+        for f in (FLOW_BUILT / "skills/route/stage.sh", FLOW_BUILT / "hooks/prompt.sh"):
             self.assertTrue(os.access(f, os.X_OK), f)
         self.assertIn("./hooks/hooks.cursor.json", (FLOW_BUILT / ".cursor-plugin/plugin.json").read_text())
 
@@ -200,7 +208,6 @@ class HooksAndProtocolsTests(unittest.TestCase):
         self.assertNotEqual(self._stage(sid, "start", "execute,deploy").returncode, 0); self.assertFalse((self.state_dir / sid).exists())
         self.assertNotEqual(self._stage(sid, "enter", "execute").returncode, 0)
         self.assertEqual(self._stage(sid, "start", "clarify,execute,verify,land").returncode, 0)
-        self.assertEqual(self._hook("stop", json.dumps({"session_id": sid, "stop_hook_active": False})).stdout, "")
         self._stage(sid, "ask", "排序按 due 还是按标题？"); self._stage(sid, "ask", "排序按 due 还是按标题？")
         self.assertEqual(json.loads((self.state_dir / sid).read_text())["asks"], 1)
         self._stage(sid, "enter", "execute")
@@ -208,33 +215,20 @@ class HooksAndProtocolsTests(unittest.TestCase):
         self.assertNotEqual(self._stage(sid, "evidence", "  ").returncode, 0)
 
         for mode_env in ({}, {"JSTACK_NO_JQ": "1"}):
-            # Missing/active/other/cursor/codex stop + ask rules + prompt injection
-            out_b = self._hook("stop", json.dumps({"session_id": sid, "stop_hook_active": False, "last_assistant_message": "done"}), env=mode_env).stdout
-            self.assertEqual(json.loads(out_b)["decision"], "block")
-            self.assertEqual(self._hook("stop", json.dumps({"session_id": sid, "stop_hook_active": True}), env=mode_env).stdout, "")
-            self.assertEqual(self._hook("stop", json.dumps({"session_id": "other", "stop_hook_active": False}), env=mode_env).stdout, "")
-            cur_b = json.loads(self._hook("stop", json.dumps({"conversation_id": sid, "hook_event_name": "stop", "status": "completed", "loop_count": 0}), env=mode_env).stdout)
-            self.assertIn("jstack verify", cur_b["followup_message"])
-            self.assertEqual(self._hook("stop", json.dumps({"conversation_id": sid, "hook_event_name": "stop", "status": "aborted", "loop_count": 0}), env=mode_env).stdout, "")
-            self.assertEqual(self._hook("stop", json.dumps({"conversation_id": sid, "hook_event_name": "stop", "status": "completed", "loop_count": 3}), env=mode_env).stdout, "")
-            cdx_b = json.loads(self._hook("stop", json.dumps({"session_id": sid, "turn_id": "t1", "hook_event_name": "Stop", "stop_hook_active": False}), env=mode_env).stdout)
-            self.assertEqual(cdx_b["decision"], "block")
-            self._stage(sid, "ask", "排序按 due 还是按标题？")
-            self.assertEqual(json.loads(self._hook("stop", json.dumps({"session_id": sid, "stop_hook_active": False, "last_assistant_message": "done"}), env=mode_env).stdout)["decision"], "block")
-            self.assertEqual(self._hook("stop", json.dumps({"session_id": sid, "stop_hook_active": False, "last_assistant_message": "排序按 due 还是按标题？"}), env=mode_env).stdout, "")
-            self.assertEqual(self._hook("stop", json.dumps({"conversation_id": sid, "hook_event_name": "stop", "status": "completed", "loop_count": 0}), env=mode_env).stdout, "")
             p_cl = self._hook("prompt", json.dumps({"session_id": sid, "hook_event_name": "UserPromptSubmit", "prompt": "hi"}), env=mode_env).stdout
             p_cu = json.loads(self._hook("prompt", json.dumps({"conversation_id": sid, "hook_event_name": "beforeSubmitPrompt", "prompt": "hi"}), env=mode_env).stdout)["additional_context"]
             p_cx = json.loads(self._hook("prompt", json.dumps({"session_id": sid, "turn_id": "t1", "hook_event_name": "UserPromptSubmit", "prompt": "hi"}), env=mode_env).stdout)["hookSpecificOutput"]["additionalContext"]
             for ptxt in (p_cl, p_cu, p_cx):
                 self.assertIn("当前阶段 execute", ptxt)
+                self.assertIn("待答问题", ptxt)
+            self.assertEqual(json.loads((self.state_dir / sid).read_text())["ask"], ["排序按 due 还是按标题？"])
             # First-turn no-state injection + bad sid rejection
             fresh = "fresh-receipt-01"
             for raw, ext_fn in ((json.dumps({"session_id": fresh, "hook_event_name": "UserPromptSubmit", "prompt": "hi"}), lambda s: s),
                                 (json.dumps({"conversation_id": fresh, "hook_event_name": "beforeSubmitPrompt", "prompt": "hi"}), lambda s: json.loads(s)["additional_context"]),
                                 (json.dumps({"session_id": fresh, "turn_id": "t1", "hook_event_name": "UserPromptSubmit", "prompt": "hi"}), lambda s: json.loads(s)["hookSpecificOutput"]["additionalContext"])):
                 txt = ext_fn(self._hook("prompt", raw, env=mode_env).stdout)
-                self.assertIn(f"session={fresh}", txt); self.assertIn("Stop 未由此验证", txt)
+                self.assertIn(f"session={fresh}", txt); self.assertNotIn("Stop", txt)
             self.assertFalse((self.state_dir / fresh).exists())
             self.assertEqual(self._hook("prompt", '{"session_id":"../escape","hook_event_name":"UserPromptSubmit"}', env=mode_env).stdout, "")
 
@@ -245,7 +239,6 @@ class HooksAndProtocolsTests(unittest.TestCase):
         self._stage(sid, "enter", "verify"); self._stage(sid, "enter", "execute")
         self.assertTrue(json.loads((self.state_dir / sid).read_text())["prior"][0]["evidence"])
         self.assertEqual(self._stage(sid, "start", "investigate") if False else self._stage("inv-01", "start", "investigate").returncode, 0)
-        self.assertEqual(self._hook("stop", '{"session_id":"inv-01","stop_hook_active":false}').stdout, "")
         self.assertEqual(self._stage("inv-01", "end").returncode, 0)
 
         pr = self.base / "pend-r"; init_git_repo(pr); other_pr = self.base / "pend-o"; init_git_repo(other_pr)
@@ -262,6 +255,53 @@ class HooksAndProtocolsTests(unittest.TestCase):
         for code in (0, 37):
             ws = run_cmd([sys.executable, "-IB", str(FLOW_ROUTE / "with-scratch.py"), "--", bash_exe(), "-c", 'printf "%s\\n" "$JSTACK_SCRATCH_DIR"; exit "$1"', "_", str(code)], env=self.env)
             self.assertEqual(ws.returncode, code); self.assertFalse(Path(ws.stdout.strip()).exists())
+
+    def test_code_size_counts_non_whitespace_bytes_and_enforces_line_cap(self) -> None:
+        ws = self.base / "size"
+        init_git_repo(ws)
+        source = ws / "jstack"
+        source.touch()
+        run_cmd(["git", "add", "jstack"], cwd=ws)
+        check = extract_shell_func([CHECK_SH], "check_repo_size_budget")
+
+        def measure() -> subprocess.CompletedProcess[str]:
+            return run_cmd([bash_exe(), "-c", f'ROOT="$PWD"\n{check}\ncheck_repo_size_budget'], cwd=ws, env=self.env)
+
+        for data in (b"x = 1; y = 2\n", b"x=1;\n  y=2\n"):
+            source.write_bytes(data)
+            result = measure()
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("代码非空白字节 7（仅诊断）", result.stdout)
+        source.write_bytes(b"x\n" * 7801)
+        self.assertNotEqual(measure().returncode, 0)
+
+    def test_protocols_preserve_gate_clauses_or_fail_before_writing(self) -> None:
+        compiler = runpy.run_path(str(COMPILER))
+        flow = self.base / "flow"
+        shutil.copytree(FLOW_SRC, flow)
+        table = flow / "skills/route/stages.md"
+        out = self.base / "protocols"
+        compile_all = compiler["compile_protocols"]
+        gates = runpy.run_path(str(STAGE_TABLE))["parse_stage_table"](table.read_text())
+        # Exercise punctuation, a long first sentence and a mandatory final clause.
+        gate = "Verify the precise candidate revision and check each recorded result against it. Require all checks."
+        source = table.read_text().replace(gates["verify"]["gate"], gate)
+        table.write_text(source)
+        compile_all(REPO, flow, out)
+        before = {p.name: p.read_text() for p in out.glob("*.md")}
+        for name, text in before.items():
+            if name == "investigate.md":
+                self.assertIn(gates["investigate"]["gate"], text)
+            else:
+                self.assertIn(gate, text)
+                if name != "patch.md":
+                    self.assertIn(gates["review"]["gate"], text)
+                for stage in ("land", "archive"):
+                    self.assertIn(gates[stage]["gate"], text)
+        table.write_text(source.replace(gate, gate + " Do not drop this." * 250))
+        with self.assertRaisesRegex(compiler["CompileError"], "超出预算"):
+            compile_all(REPO, flow, out)
+        self.assertEqual(before, {p.name: p.read_text() for p in out.glob("*.md")})
 
     def test_composable_and_replaceable_stage_providers(self) -> None:
         cmod = runpy.run_path(str(COMPILER))

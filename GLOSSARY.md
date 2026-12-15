@@ -32,7 +32,7 @@ The delivery boundary declared for a managed run, such as a verified branch or a
 Keel's read-only reasoning role for independent checks in a managed run.
 
 **gate**:
-A condition a stage must meet before the workflow moves on, enforced by structure (hook or script) where the harness allows.
+A condition a stage must meet before the workflow moves on, checked against recorded evidence. The harness decides when a turn ends.
 _Avoid_: check, checkpoint
 
 **gate model**:

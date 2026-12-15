@@ -49,7 +49,7 @@ def _gh(host: str, method: str, endpoint: str, body: str | None = None, paginate
     if res.returncode != 0:
         raise ValueError(f"GitHub {method} {endpoint} 失败（gh 退出码 {res.returncode}）" + (f"：{res.stderr.strip()}" if res.stderr.strip() else ""))
     return json.loads(res.stdout) if res.stdout.strip() else None
-def publish(state_dir: Path, run_id: str, explicit: str | None = None, environ: str | None = None) -> None:
+def publish(state_dir: Path, run_id: str, explicit: str | None = None, environ: str | None = None, *, write_tracked: bool = False) -> None:
     path = state_dir.parent / "runs.jsonl"
     row = _load_run(path, run_id)
     if not row or row.get("status") != "completed" or not row.get("report"): raise ValueError("没有可发布的已完成运行摘要")
@@ -59,8 +59,13 @@ def publish(state_dir: Path, run_id: str, explicit: str | None = None, environ: 
         directory = Path(rec).resolve()
     else: directory = Path(explicit or environ or os.getcwd()).resolve()
     if not config.same_repository(rec, directory): raise ValueError("运行摘要属于另一个仓库")
-    ticket, prs = row.get("ticket"), [i for i in row.get("prs") or [] if isinstance(i, str)]
-    tickets = [ticket] if row.get("ticket_explicit") and ticket not in (None, "", "-") else []
+    # Legacy archives have one known target, not every alias in "tickets".
+    parts = row.get("ticket_results") or {row.get("ticket"): {**row, "explicit": row.get("ticket_explicit")}}
+    eligible = {k: v for k, v in parts.items() if not v.get("worktree") or v["worktree"] == rec}
+    if len(eligible) != len(parts): print("jstack: 其他工作树的 ticket 结果仅保存在本地归档")
+    parts = eligible
+    tickets = [k for k, v in parts.items() if v.get("explicit") and k not in (None, "", "-")]
+    prs = {p for v in parts.values() for p in v.get("prs") or [] if isinstance(p, str)}
     if not tickets and not prs: print("jstack: 运行摘要已留在本地"); return
     root = _repo_root(directory)
     cfg, origin_url, remote = config.tracker_settings(root), config.git(root, "config", "--get", "remote.origin.url")[1], config.remote_id(root)
@@ -73,8 +78,8 @@ def publish(state_dir: Path, run_id: str, explicit: str | None = None, environ: 
         elif not origin_url and config.git(root, "remote")[1].split():
             raise ValueError(f"认不出远端：没有 origin（现有远端：{', '.join(config.git(root, 'remote')[1].split())}）。在 .jstack/config.json 的 tracker.type 里指定 github 或 local")
         else: tt = "local"
-    local_files, issues, pull_reqs = [], [], []
-    if tt == "local": local_files = [_local_ticket(root, cfg, str(v)) for v in tickets]
+    local_files, issues, pull_reqs = {}, [], {}
+    if tt == "local": local_files = {_local_ticket(root, cfg, str(v)): v for v in tickets}
     elif tt == "github":
         if not remote: raise ValueError("tracker.type=github 需要 GitHub remote")
         for v in tickets:
@@ -85,19 +90,29 @@ def publish(state_dir: Path, run_id: str, explicit: str | None = None, environ: 
     if prs and not remote: raise ValueError("报告只发往当前仓库的 GitHub PR")
     if remote and host and slug:
         for url in prs:
-            p, parts = urlsplit(url), urlsplit(url).path.strip("/").split("/")
-            if p.scheme != "https" or not p.hostname or p.hostname.casefold() != host.casefold() or len(parts) != 4 or parts[2] != "pull" or not parts[3].isdigit() or f"{parts[0]}/{parts[1]}".casefold() != slug.casefold():
+            p, segments = urlsplit(url), urlsplit(url).path.strip("/").split("/")
+            if p.scheme != "https" or not p.hostname or p.hostname.casefold() != host.casefold() or len(segments) != 4 or segments[2] != "pull" or not segments[3].isdigit() or f"{segments[0]}/{segments[1]}".casefold() != slug.casefold():
                 raise ValueError("报告只发往当前仓库的 GitHub PR")
-            pull_reqs.append(parts[3])
+            pull_reqs[segments[3]] = url
     excerpt = str(row.get("report") or "").strip("\n")
     if not excerpt: raise ValueError("运行记录里没有摘要")
-    checks = "\n".join(f"- {i.removeprefix('verify ')}" for i in (row.get("evidence") or []) if isinstance(i, str) and i.startswith("verify ")) or "- 本次无验证记录"
-    defs = "\n".join(f"- {i}" for i in (row.get("defaults") or [])) or "- 无"  # type: ignore[union-attr]
-    summary = f"## 运行摘要\n\n{excerpt}\n\n## 验证\n\n{checks}\n\n## 默认决定\n\n{defs}".replace("<!-- jstack-", "&lt;!-- jstack-").replace("<!-- /jstack-", "&lt;!-- /jstack-")
+    defs = "\n".join(f"- {i}" for i in (row.get("defaults") or [])) or "- 无"
+    def summary(ref=None, pr=None):
+        checks = []
+        for key, part in parts.items():
+            if (pr and pr not in part["prs"]) or (not pr and key != ref): continue
+            label = f"[{key}] " if len(parts) > 1 else ""
+            checks.extend(f"- {label}{i.removeprefix('verify ')}" for i in part.get("evidence") or [] if isinstance(i, str) and i.startswith("verify "))
+        proof = "\n".join(checks) or "- 本次无验证记录"
+        return f"## 运行摘要\n\n{excerpt}\n\n## 验证\n\n{proof}\n\n## 默认决定\n\n{defs}".replace("<!-- jstack-", "&lt;!-- jstack-").replace("<!-- /jstack-", "&lt;!-- /jstack-")
+    deferred = []
     with config.locked(path.with_name("report.lock")):
-        for tp in dict.fromkeys(local_files):
+        for tp, ref in local_files.items():
+            if not write_tracked and config.git(root, "--literal-pathspecs", "ls-files", "--error-unmatch", "--", str(tp.relative_to(root)))[0] != 1:
+                deferred.append(ref)
+                continue
             cur = tp.read_text(encoding="utf-8")
-            upd = _section_for(cur, row, summary)
+            upd = _section_for(cur, row, summary(ref))
             if upd != cur: config.atomic_write(tp, upd, mode=stat.S_IMODE(tp.stat().st_mode))
         if remote and host and slug:
             for num in dict.fromkeys(issues):
@@ -105,17 +120,19 @@ def publish(state_dir: Path, run_id: str, explicit: str | None = None, environ: 
                 pgs = _gh(host, "GET", ep, paginate=True) or []
                 if isinstance(pgs, dict): pgs = [pgs]
                 if not any(isinstance(c, dict) and isinstance(c.get("body"), str) and c["body"].startswith(marker + "\n") for pg in pgs if isinstance(pg, list) for c in pg):
-                    _gh(host, "POST", ep, f"{marker}\n{summary}")
-            for num in dict.fromkeys(pull_reqs):
+                    _gh(host, "POST", ep, f"{marker}\n{summary('#' + num)}")
+            for num, url in pull_reqs.items():
                 ep = f"repos/{slug}/pulls/{num}"
                 cur = _gh(host, "GET", ep)
                 body = (cur.get("body") if isinstance(cur, dict) else "") or ""
-                if (upd := _section_for(body, row, summary)) != body: _gh(host, "PATCH", ep, upd)
-    print("jstack: 运行摘要已写入 tracker")
+                if (upd := _section_for(body, row, summary(pr=url))) != body: _gh(host, "PATCH", ep, upd)
+    if deferred:
+        print(f"jstack: 摘要已归档；未改动已跟踪的 ticket：{', '.join(deferred)}。要写入工作树，请运行 ./jstack report {run_id}")
+    else: print("jstack: 运行摘要已写入 tracker")
 def main() -> int:
     if os.environ.get("JSTACK_SUBAGENT_ID"): sys.exit("jstack: 子代理不能发布运行摘要")
     ap = argparse.ArgumentParser(prog="./jstack report"); ap.add_argument("run_id"); ap.add_argument("--repo", help="任务仓库目录；默认用运行记录里的 repo")
-    try: publish(config.state_directory(), (args := ap.parse_args()).run_id, explicit=args.repo, environ=os.environ.get("JSTACK_REPO"))
+    try: publish(config.state_directory(), (args := ap.parse_args()).run_id, explicit=args.repo, environ=os.environ.get("JSTACK_REPO"), write_tracked=True)
     except (OSError, ValueError, subprocess.SubprocessError) as exc: sys.exit(f"jstack: 发布运行摘要失败：{exc}")
     return 0
 if __name__ == "__main__":

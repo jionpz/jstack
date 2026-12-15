@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Single-process UserPromptSubmit / Stop hook engine for all 5 harnesses."""
+"""Single-process UserPromptSubmit hook engine for all 5 harnesses."""
 from __future__ import annotations
 
 import json, os, sys
@@ -10,7 +10,7 @@ _ROUTE = _HERE.parent / "skills/route"
 if str(_ROUTE) not in sys.path:
     sys.path.insert(0, str(_ROUTE))
 
-import config, gate, run_ledger, stage_table
+import config, run_ledger, stage_table
 
 ENV_SIDS = ("JSTACK_SESSION_ID", "PI_SESSION_ID", "CLAUDE_CODE_SESSION_ID", "CURSOR_CONVERSATION_ID", "CODEX_SESSION_ID")
 def _hook_sid(payload: dict[str, object]) -> str:
@@ -61,7 +61,7 @@ def _prompt(payload: dict[str, object], script: str, commands_arg: str) -> int:
     proto = "cursor" if payload.get("hook_event_name") == "beforeSubmitPrompt" else ("codex" if payload.get("turn_id") else "claude")
     sid, state_dir = _hook_sid(payload), config.state_directory()
     sf = (state_dir / sid) if sid and config.safe_id(sid) else None
-    receipt = f"jstack 提示门禁注入：session={sid}（仅证明提示 hook 已运行，Stop 未由此验证）" if sf else ""
+    receipt = f"jstack 提示门禁注入：session={sid}" if sf else ""
     data = config.load_state(sf) if sf else None
     if data and not os.environ.get("JSTACK_REPO") and data.get("repo"): os.environ["JSTACK_REPO"] = str(data["repo"])
     repo = config.find_repo_root()
@@ -71,7 +71,6 @@ def _prompt(payload: dict[str, object], script: str, commands_arg: str) -> int:
         lines = [x for x in (receipt, warn) if x]
         if receipt: lines.append(f"jstack: 修改、审查、排错和仓库代码问题先加载本仓库的 route，按其阶段表执行。若技能列表里没有它，读取 {_ROUTE}/SKILL.md。普通对话直接回复；用户已明确调用其他入口时直接沿用。")
         _emit("\n".join(lines), proto); return 0
-    if data.get("ask"): run_ledger._cmd_clear_ask(sf, state_dir)
     path = [str(s) for s in (data.get("path") or [])] if isinstance(data.get("path"), list) else []
     stage = str(data.get("stage") or "")
     if not path or not stage: return 0
@@ -100,30 +99,10 @@ def _prompt(payload: dict[str, object], script: str, commands_arg: str) -> int:
         owe = _steady_owed(data, stage, n, repo)
         seg = (f" | 待补：{owe}" if owe else "") + (f" | 已采用的默认决定：{d} 条" if d else "")
         line3 = f"仓库配置：{cfg_one} | {warn}" if cfg_one and warn else (f"仓库配置：{cfg_one}" if cfg_one else warn)
-        out = [receipt, f"jstack 阶段门禁：当前阶段 {stage} | 证据 {n} 条{seg} | 下一步：{f'enter {nxt}' if nxt else 'end'} | {st}"]
+        out = [receipt, f"jstack 阶段门禁：当前阶段 {stage} | 证据 {n} 条{seg} | 下一步：{f'enter {nxt}' if nxt else ('status' if data.get('ask') else 'end')} | {st}"]
         if line3: out.append(line3)
+    if data.get("ask"): out[1] += " | 有待答问题，查看 status；用户明确答复后逐条用 answer 记录"
     _emit("\n".join(out), proto); return 0
-def _stop(payload: dict[str, object], script: str) -> int:
-    if _cursor_defer(script, "stop"): return 0
-    is_cursor = payload.get("hook_event_name") == "stop"
-    if not is_cursor and payload.get("stop_hook_active") is True: return 0
-    sid = _hook_sid(payload)
-    sf = (config.state_directory() / sid) if sid and config.safe_id(sid) else None
-    data = config.load_state(sf) if sf else None
-    if sf is None or data is None: return 0
-    asks = [str(q) for q in (data.get("ask") or []) if q]  # type: ignore[union-attr]
-    lc = payload.get("loop_count")
-    if is_cursor:
-        if payload.get("status") != "completed" or (isinstance(lc, (int, float)) and not isinstance(lc, bool) and int(lc) >= 3) or asks: return 0
-    elif asks and (msg := str(payload.get("last_assistant_message") or "")) and any(q in msg for q in asks): return 0
-    cwd = payload.get("cwd")
-    fb = Path(cwd) if isinstance(cwd, str) and cwd and not os.environ.get("JSTACK_REPO") else Path(os.environ.get("JSTACK_REPO") or os.getcwd())
-    res = gate.evaluate_gate(sf, mode="stop", fallback_repo=fb)
-    if res["ok"]: return 0
-    st = f'"{_ROUTE}/stage.sh"'
-    reason = f'jstack verify/review/land 门禁：以下阶段产出尚未齐全：{";".join(str(m) for m in res["missing"])}。请按当前阶段进入并记录真实结果；执行 {st} show 可查看现有状态。等待用户决定时先执行 {st} ask "<具体问题>"，再在回复中完整提出该问题。'  # type: ignore[index]
-    print(json.dumps({"followup_message": reason} if is_cursor else {"decision": "block", "reason": reason}, ensure_ascii=False, separators=(",", ":")))
-    return 0
 def main() -> int:
     mode, script, cmds, argv = sys.argv[1], "", "", sys.argv[2:]
     while argv:
@@ -135,7 +114,7 @@ def main() -> int:
     try:
         raw = sys.stdin.read()
         payload = json.loads(raw) if raw.strip() else {}
-        return (_prompt(payload, script, cmds) if mode == "prompt" else _stop(payload, script)) if isinstance(payload, dict) else 0
+        return _prompt(payload, script, cmds) if mode == "prompt" and isinstance(payload, dict) else 0
     except Exception: return 0
 if __name__ == "__main__":
     raise SystemExit(main())

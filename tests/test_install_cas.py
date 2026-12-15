@@ -96,7 +96,7 @@ class InstallAndCasTests(unittest.TestCase):
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr); self.assertIn("vendor 模式 cas", res.stdout)
         lock = json.loads((app / ".jstack/lock.json").read_text())
         self.assertEqual(lock["vendor_mode"], "cas"); tree = lock["vendor"]["tree"]
-        sk, hk = "plugins/flow/skills/route/SKILL.md", "plugins/flow/hooks/stop.sh"
+        sk, hk = "plugins/flow/skills/route/SKILL.md", "plugins/flow/hooks/prompt.sh"
         v_sk, c_sk = app / ".jstack/vendor" / sk, self.iso.cas_dir / tree / sk
         self.assertEqual(v_sk.stat().st_ino, c_sk.stat().st_ino)
         self.assertEqual(stat.S_IMODE(v_sk.stat().st_mode), 0o444)

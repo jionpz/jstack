@@ -35,7 +35,7 @@ class ManagedToolsTests(unittest.TestCase):
         root = self.iso.base / name
         for d in ("scripts", "src/flow/skills/route", "src/managed"):
             (root / d).mkdir(parents=True, exist_ok=True)
-        for f in ("scripts/managed-export.py", "scripts/tool-policy.py", "scripts/_export_common.py", "src/flow/skills/route/stage_table.py"):
+        for f in ("scripts/managed-export.py", "scripts/tool-policy.py", "scripts/_tool_policy.py", "scripts/_export_common.py", "src/flow/skills/route/stage_table.py"):
             shutil.copy2(REPO / f, root / f)
         (root / EXECUTE).write_text("只读调查。\n"); (root / PLAN).write_text("输出 ticket 图。\n")
         (root / ADVISORY_PLAN).write_text("自主规划提示。\n")
@@ -58,9 +58,7 @@ class ManagedToolsTests(unittest.TestCase):
             "| M, ambiguous | two readings | clarify, execute, verify, review, land, archive |\n"
             "| L | several features | clarify, plan, execute, verify, review, land, archive |\n| XL | many sessions | plan with wayfinder |\n| Question | why | execute only |\n"
         )
-        profs = {k: {"role": k, "capabilities": ["read", "edit", "write", "bash"] if k == "developer" else ["read", "bash"], "optional_capabilities": []}
-                 for k in ("developer", "verifier", "reviewer", "releaser", "archivist")}
-        (root / POLICY).write_text(json.dumps({"protocol_version": "1.0", "profiles": profs, "harnesses": {"pi": {"read": {"native": ["read"]}}}}))
+        shutil.copy2(REPO / POLICY, root / POLICY)
         for p in PROVIDERS.values():
             (root / p).parent.mkdir(parents=True, exist_ok=True); (root / p).write_text(f"provider {p}\n")
         return root
@@ -77,6 +75,43 @@ class ManagedToolsTests(unittest.TestCase):
                 ln = "| " + " | ".join(cells) + " |"
             lines.append(ln)
         (root / STAGES).write_text("\n".join(lines) + "\n")
+
+    def test_exports_share_one_policy_schema_and_digest(self) -> None:
+        fixture = self._export_fixture(ticket=True)
+        commands = [
+            ["tools", "export"], ["managed-export", "--route"], ["managed-export", "--ticket-id", "T1"],
+            ["managed-export", "--route", "--protocol-version", "2.0", "--planning-contract", "advisory"],
+            ["managed-export", "--ticket-id", "T1", "--protocol-version", "2.0", "--size", "M"],
+        ]
+
+        def exports():
+            return [run_cmd([str(REPO / "jstack"), *args, "--root", "."], cwd=fixture) for args in commands]
+
+        local, *managed = exports()
+        self.assertEqual(local.returncode, 0, local.stderr)
+        for result in managed:
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads(result.stdout)["tool_policy"], json.loads(local.stdout))
+
+        policy = fixture / POLICY
+        raw = policy.read_text()
+        bad_cap = json.loads(raw)
+        bad_cap["profiles"]["router"]["capabilities"].append("unknown_cap")
+        bad_mapping = json.loads(raw)
+        bad_mapping["harnesses"]["pi"]["bash"]["native"] = [{}]
+        for text, diagnostic in (
+            ('{"profiles":{},' + raw.lstrip()[1:], "重复字段"),
+            (json.dumps(bad_cap), "unknown_cap"),
+            (json.dumps(bad_mapping), "工具名"),
+            ("{", "不是合法 JSON"),
+        ):
+            policy.write_text(text)
+            for args, result in zip(commands, exports()):
+                with self.subTest(command=args, diagnostic=diagnostic):
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertEqual(result.stdout, "")
+                    self.assertIn(diagnostic, result.stderr)
+                    self.assertNotIn("Traceback", result.stderr)
 
     def test_managed_export_investigation_ticket_and_route(self) -> None:
         r = self._export_fixture("inv", ticket=False)
@@ -135,6 +170,12 @@ class ManagedToolsTests(unittest.TestCase):
         rt_v2_strict = json.loads(run_cmd([*tk_cmd, "--route", "--protocol-version", "2.0", "--planning-contract", "strict", "--completion-target", "merged"]).stdout)
         self.assertEqual(rt_v2["content_digest"], rt_v2_strict["content_digest"])
         self.assertNotIn("planning_contract", rt_v2)
+        for pkg in (rt_v1_implicit, rt_v1_explicit, rt_v2, rt_v2_strict):
+            self.assertEqual(pkg["instructions"]["plan"], (tr / PLAN).read_text())
+            source = next(s for s in pkg["sources"] if s["path"] == PLAN)
+            self.assertEqual(source["sha256"], hashlib.sha256((tr / PLAN).read_bytes()).hexdigest())
+            prefix = f"[protocol_version={pkg['protocol_version']}] "
+            self.assertTrue(all(rule["description"].startswith(prefix) for rule in pkg["route_rules"]))
         self.assertEqual((rt_v2["protocol_version"], rt_v2["execution_model"], rt_v2["completion_target"], rt_v2["direct_single_ticket_sizes"], rt_v2["content_digest"]),
                          ("2.0", "autonomous_cycle", "merged", ["XS", "S"], _digest(rt_v2)))
         ob = rt_v2["obligations"]
@@ -174,6 +215,14 @@ class ManagedToolsTests(unittest.TestCase):
         real_v2 = json.loads(real_v2_res.stdout)
         self.assertEqual((real_v2["protocol_version"], real_v2["execution_model"], real_v2["completion_target"], real_v2["content_digest"]),
                          ("2.0", "autonomous_cycle", "merged", _digest(real_v2)))
+        plan = real_v2["instructions"]["plan"]
+        self.assertIn("`facts.route_rules[].description`", plan)
+        self.assertIn("`[protocol_version=1.0]` permits only `XS` or `S`", plan)
+        self.assertIn("`[protocol_version=2.0]` permits `XS`, `S` or `M`", plan)
+        self.assertIn("Only `XS` and `S` requests can", plan)
+        self.assertEqual(plan, (REPO / PLAN).read_text())
+        self.assertEqual(next(s["sha256"] for s in real_v2["sources"] if s["path"] == PLAN),
+                         hashlib.sha256(plan.encode()).hexdigest())
         real_adv_res = run_cmd([str(REPO / "jstack"), "managed-export", "--route", "--protocol-version", "2.0", "--planning-contract", "advisory", "--completion-target", "merged"], cwd=REPO)
         self.assertEqual(real_adv_res.returncode, 0, real_adv_res.stderr)
         real_adv = json.loads(real_adv_res.stdout)

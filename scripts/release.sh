@@ -73,7 +73,9 @@ fi
 
 notes="验证提交：${candidate}。静态 CI、Claude Code 和 Pi smoke 已通过。"
 for harness in omp cursor codex; do
-	if grep -q "^✓ ${harness} smoke 通过$" "$smoke_log"; then
+	if [ "$harness" = codex ] && grep -qxF '✓ codex smoke 离线通过（模型、Hook、委派未验证）' "$smoke_log"; then
+		result="离线通过（模型、Hook、委派未验证）"
+	elif grep -q "^✓ ${harness} smoke 通过$" "$smoke_log"; then
 		result="通过"
 	elif grep -q "^! ${harness} smoke 未通过或未安装" "$smoke_log"; then
 		result="未通过或未安装"

@@ -19,7 +19,7 @@ JStack 是一套面向多宿主（Claude Code、Pi、OMP、Cursor、Codex）的�
 
 - `investigate.md`（`Question`）：只读调查与引用答复。
 - `patch.md`（`XS`）：极小改动，允许单跳 + `tree receipt` 直通。
-- `feature.md`（`S`/`M` 功能与修复）与 `refactor.md`（`S`/`M` 重构）：强制独立新上下文 `flow:verify`。
+- `feature.md`（S/M 功能与修复）与 `refactor.md`（S/M 重构）优先独立验证。缺委派能力时直接执行验收并明确标注。
 - `epic.md`（`L`/`XL` 规模泄压阀）：澄清、拆分 DAG 后按 frontier 推进。
 
 每份快路径协议受 `./jstack check` 预算守卫约束（`≤ 900` Tokens，禁止二次跨文件跳转），日常对话稳态注入压缩至 `≤ 3` 行、常驻上下文 `≤ 350` Tokens（`ADR-0011`）。
@@ -30,7 +30,7 @@ JStack 是一套面向多宿主（Claude Code、Pi、OMP、Cursor、Codex）的�
 
 - **仓外契约锁**：`stage.sh contract lock` 冻结允许/禁止修改的路径 glob（`allowed_globs` / `forbidden_globs`）、基线提交与必检命令，以 HMAC 签名保存在用户状态目录 `~/.local/state/jstack/contracts/`，校验采用 `git -z` 三路变更并集，防止模型越权修改或篡改契约。
 - **纯内容树回执（`tree receipt`）**：验证时基于临时索引（`read-tree HEAD` + `core.sparseCheckout` 保护 + `add -A --sparse`）计算工作树 `treeSha`，执行 `verify.command` 与 `requiredChecks` 后签发 HMAC 回执至 `~/.local/state/jstack/receipts/`。
-- **物理门禁闭合**：`Stop` hook、`stage.sh end` 与 Git `pre-push` hook 均核验当前工作树（及待推送提交 `^{tree}`）与已签发 `treeSha` 一致，确保 `verify → commit → push` 免重跑且不可绕过（`ADR-0013`）。
+- **完成判定**：`stage.sh end` 核对已记录证据和当前树，无需在宿主停止时运行任何检查。Git `pre-push` 由项目显式选择安装。
 
 ## 4. 项目级 CAS 只读水合（`--vendor-mode cas`）
 
@@ -40,5 +40,5 @@ JStack 是一套面向多宿主（Claude Code、Pi、OMP、Cursor、Codex）的�
 
 ## 5. 五端门禁与状态收敛
 
-- 五种宿主通过薄入口脚本（`prompt.sh` / `stop.sh`）或轻量 TS 扩展（`src/flow/extensions/{pi,omp}.ts`）接入同一内核。
+- 五种宿主通过 `prompt.sh` 或 TS 扩展提供阶段提示，宿主自行决定回合结束。
 - 运行账本与状态保存在 `${JSTACK_STATE_DIR:-~/.local/state/jstack/sessions}`，支持跨会话 `resume` 接管、收尾报告发布（`report`）与可选 `gbrain` 归档（`memory.gbrain=true`）。
