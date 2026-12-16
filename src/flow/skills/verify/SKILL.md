@@ -8,7 +8,7 @@ disable-model-invocation: true
 
 ## Interactive route
 
-Verify the actual candidate against the acceptance criteria. Use a separate acceptance check after author testing. XS checks directly. Prefer one fresh verifier for S/M, two for L/XL.
+Verify the actual candidate against the acceptance criteria. Use a separate acceptance check after author testing. XS checks directly. Prefer one fresh verifier for S/M, two for L/XL (one for a low-risk local XS/S Epic sub-ticket unless two are required).
 
 If native delegation is absent or fails to start, run the acceptance checks directly, label the evidence `direct`, and continue without asking for an installation. Retain any reports already received. Never count a direct run as independent, replace a failed result, or waive an explicit project requirement. If a necessary check cannot run, report the gap and continue independent work.
 

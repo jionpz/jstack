@@ -156,6 +156,8 @@ class HooksAndProtocolsTests(unittest.TestCase):
             self.assertIn('answer "<exact question?>" "<decision>"', t)
         self.assertIn("--size Question investigate", texts["investigate"]); self.assertIn("--size XS", texts["patch"])
         self.assertIn("2 independent fresh-context verifiers", texts["epic"]); self.assertIn("memory.gbrain=true", texts["epic"])
+        for tok in ("1 fresh-context verifier", "`XS`/`S`", "<=3 paths", "1 module", ".jstack/", ".github/", "openapi.*", "`api`/`public`/`schema(s)`/`hooks`/`permissions`", "combined behavior", "1st-verifier failure returns to `execute` (never waived)", "never count `direct` as independent"): self.assertIn(tok, texts["epic"])
+        for doc in (STAGES_MD, FLOW_ROUTE / "SKILL.md", FLOW_SRC / "skills/verify/SKILL.md"): self.assertIn("low-risk local XS/S Epic sub-ticket", doc.read_text())
         for name in ("feature", "refactor", "epic"):
             self.assertIn("If delegation cannot start", texts[name])
             self.assertIn("label them `direct`", texts[name])
