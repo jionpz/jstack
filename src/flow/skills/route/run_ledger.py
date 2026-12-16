@@ -368,13 +368,13 @@ def _cmd_review(args: list[str], sf: Path, sdir: Path, actor: str | None, *, bou
                 if resos[fid] != resolution: raise LedgerError(f"{fid} 已有处置 {resos[fid]['action']}：{resos[fid]['text']}", kind="RESOLUTION_CONFLICT")
                 if _resolution_logged(sdir, bound_run[0], fid, resolution): return None
             resos[fid], entry, ev, pay = resolution, f"review resolution {fid} {act} {text}", "resolution", {"id": fid, **resolution}
-        else:
+        sha = _tree_id(_repo_of(d)) if kind == "complete" else ""
+        if kind == "complete":
             rev["complete"], entry, ev, pay = text, f"review complete {text}", "review_complete", {"text": text}
             rev.pop("reused", None)
-            if basis := gate.review_basis(d, _repo_of(d), sdir, def_stages): rev["basis"] = basis
+            if basis := gate.review_basis(d, _repo_of(d), sdir, def_stages, current_tree=sha): rev["basis"] = basis
             else: rev.pop("basis", None)
-        sha = _tree_id(_repo_of(d)) if kind == "complete" else ""
-        if kind == "complete" and sha: d.setdefault("trees", {})["review"] = sha
+            if sha: d.setdefault("trees", {})["review"] = sha
         return ev, pay, sha, "" if bound_run else f"jstack: 已记录 {entry}"
     return _mutate(sf, sdir, actor, _fn)
 def _cmd_land(args: list[str], sf: Path, sdir: Path, actor: str | None) -> int:
@@ -576,13 +576,13 @@ def _finish_resume(src: Path, dst: Path, d: dict[str, object], pending: dict[str
     if errors: raise OSError(f"{config.RESUME_INCOMPLETE}：{'; '.join(errors)}")
     del d["resume_pending"]; _write_state(dst, d)
     print(f"jstack: 已在 {d['ticket']} 的 {d['stage']} 阶段续跑 {run_id}"); return 0
-def _can_keep_review(d: dict[str, object], wroot: Path, sdir: Path, dstages: Path) -> bool:
+def _can_keep_review(d: dict[str, object], wroot: Path, sdir: Path, dstages: Path, cur_tree: str) -> bool:
     rev, trees = d.get("review"), d.get("trees")
     if "review" not in (d.get("path") or []) or d.get("worktree_rebound") or d.get("ask") or d.get("failed_checks") or not isinstance(rev, dict) or not rev.get("complete") or not isinstance(rev.get("basis"), str) or not rev["basis"]: return False
     finds, resos = rev.get("findings"), rev.get("resolutions")
     if not isinstance(finds, dict) or not isinstance(resos, dict) or any(fid not in resos or not isinstance(resos[fid], dict) or resos[fid].get("action") not in ("fixed", "dismissed") or not str(resos[fid].get("text") or "").strip() for fid in finds): return False
-    if not isinstance(trees, dict) or not trees.get("review") or trees["review"] != _tree_id(wroot) or contract.inspect_receipt(wroot, sessions_dir=sdir, verify_required=False)["reason_code"] in ("VERIFY_FAILED", "RECEIPT_SUPERSEDED_BY_FAILURE", "RECEIPT_CORRUPT", "RECEIPT_BAD_SIGNATURE", "CONTRACT_TAMPERED", "SCOPE_VIOLATION", "VERIFY_CONFIG_ERROR"): return False
-    return gate.review_basis(d, wroot, sdir, dstages) == rev.get("basis")
+    if not isinstance(trees, dict) or not trees.get("review") or trees["review"] != cur_tree or contract.inspect_receipt(wroot, sessions_dir=sdir, verify_required=False, _tree=cur_tree)["reason_code"] in ("VERIFY_FAILED", "RECEIPT_SUPERSEDED_BY_FAILURE", "RECEIPT_CORRUPT", "RECEIPT_BAD_SIGNATURE", "CONTRACT_TAMPERED", "SCOPE_VIOLATION", "VERIFY_CONFIG_ERROR"): return False
+    return gate.review_basis(d, wroot, sdir, dstages, current_tree=cur_tree) == rev.get("basis")
 def _cmd_resume(args: list[str], sf: Path, sdir: Path, dstages: Path | None = None) -> int:
     rest, repo_opt = list(args), ""
     if rest and rest[0] == "--repo":
@@ -623,7 +623,7 @@ def _cmd_resume(args: list[str], sf: Path, sdir: Path, dstages: Path | None = No
                 if not plist or not stage: raise ValueError("阶段记录缺少 path/stage")
                 if d.get("run_id") != run_id: raise ValueError("运行 ID 与原会话不符")
                 if str(d.get("ticket") or "") != tk: raise ValueError("当前 ticket 与原运行不符")
-                location, keep_rev = {}, False
+                location, keep_rev, cur_tree = {}, False, ""
                 if rebind: old_wt, new_wt = _rebind_worktree(d, repo_val, sdir); location = {"from_worktree": str(old_wt), "worktree": str(new_wt)}
                 else:
                     if not config.same_repository(d.get("repo"), repo_val): raise ValueError("请在原运行的仓库续跑")
@@ -634,11 +634,12 @@ def _cmd_resume(args: list[str], sf: Path, sdir: Path, dstages: Path | None = No
                             rd = contract.receipt_directory(contract.resolve_worktree_root(repo_val), sdir)
                             if (rd / "latest.json").is_file() or (rd / "last-fail.json").is_file(): d["verify_required"] = True
                         except contract.ContractError: pass
-                    keep_rev = bool(cwt and _can_keep_review(d, cwt, sdir, dstages or (Path(__file__).resolve().parent / "stages.md")))
+                    cur_tree = _tree_id(cwt) if cwt else ""
+                    keep_rev = bool(cwt and cur_tree and _can_keep_review(d, cwt, sdir, dstages or (Path(__file__).resolve().parent / "stages.md"), cur_tree))
                 recheck = tuple(s for s in RECHECK_STAGES if not (keep_rev and s == "review"))
                 ns = next((s for s in plist if s in recheck and RECHECK_STAGES.index(s) <= RECHECK_STAGES.index(stage)), stage) if stage in RECHECK_STAGES else stage
                 _demote_prior(d, keep_execute=not rebind, keep_review=keep_rev); d["stage"], d["session"] = ns, sf.name; d.setdefault("visited", []).append(ns)  # type: ignore[union-attr]
-                pending = {"request": request, "event": {"from_session": old_sid, "ticket": tk, "stage": ns, **location, "resume_id": secrets.token_hex(16)}, "tree": _tree_id(_repo_of(d))}
+                pending = {"request": request, "event": {"from_session": old_sid, "ticket": tk, "stage": ns, **location, "resume_id": secrets.token_hex(16)}, "tree": cur_tree or _tree_id(_repo_of(d))}
                 d["resume_pending"] = pending; _write_state(src, d)
                 if src != dst: os.replace(src, dst)
                 return _finish_resume(src, dst, d, pending)

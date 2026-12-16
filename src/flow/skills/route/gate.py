@@ -8,14 +8,14 @@ if _HERE not in sys.path: sys.path.insert(0, _HERE)
 import config, contract
 HEX_SHA_RE = re.compile(r"(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})")
 PR_URL_RE = re.compile(r"^https?://.+/(?:pull|merge_requests)/[0-9]+$")
-def review_basis(data: dict[str, object], repo: Path, sdir: Path, def_stages: Path | None = None) -> str | None:
+def review_basis(data: dict[str, object], repo: Path, sdir: Path, def_stages: Path | None = None, *, current_tree: str = "") -> str | None:
     tk, base, wroot = str(data.get("ticket") or ""), str(data.get("base") or ""), config.worktree_root(repo)
     if data.get("worktree_rebound") or not data.get("ticket_explicit") or data.get("ticket_inferred") or tk in ("", "-") or not HEX_SHA_RE.fullmatch(base) or not wroot: return None
     if any(not str(data.get(k) or (data.get("repo") if k == "worktree" else "")).strip() or Path(str(data.get(k) or data.get("repo"))).expanduser().resolve() != wroot for k in ("repo", "worktree")): return None
     rc_b, btree = config.git(wroot, "rev-parse", "--verify", base + "^{tree}")
     if rc_b != 0 or not btree or config.validate_repo_config(wroot): return None
     try:
-        ctree, head_sha, cfg_p = contract.tree(wroot, warn_non_regular=False), config.git(wroot, "rev-parse", "--verify", "HEAD")[1], wroot / ".jstack/config.json"
+        ctree, head_sha, cfg_p = current_tree or contract.tree(wroot, warn_non_regular=False), config.git(wroot, "rev-parse", "--verify", "HEAD")[1], wroot / ".jstack/config.json"
         if not ctree or cfg_p.is_symlink() or any((wroot / d).is_symlink() for d in (".claude", ".cursor")): return None
         import report, stage_table  # noqa: PLC0415
         sha, has_crit = (lambda p: hashlib.sha256(p.read_bytes()).hexdigest()), (lambda ls: any((s := ln.strip()) and not s.startswith("#") for ln in ls))
@@ -197,7 +197,7 @@ def evaluate_snapshot(state_path: Path, data: dict, *, mode: str, fallback_repo:
             block("EXTRA_CHECK_FAILED", "当前版本仍有失败的追加检查，请对原命令执行 verify --retry -- <命令>")
     if "review" in path:
         rev = data.get("review") if isinstance(data.get("review"), dict) else {}
-        if (trees.get("review") and current_tree and trees["review"] != current_tree) or (rev.get("complete") and rev.get("reused") and (not is_git or review_basis(data, repo_dir, state_path.parent) != rev.get("basis"))):
+        if (trees.get("review") and current_tree and trees["review"] != current_tree) or (rev.get("complete") and rev.get("reused") and (not is_git or review_basis(data, repo_dir, state_path.parent, current_tree=current_tree) != rev.get("basis"))):
             block("REVIEW_STALE", "review 结论已过期：审查后代码或评审依据有改动，重新 enter review 并记录 review complete")
         if not rev.get("complete"): block("REVIEW_MISSING", 'review 缺少审查结论：先 enter review，再 review complete "<结论>"')
         resolutions = rev.get("resolutions") if isinstance(rev.get("resolutions"), dict) else {}
