@@ -137,7 +137,7 @@ rec = {"run_id": run_id, "date": date, "commit": commit, "harness": "claude", "p
        "tokens": delta([tok(r) for r in res if r is not None]), "premium_tokens": delta([tok(r, prem_re) for r in res if r is not None]),
        "cost_usd": round(delta([(r.get("total_cost_usd") or 0) for r in res if r is not None]), 6),
        "route": any(is_sk(t, "route") or (t.get("name") == "Read" and re.search(r"(^|/)route/SKILL\.md$", rpath(t))) for t in tools),
-       "protocol_reads": sum(1 for t in tools if is_pr(t)), "poteto": any(is_sk(t, "poteto-mode") or (t.get("name") == "Read" and rpath(t).endswith("poteto-mode/SKILL.md")) for t in tools),
+       "protocol_reads": sum(1 for t in tools if is_pr(t)), "guide_reads": sum(1 for t in tools if t.get("name") == "Bash" and re.search(r"(locate\.sh|stage_table\.py locate).*--guide", str((t.get("input") or {}).get("command") or ""))), "poteto": any(is_sk(t, "poteto-mode") or (t.get("name") == "Read" and rpath(t).endswith("poteto-mode/SKILL.md")) for t in tools),
        "subagents": sum(1 for t in tools if t.get("name") in ("Agent", "Task")), "stop_blocks": sb, "error": err}
 if (att := json.loads(att_s)) is not None: rec["attention"] = att
 if att_err: rec["error"] = att_err
@@ -156,14 +156,14 @@ avg = lambda rs, k: round((sum(r.get(k) or 0 for r in rs) / len(rs)) * 10) / 10
 frac = lambda rs, k: f"{sum(1 for r in rs if r.get(k))}/{len(rs)}"
 def sumf(rs, k, d=None): vals = [r.get(k, d) for r in rs if r.get(k, d) is not None]; return "未知" if not vals else sum(vals)
 def row(rs, name):
-    return f"| {name} | {gn(rs)} | {frac(rs,'pass')} | {avg(rs,'nudges')} | {avg(rs,'turns')} | {avg(rs,'wall_s')} | {sumf(rs,'tokens')} | {sumf(rs,'premium_tokens')} | {frac(rs,'route')} | {avg(rs,'protocol_reads')} | {frac(rs,'poteto')} | {avg(rs,'subagents')} | {sumf(rs,'stop_blocks',0)} | {','.join(sorted({r.get('gates') or 'off' for r in rs}))} |"
+    return f"| {name} | {gn(rs)} | {frac(rs,'pass')} | {avg(rs,'nudges')} | {avg(rs,'turns')} | {avg(rs,'wall_s')} | {sumf(rs,'tokens')} | {sumf(rs,'premium_tokens')} | {frac(rs,'route')} | {avg(rs,'protocol_reads')} | {avg(rs,'guide_reads')} | {frac(rs,'poteto')} | {avg(rs,'subagents')} | {sumf(rs,'stop_blocks',0)} | {','.join(sorted({r.get('gates') or 'off' for r in rs}))} |"
 uniq = lambda k, d=None: ", ".join(sorted({str(r.get(k) if r.get(k) is not None else d) for r in rows if (r.get(k) if d is None else True) and r.get(k, d) is not None}))
 hs, ps, ts, ms = uniq("harness", "claude"), uniq("provider"), uniq("thinking"), uniq("model")
 errs = [f"{r['task']} [{grp(r)} #{r['sample']}]：{r['error']}" for r in rows if r.get("error") is not None]
 lines = [f"## {run_id}", "", f"- commit: `{commit}`", f"- harness: {hs}", f"- provider: {ps or '—'}", f"- thinking: {ts or '—'}", f"- model: {ms or '未知'}", f"- 组: {', '.join(sorted({grp(r) for r in rows}))}", f"- 样本: {len(rows)}（每个任务 {samples} 个 × {len({grp(r) for r in rows})} 组）", f"- max-nudges: {max_nudges}"]
 if hs == "pi": lines.append("- 说明: Pi 单轮运行，nudges 固定 0")
 if errs: lines.append("- 出错样本: " + "；".join(errs))
-lines += ["", "| 任务 | 组 | 通过 | 平均催促 | 平均 turns | 平均耗时 (s) | tokens | premium tokens | route | 平均协议读 | poteto | 平均子 agent | Stop 拦截 | 门禁 |", "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
+lines += ["", "| 任务 | 组 | 通过 | 平均催促 | 平均 turns | 平均耗时 (s) | tokens | premium tokens | route | 平均协议读 | 平均方法页读 | poteto | 平均子 agent | Stop 拦截 | 门禁 |", "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
 by_tg, by_g = {}, {}
 for r in rows: by_tg.setdefault((r["task"], grp(r)), []).append(r); by_g.setdefault(grp(r), []).append(r)
 for k in sorted(by_tg, key=lambda k: (k[0], k[1] != "workflow", k[1])): lines.append(row(by_tg[k], k[0]))
@@ -182,7 +182,7 @@ PY
 
 record_fallback() {
 	jq -cn --arg run_id "$RUN_ID" --arg date "$RUN_DATE" --arg commit "$COMMIT" --arg task "$2" --arg harness "$HARNESS" --arg provider "$PROVIDER" --arg thinking "$THINKING" --arg model "$MODEL" --arg group "${10}" --arg gates "${11}" --argjson sample "$3" --argjson rounds "$4" --argjson pass "$5" --argjson timed_out "$6" --argjson nudges "$7" --argjson wall "$8" --arg error "$9" \
-		'{run_id:$run_id,date:$date,commit:$commit,harness:$harness,provider:(if $provider=="" then null else $provider end),thinking:(if $thinking=="" then null else $thinking end),model:(if $model=="" then null else $model end),task:$task,sample:$sample,group:$group,gates:$gates,pass:($pass==1),timed_out:($timed_out==1),rounds:$rounds,nudges:$nudges,turns:0,wall_s:$wall,tokens:null,premium_tokens:null,cost_usd:null,route:false,protocol_reads:0,poteto:false,subagents:0,stop_blocks:0,error:$error}' >"$1"
+		'{run_id:$run_id,date:$date,commit:$commit,harness:$harness,provider:(if $provider=="" then null else $provider end),thinking:(if $thinking=="" then null else $thinking end),model:(if $model=="" then null else $model end),task:$task,sample:$sample,group:$group,gates:$gates,pass:($pass==1),timed_out:($timed_out==1),rounds:$rounds,nudges:$nudges,turns:0,wall_s:$wall,tokens:null,premium_tokens:null,cost_usd:null,route:false,protocol_reads:0,guide_reads:0,poteto:false,subagents:0,stop_blocks:0,error:$error}' >"$1"
 }
 
 run_sample() {

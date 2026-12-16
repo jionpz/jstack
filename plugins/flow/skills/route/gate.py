@@ -229,6 +229,9 @@ def evaluate_snapshot(state_path: Path, data: dict, *, mode: str, fallback_repo:
     ok = not missing
     open_findings = tuple(b["finding_id"] for b in blockers if "finding_id" in b)
     legal, rec = _compute_recovery(ok, path, stage, bool(asks), evidence_status, codes, missing, has_receipt, open_findings)
+    streak = data.get("verify_streak")
+    if isinstance(streak, int) and streak >= 2 and rec["kind"] == "auto_recover":
+        rec["hint"] = f"验证已连续失败 {streak} 次：停止同法重试，按 verify 输出的调查方法定位根因；{rec['hint']}"
     return dict(_projection(ok, missing, stage, path, changed, asks, evidence_status=evidence_status, codes=codes, ci_status=ci_status, legal_next=legal, recovery=rec, tree_error=tree_error, current_tree=current_tree), blockers=blockers)
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="gate.py"); cp = p.add_subparsers(dest="cmd", required=True).add_parser("check")

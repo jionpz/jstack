@@ -41,4 +41,4 @@
 
 - `./jstack eval --selftest` 仅在临时仓库验证样例。另有 `test_guidance.py` 将并发修复拆开，核对单测全绿时真实 CLI 丢写仍会失败。
 - 经授权使用真实模型时，`./jstack eval --harness pi --provider "$PROVIDER" --model "$MODEL" --group all --samples 3 m-route-concurrent-add` 可在同一设置下跑三组。Claude Code 使用 `--harness claude`，省去 `--provider`。这会调用模型并产生费用。
-- `control` 只用原生宿主，`skills` 增加同版 Matt 和 PStack，`workflow` 运行完整流程。前两组清除路由提示，保留普通项目约束。默认 `both` 仍只运行 workflow 与 control。各组独立工作目录，比较以实际行为、验收遗漏和人工开销为准。参见 [ADR-0018](adr/0018-skill-guided-flow.md)。
+- `control` 只用原生宿主，`skills` 增加同版 Matt 和 PStack，`workflow` 运行完整流程。前两组清除路由提示，保留普通项目约束。默认 `both` 仍只运行 workflow 与 control。各组独立工作目录，比较以实际行为、验收遗漏和人工开销为准；汇总表单列按需方法页读取次数，其用量已计入总 tokens。参见 [ADR-0018](adr/0018-skill-guided-flow.md)。

@@ -8,7 +8,7 @@ If clarifying: `spec:grill-with-docs`. Log `default` or `ask` once, record `evid
 
 Execute: `flow:execute` - Inspect affected code, change one unit, run its checks and inspect the diff. Use a task branch. Commit tested changes.
 
-`enter verify`: `flow:verify` - Probe real behavior against each criterion independently of author tests. Prefer 1 fresh-context verifier. Give only criteria, worktree, base..HEAD and commands. If delegation cannot start, run acceptance checks and label them `direct` (never count `direct` as independent). Honor required independence and failures. Log context, command, result and pass/fail/blocked. On success run `verify -- <check_cmd>` and `evidence` for this candidate. Failure or change -> execute, verify again.
+`enter verify`: `flow:verify` - Probe real behavior against each criterion independently of author tests. Prefer 1 fresh-context verifier. Give only criteria, worktree, base..HEAD and commands. If delegation cannot start, run acceptance checks and label them `direct` (never count `direct` as independent). Honor required independence and failures. Log context, command, result and pass/fail/blocked. On success run `verify -- <check_cmd>` and `evidence` for this candidate. Failure or change -> execute, verify again; after 2 failures follow the method it names.
 
 Only when review is in the resulting path: `enter review`. `flow:review` - Read the full diff against the task and challenge weak assertions. Log `review finding`, `review resolution`, `review complete`.
 

@@ -271,12 +271,28 @@ def _guide(token: str, host: str | None, page: int, repo: Path | None, root: Pat
     return 0
 
 
-def _cmd_locate(script: Path, *, as_json: bool = False, guide=None, host=None, page=None) -> int:
-    if _HERE not in sys.path: sys.path.insert(0, _HERE)
-    import config, json  # noqa: PLC0415
+def _layout(script: Path) -> tuple[Path, Path, Path, str]:
     src = script.resolve(); root = src.parents[2]; base = root.parent.parent if root.parent.name == "flow" else root.parent
     rp = root.as_posix()
     harness = "cursor" if "/.cursor/plugins/" in rp else ("omp" if "/.omp/plugins/" in rp else ("pi" if any(x in rp for x in ("/.pi/agent/", "/.pi/npm/", "/.pi/git/")) else ("codex" if "/.codex/plugins/" in rp else "claude")))
+    return src, root, base, harness
+def stage_method_path(stage: str, script: Path, repo_root: Path | None) -> str:
+    """Path of the first resolvable provider for a stage in the effective stage table, or ''."""
+    if _HERE not in sys.path: sys.path.insert(0, _HERE)
+    import config  # noqa: PLC0415
+    try:
+        src, root, base, harness = _layout(script)
+        stages = Path(env) if (env := os.environ.get("JSTACK_STAGES_FILE", "").strip()) else config.stages_path_for(repo_root, src.parent / "stages.md")
+        row = parse_stage_table(stages.read_text(encoding="utf-8"), require_tool_profile=False).get(stage) or {}
+        for tok in row.get("providers") or []:
+            info = resolve_provider(str(tok), repo_root=repo_root, flow_dir=root, base=base, harness=harness)
+            if info["status"] == "ok" and info["path"]: return str(info["path"])
+    except (StageTableError, OSError, ValueError, IndexError): pass
+    return ""
+def _cmd_locate(script: Path, *, as_json: bool = False, guide=None, host=None, page=None) -> int:
+    if _HERE not in sys.path: sys.path.insert(0, _HERE)
+    import config, json  # noqa: PLC0415
+    src, root, base, harness = _layout(script)
     repo_root = config.find_repo_root()
     if guide is not None:
         try:

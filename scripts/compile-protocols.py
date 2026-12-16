@@ -174,7 +174,8 @@ def _compile_all(stages, resolved) -> dict[str, str]:
             start, *pre,
             f"Execute: {execute}{method['execute']}. Use a task branch. Commit tested changes.",
             f"`enter verify`: {method['verify']}. {checks} Log context, command, result and pass/fail/blocked. "
-            "On success run `verify -- <check_cmd>` and `evidence` for this candidate. Failure or change -> execute, verify again.",
+            "On success run `verify -- <check_cmd>` and `evidence` for this candidate. Failure or change -> execute, verify again; "
+            "after 2 failures follow the method it names.",
             f"Only when review is in the resulting path: `enter review`. {method['review']}. "
             "Log `review finding`, `review resolution`, `review complete`.",
             f"`enter land`: {method['land']}. Confirm `check-receipt` when issued and record `land commit <SHA>`. "
