@@ -6,7 +6,7 @@
 
 JStack 将不同来源的插件、技能和工作流组合起来，服务个人日常任务和项目开发，支持 Claude Code、Pi、OMP、Cursor 和 Codex。开发时，flow 按任务规模选择阶段和工具，记录进度和验收结果。宿主负责权限、审批和回合结束。中途结束对话后，可以继续上次的任务。远程仓库默认交付到 CI 通过的 **PR-ready**，由用户决定合并。
 
-[工作流设计](docs/adr/0002-flow-is-the-product.md) · [宿主职责与消融实验](docs/adr/0016-harness-boundary.md) · [交付边界](docs/adr/0007-flow-ends-at-pr-ready.md)
+[工作流设计](docs/adr/0002-flow-is-the-product.md) · [宿主职责与消融实验](docs/adr/0016-harness-boundary.md) · [最小入口基线复盘](docs/adr/0017-minimal-interactive-baseline.md) · [交付边界](docs/adr/0007-flow-ends-at-pr-ready.md)
 
 ## 快速开始
 

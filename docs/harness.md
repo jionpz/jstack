@@ -41,3 +41,10 @@ flow 通过提示 Hook 或扩展提供阶段上下文。宿主负责权限、审
 - **Pi 与 Claude Code 候选映射**：`pi`（`read`, `edit`, `write`, `bash`, `Agent`, grep/find/ls fallback `bash`, web `@ext`）；`claude-code`（`Read`, `Edit`, `Write`, `Bash`, `Task`/`Agent`, `Grep`/`Glob`/`LS` fallback `Bash`, `WebSearch`/`WebFetch`）。
 - **Pi 默认推荐子代理套件**：`./jstack install --scope project` 默认不声明第三方包；传 `--with-pi-recommended` 后按 `npm_config_ignore_scripts=true` 在 `.pi/settings.json` 与 `.jstack/lock.json` 登记 `@tintinweb/pi-subagents@0.23.2`（`--no-pi-recommended` 移除受管声明）。交互式 `route` 中 `Tool profile` 仅作职责约定，真隔离依赖执行环境。
 - **阶段 Provider 组合与运行时边界**：`stages.md` 支持单提供者、`+` 组合（如 `` `flow:review` + `local:extra-check` ``）与 `|` 回退（如 `` `local:custom` | `flow:verify` ``），支持仓库内 `.jstack/providers/` 下的 `local:<skill>`；`compile-protocols.py` 与 `stage_table.py resolve` 显式校验来源与工具能力而不改动 stage gate。JStack 负责顶层工作流编排与能力选择，Keel 负责无人值守调度、运行时与权限执行边界（[ADR-0008](adr/0008-managed-workflow-boundary.md)）。
+
+## 可选薄入口说明（无运行时包装）
+
+未安装或不启用 `flow:route` 时，可仅用原生宿主 + Git/PR/CI 按需点调单点能力（配对复盘与去留决定见 [ADR-0017](adr/0017-minimal-interactive-baseline.md)）：
+- **何时用哪个能力**：只读调查或明确小改（`<=3` 路径、单模块）直接由宿主执行并跑针对性测试；需澄清或拆票才单调 `spec`（`grill-with-docs`/`to-spec`/`to-tickets`）；需对抗质询、并行评审或复杂执行才单调 `pstack`（`interrogate`/`swarm`/`poteto-mode`），不套跑整套上游工作流，不新增命令、配置或存储。
+- **从哪里读取当前任务、提交和验证结果**：以原 Issue/PR 为任务与验收条件事实源，用 `git status`、`git rev-parse HEAD`、`git diff <base>..HEAD` 读取当前候选，用针对当前 `HEAD` 的实测输出与远端必需 CI 读取验证结果；提交或验收条件变化时旧绿灯失效，禁止跨提交或跨条件复用旧证据。
+- **什么情况才追加检查**：改动 `>3` 路径、跨模块、触及 `.jstack/`/`.github/`/`openapi.*`/`api`/`public`/`schema(s)`/`hooks`/`permissions` 边界或项目要求独立验收/审查时，追加独立上下文验证与 diff review；多票有接口依赖时检查组合行为（优先现有测试/CI，缺覆盖才补 1 个组合用例）；必要测试失败或要求审查缺席时不得报 **PR-ready**。
