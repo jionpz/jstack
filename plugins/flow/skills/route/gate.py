@@ -1,13 +1,45 @@
 #!/usr/bin/env python3
 """Gate evaluator for jstack stage state (JSON session format)."""
 from __future__ import annotations
-import argparse, json, re, subprocess, sys
+import argparse, hashlib, json, re, subprocess, sys
 from pathlib import Path
 _HERE = str(Path(__file__).resolve().parent)
 if _HERE not in sys.path: sys.path.insert(0, _HERE)
 import config, contract
 HEX_SHA_RE = re.compile(r"(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})")
 PR_URL_RE = re.compile(r"^https?://.+/(?:pull|merge_requests)/[0-9]+$")
+def review_basis(data: dict[str, object], repo: Path, sdir: Path, def_stages: Path | None = None, *, current_tree: str = "") -> str | None:
+    tk, base, wroot = str(data.get("ticket") or ""), str(data.get("base") or ""), config.worktree_root(repo)
+    if data.get("worktree_rebound") or not data.get("ticket_explicit") or data.get("ticket_inferred") or tk in ("", "-") or not HEX_SHA_RE.fullmatch(base) or not wroot: return None
+    if any(not str(data.get(k) or (data.get("repo") if k == "worktree" else "")).strip() or Path(str(data.get(k) or data.get("repo"))).expanduser().resolve() != wroot for k in ("repo", "worktree")): return None
+    rc_b, btree = config.git(wroot, "rev-parse", "--verify", base + "^{tree}")
+    if rc_b != 0 or not btree or config.validate_repo_config(wroot): return None
+    try:
+        ctree, head_sha, cfg_p = current_tree or contract.tree(wroot, warn_non_regular=False), config.git(wroot, "rev-parse", "--verify", "HEAD")[1], wroot / ".jstack/config.json"
+        if not ctree or cfg_p.is_symlink() or any((wroot / d).is_symlink() for d in (".claude", ".cursor")): return None
+        import report, stage_table  # noqa: PLC0415
+        sha, has_crit = (lambda p: hashlib.sha256(p.read_bytes()).hexdigest()), (lambda ls: any((s := ln.strip()) and not s.startswith("#") for ln in ls))
+        lock, crit, cfg_sha = contract.enforce_contract(wroot, sdir), [], (sha(cfg_p) if cfg_p.is_file() else "")
+        if lock and (lb := str(lock.get("baseCommit") or "")) and (not HEX_SHA_RE.fullmatch(lb) or config.git(wroot, "rev-parse", "--verify", lb + "^{tree}")[0] != 0): return None
+        if lock and (srel := str(lock.get("contractSourceRel") or "")).lower().endswith(".md"):
+            ls = (wroot / srel).read_text(encoding="utf-8").splitlines()
+            if (ei := next((i for i in range(1, len(ls)) if ls[i].strip() == "---"), None)) is not None and has_crit(ls[ei + 1 :]): crit.append(["contract", contract.policy_id(lock), lock.get("contractDigest")])
+        if ((tcfg := config.tracker_settings(wroot)).get("type") or ("github" if config.remote_id(wroot) else "local")) == "local":
+            try: tp = report._local_ticket(wroot, tcfg, tk)
+            except ValueError: tp = None
+            if tp and not tp.is_symlink() and tp.resolve().is_relative_to(wroot) and has_crit((body := re.sub(r"(?ms)^<!-- jstack-report [^\r\n]*-->\r?\n.*?^<!-- /jstack-report -->\r?\n?", "", tp.read_text(encoding="utf-8"))).splitlines()): crit.append(["ticket", tp.relative_to(wroot).as_posix(), hashlib.sha256(body.encode("utf-8")).hexdigest()])
+        dst = def_stages or (Path(__file__).resolve().parent / "stages.md"); sf = config.stages_path_for(wroot, dst)
+        if not crit or sf.is_symlink() or not sf.is_file() or "review" not in (rows := stage_table.parse_stage_table(sf.read_text(encoding="utf-8"), require_tool_profile=False)): return None
+        rrow, provs, rules = rows["review"], [], []
+        for tok in (t for t in (rrow.get("providers") or ()) if str(t).startswith("local:")):
+            if (info := stage_table.resolve_provider(str(tok), repo_root=wroot))["status"] != "ok" or not info.get("path") or Path(str(info["path"])).is_symlink(): return None
+            provs.append([str(tok), sha(Path(str(info["path"])))])
+        if (rsk := dst.parent.parent / "review/SKILL.md").is_file() and not rsk.is_symlink(): provs.append(["flow:review", sha(rsk)])
+        for cp in (cp for rp in (wroot / "AGENTS.md", wroot / "CLAUDE.md", wroot / ".claude/rules", wroot / ".cursor/rules") for cp in (sorted(rp.rglob("*")) if rp.is_dir() and not rp.is_symlink() else ([rp] if rp.exists() or rp.is_symlink() else []))):
+            if cp.is_symlink() or not cp.resolve().is_relative_to(wroot): return None
+            if cp.is_file(): rules.append([cp.relative_to(wroot).as_posix(), sha(cp)])
+        return hashlib.sha256(json.dumps([str(wroot), data.get("run_id"), tk, data.get("size"), base, btree, head_sha, ctree, lock.get("baseCommit") if lock else None, contract.policy_id(lock) if lock else None, crit, cfg_sha, sha(sf), rrow.get("gate"), rrow.get("providers"), rrow.get("tool_profile"), rrow.get("tier"), provs, rules, data.get("scope_baseline")], sort_keys=True, ensure_ascii=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+    except (OSError, ValueError, contract.ContractError, stage_table.StageTableError, subprocess.SubprocessError): return None
 def _verify_repo(data: dict[str, object], fallback: Path) -> tuple[Path | None, bool, str]:
     vrepo, vreq = str(data.get("verify_repo") or data.get("repo") or ""), bool(data.get("verify_required"))
     if vrepo:
@@ -164,9 +196,9 @@ def evaluate_snapshot(state_path: Path, data: dict, *, mode: str, fallback_repo:
             evidence_status = "failed"
             block("EXTRA_CHECK_FAILED", "当前版本仍有失败的追加检查，请对原命令执行 verify --retry -- <命令>")
     if "review" in path:
-        if trees.get("review") and current_tree and trees["review"] != current_tree:
-            block("REVIEW_STALE", "review 结论已过期：审查后代码有改动，重新 enter review 并记录 review complete")
         rev = data.get("review") if isinstance(data.get("review"), dict) else {}
+        if (trees.get("review") and current_tree and trees["review"] != current_tree) or (rev.get("complete") and rev.get("reused") and (not is_git or review_basis(data, repo_dir, state_path.parent, current_tree=current_tree) != rev.get("basis"))):
+            block("REVIEW_STALE", "review 结论已过期：审查后代码或评审依据有改动，重新 enter review 并记录 review complete")
         if not rev.get("complete"): block("REVIEW_MISSING", 'review 缺少审查结论：先 enter review，再 review complete "<结论>"')
         resolutions = rev.get("resolutions") if isinstance(rev.get("resolutions"), dict) else {}
         for fid, finding in (rev.get("findings") if isinstance(rev.get("findings"), dict) else {}).items():
