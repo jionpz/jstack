@@ -1,17 +1,7 @@
-# Fast-Path Protocol: Investigate (`Question`)
+# Investigate (Question)
+Run subcommands via `"$STAGE"` from repo root. Tracking off: report directly. After reply: `answer "<exact question?>" "<decision>"`.
+Gates: investigate: Cite inspected evidence. Keep the investigation read-only
 
-Scope: Read-only engineering investigation, "why"/"how" question, or PR-status check.
-Stage path: `investigate`. Gate: Cite inspected evidence. Keep the investigation read-only.
-Use `$STAGE` (`.claude/skills/route/stage.sh` or `.agents/skills/route/stage.sh`) from repo root. Honor harness decisions; don't ask twice; if tracking is off, report directly; no extra skill reads. After user decision, run `"$STAGE" answer "<exact question?>" "<decision>"`.
-
-## Rules
-1. Start: `"$STAGE" start --size Question investigate`.
-2. Strict read-only: NEVER modify tracked files (`src/`, `bin/`, tests, configs), create commits, or open/merge PRs.
-3. Trace the real code paths, tests, `git log`/`blame`, or `gh pr view` state (`path:line` citations). For motivation ("why") questions, check commit history and ADRs (`docs/adr/`).
-4. If diagnostic command execution is helpful and read-only, run it on temp paths (or `"$STAGE" verify -- <readonly_cmd>` only when `.jstack/config.json` configures checks on a clean worktree) without leaving repo mutations.
-5. Structure the answer cleanly:
-   - Explanation: **Overview / Key Concepts / How It Works / Where Things Live (`path:line`) / Gotchas** (omit unused sections).
-   - Decision/tradeoff question: concrete recommendation + compact tradeoffs table. If asked "are we sure?", give an honest verdict with evidence and push back if the premise is wrong.
-6. Record `"$STAGE" evidence "<inspected files/commands> -> cited answer"`, pipe the summary to `"$STAGE" end --report-file -`, and reply with the cited answer + finish block (`状态：已回答`).
-
-Constraints: Keep workspace `git status` clean. Never claim a command ran unless observed in this session.
+1. `"$STAGE" start --size Question investigate`. No tracked edits, commits or PR changes.
+2. `pstack:poteto-mode`. Cite inspected code by path:line, decisions by commit/ADR or PR status by current head and checks. Run read-only probes in scratch space.
+3. Record `evidence "<sources> -> <observations>"`. Answer the question, separating facts from inference. Pipe Markdown (`## 目标`, `## 状态`, `## 改动`, `## 需要你处理`) via quoted heredoc to `"$STAGE" end --report-file -`. Report gaps.

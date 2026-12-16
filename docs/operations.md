@@ -36,3 +36,9 @@
 3. **升级项目**：从官方 tag 检出（`git checkout --detach vX.Y.Z`），在旧 checkout 或新版本中先运行 `./jstack refresh --dry-run --repo <项目>` 预览，再执行 `./jstack refresh --repo <项目>` 与 `./jstack doctor --repo <项目>` 并提交目标仓 diff。新接入团队项目先按 [ADR-0006](adr/0006-project-level-install.md) 与 CAS 模式初始化（用户级渠道另用原生插件市场更新）。
 4. **本仓 dogfood**：本仓与用户默认路径一致使用 `--vendor-mode cas`，`.jstack/vendor` 不入库；克隆或新建 worktree 后先运行 `./jstack hydrate --repo .`（CI 在 `./jstack check` 前同样执行），缺失 vendor 时 check 直接失败而非跳过。
 5. **回滚项目**：在目标仓库直接 `git revert <升级提交>` 并重跑 `./jstack doctor --repo <项目>`；需要修复 JStack 本身时在 `main` 提交修正并发布新 tag。演练只应在专用临时克隆中进行。
+
+## 技能与编排的配对评测
+
+- `./jstack eval --selftest` 仅在临时仓库验证样例。另有 `test_guidance.py` 将并发修复拆开，核对单测全绿时真实 CLI 丢写仍会失败。
+- 经授权使用真实模型时，`./jstack eval --harness pi --provider "$PROVIDER" --model "$MODEL" --group all --samples 3 m-route-concurrent-add` 可在同一设置下跑三组。Claude Code 使用 `--harness claude`，省去 `--provider`。这会调用模型并产生费用。
+- `control` 只用原生宿主，`skills` 增加同版 Matt 和 PStack，`workflow` 运行完整流程。前两组清除路由提示，保留普通项目约束。默认 `both` 仍只运行 workflow 与 control。各组独立工作目录，比较以实际行为、验收遗漏和人工开销为准。参见 [ADR-0018](adr/0018-skill-guided-flow.md)。

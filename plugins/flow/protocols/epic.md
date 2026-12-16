@@ -1,17 +1,19 @@
-# Fast-Path Protocol: Epic (`L` / `XL`)
+# Epic
+Run subcommands via `"$STAGE"` from repo root. Tracking off: report directly. After reply: `answer "<exact question?>" "<decision>"`.
+Gates: clarify: Only a decision the evidence cannot settle reaches the user | plan: The spec and breakdown exist; user sign-off is required only for an unresolved high-risk disagreement (ADR-0004) | verify: Record observed results for the current candidate. Run configured checks explicitly before `stage.sh end` | review: Record the conclusion and resolve findings. State when none were found | land: Merging requires the user’s explicit instruction. A PR with red or unfinished CI is not PR-ready | archive: Record archive evidence before completion. Close tickets after merge with evidence. Keep dirty worktrees and account for each lesson
 
-Scope: Cross-module, multi-ticket or multi-session work.
-Path: `clarify,plan,execute,verify,review,land,archive`.
-Gates: verify (Record observed results for the current candidate. Run configured checks explicitly before `stage.sh end`); review (Record the conclusion and resolve findings. State when none were found); land (Merging requires the user’s explicit instruction. A PR with red or unfinished CI is not PR-ready); archive (Record archive evidence before completion. Close tickets after merge with evidence. Keep dirty worktrees and account for each lesson).
-Use `$STAGE` (`.claude/skills/route/stage.sh` or `.agents/skills/route/stage.sh`) from repo root. Honor harness decisions; don't ask twice; if tracking is off, report directly; no extra skill reads. After user decision, run `"$STAGE" answer "<exact question?>" "<decision>"`.
+`"$STAGE" start --size <L|XL> clarify,plan,execute,verify,review,land,archive`. Check repo rules.
 
-## Flow
-1. **Clarify:** `"$STAGE" start --size <L|XL> clarify,plan,execute,verify,review,land,archive`. Read `GLOSSARY.md`, `docs/adr/`, `.jstack/config.json`. Settle code facts; ask costly forks once via `"$STAGE" ask "<question?>"` with defaults; log `"$STAGE" default "<decision> -> <why>"` + `clarify` evidence.
-2. **Plan:** `"$STAGE" enter plan`. Publish spec + acyclic `XS`/`S`/`M` DAG (`Blocked by`, scope, criteria; `plan` evidence). `XL`: freeze seams in ADR; hand off between batches.
-3. **Per-Ticket (`execute` -> `verify` -> `review` -> `land`):**
-   - Pick unblocked tickets; `"$STAGE" enter execute --ticket <ref>` (optional `"$STAGE" contract lock`). Commit slice + tests; if tickets share interface dependencies, check combined behavior via existing tests/CI (add 1 integration case only if uncovered).
-   - `"$STAGE" enter verify`: default **2 independent fresh-context verifiers** blinded to author checks/each other; use **1 fresh-context verifier** only for a local `XS`/`S` sub-ticket with clear criteria if `"$STAGE" evidence` logs `git diff --name-only` vs base <=3 paths in 1 module, touching none of `.jstack/`, `.github/`, `openapi.*` or dirs `api`/`public`/`schema(s)`/`hooks`/`permissions`, and no project 2-verifier rule (else keep 2). 1st-verifier failure returns to `execute` (never waived). If delegation cannot start, run acceptance checks directly and label them `direct` (never count `direct` as independent); keep failed results and explicit independence rules. Pass -> `"$STAGE" verify -- <check_cmd>` + `"$STAGE" evidence`.
-   - `"$STAGE" enter review` -> resolve findings (`review finding`/`resolution`) -> `review complete`.
-   - `"$STAGE" enter land` -> `"$STAGE" check-receipt` -> `land commit <SHA>` (+ push, ready PR, `land pr <URL>`, wait once for CI -> **PR-ready**; merge only if prompt names PR).
-4. **Archive:** `"$STAGE" enter archive`. Sync `GLOSSARY.md`/ADR (no `INDEX.md`), `gbrain` only if `memory.gbrain=true`, `pending` for open PRs or close merged/local tickets with evidence, clean merged worktrees.
-5. Finish: pipe Markdown (`## 目标`, `## 状态`, `## 改动`, `## 需要你处理`) to `"$STAGE" end --report-file -` via quoted heredoc, then print `route` summary.
+If clarifying: `spec:grill-with-docs`. Log `default` or `ask` once, record `evidence`.
+
+`enter plan` with `spec:setup-matt-pocock-skills` - only for missing tracker setup. For missing artifacts use spec:to-spec then spec:to-tickets. Publish spec and acyclic tickets with dependencies, scope and criteria. Record `evidence`. XL: freeze seams, hand off between batches.
+
+Execute: For each unblocked ticket `enter execute --ticket <ref>`. Check combined behavior across shared interfaces. `flow:execute` - Inspect affected code, change one unit, run its checks and inspect the diff. Use a task branch. Commit tested changes.
+
+`enter verify`: `flow:verify` - Probe real behavior against each criterion independently of author tests. Use 2 independent fresh-context verifiers blinded to author results and each other. Allow 1 fresh-context verifier only for clear local `XS`/`S` with `evidence` of `git diff --name-only` vs base <=3 paths in 1 module outside `.jstack/`, `.github/`, `openapi.*` and `api`/`public`/`schema(s)`/`hooks`/`permissions` unless two are required. 1st-verifier failure returns to `execute` (never waived). If delegation cannot start, run acceptance checks and label them `direct` (never count `direct` as independent). Honor required independence and failures. Log context, command, result and pass/fail/blocked. On success run `verify -- <check_cmd>` and `evidence` for this candidate. Failure or change -> execute, verify again.
+
+Only when review is in the resulting path: `enter review`. `flow:review` - Read the full diff against the task and challenge weak assertions. Log `review finding`, `review resolution`, `review complete`.
+
+`enter land`: `flow:land` - Include verification, decisions and risk in the PR. Confirm `check-receipt` when issued and record `land commit <SHA>`. With remote, push, open/update ready PR, record `land pr <URL>` and check required CI on that head. Red -> execute. PR-ready only. Merge requires named PR.
+
+`enter archive`: `flow:archive` - Update changed terms or decisions and clean merged worktrees. Only use gbrain if `memory.gbrain=true`. Record `evidence` and `pending` for open PRs. Pipe Markdown (`## 目标`, `## 状态`, `## 改动`, `## 需要你处理`) via quoted heredoc to `"$STAGE" end --report-file -`. Report gaps.

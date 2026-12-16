@@ -6,6 +6,10 @@ disable-model-invocation: true
 
 # Review
 
+<!-- jstack:protocol-brief -->
+Read the full diff against the task and challenge weak assertions
+<!-- /jstack:protocol-brief -->
+
 You review the change the execute stage made, in the main session. This is the review for every change whose design is not contested; the adversarial providers are conditional and route runs them only when the gate calls for one.
 
 ## Read the diff against the task

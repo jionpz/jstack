@@ -92,8 +92,20 @@ class HooksAndProtocolsTests(unittest.TestCase):
             res = run_cmd([bash_exe(), str(fdir / "skills/route/locate.sh")], env={**self.env, "HOME": str(home), "JSTACK_STAGES_FILE": ""})
             self.assertEqual(res.returncode, 0, f"{name}: {res.stderr}")
             lines = [l.split("\t", 1) for l in res.stdout.splitlines() if "\t" in l]
+            for token, ok in (("spec:to-tickets", True), ("pstack:why", True), ("spec:execute", False), ("pstack:verify", False)):
+                guide = run_cmd([bash_exe(), str(fdir / "skills/route/locate.sh"), "--guide", token], env={**self.env, "HOME": str(home)})
+                self.assertEqual(guide.returncode == 0, ok, (name, token, guide.stderr))
+                if ok: self.assertIn("name: " + token.split(":")[1], guide.stdout)
             self.assertEqual([x[0] for x in lines], want, name)
             self.assertTrue(all(Path(x[1]).is_file() and Path(x[1]).resolve().is_relative_to(tree.resolve()) for x in lines), name)
+        # OMP finds the Flow namesake before the actual provider.
+        omp = L / "omp/.omp/plugins/cache/plugins"
+        specialist = next(omp.glob("jstack___spec___*")) / "skills/execute"
+        specialist.mkdir()
+        (specialist / "SKILL.md").write_text("project-specific execution")
+        guide = run_cmd([bash_exe(), str(next(omp.glob("jstack___flow___*")) / "skills/route/locate.sh"),
+                         "--guide", "spec:execute"], env={**self.env, "HOME": str(L / "omp")})
+        self.assertIn("project-specific execution", guide.stdout, guide.stderr)
         m = re.search(r"在 (\d+) 种安装布局下核对", (REPO / "AGENTS.md").read_text())
         self.assertEqual(int(m.group(1)) if m else -1, len(layouts))
         bad_stages = self.base / "bad-stages.md"

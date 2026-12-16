@@ -1,17 +1,15 @@
-# Fast-Path Protocol: Refactor (`S` / `M`)
+# Refactor
+Run subcommands via `"$STAGE"` from repo root. Tracking off: report directly. After reply: `answer "<exact question?>" "<decision>"`.
+Gates: verify: Record observed results for the current candidate. Run configured checks explicitly before `stage.sh end` | review: Record the conclusion and resolve findings. State when none were found | land: Merging requires the user’s explicit instruction. A PR with red or unfinished CI is not PR-ready | archive: Record archive evidence before completion. Close tickets after merge with evidence. Keep dirty worktrees and account for each lesson
 
-Scope: Behavior-preserving structural refactor (`S` or `M`).
-Paths: `S` -> `execute,verify,land,archive --recheck-size`; `M` -> `execute,verify,review,land,archive`.
-Gates: verify (Record observed results for the current candidate. Run configured checks explicitly before `stage.sh end`); review (Record the conclusion and resolve findings. State when none were found); land (Merging requires the user’s explicit instruction. A PR with red or unfinished CI is not PR-ready); archive (Record archive evidence before completion. Close tickets after merge with evidence. Keep dirty worktrees and account for each lesson).
-Use `$STAGE` (`.claude/skills/route/stage.sh` or `.agents/skills/route/stage.sh`) from repo root. Honor harness decisions; don't ask twice; if tracking is off, report directly; no extra skill reads. After user decision, run `"$STAGE" answer "<exact question?>" "<decision>"`.
+`"$STAGE" start --size <S|M> <path>`. S: `execute,verify,land,archive --recheck-size`. M: `execute,verify,review,land,archive`. Capture baseline behavior first. Preserve API, output, error and exit contracts. Check equivalence.
 
-## Flow
-1. **Start & Baseline:** `"$STAGE" start --size <S|M> <path>`. Inspect callers, public APIs, tests, and CLI contracts. Run baseline tests/CLI probes before editing (add characterization tests if thin). Use `contract lock` only for a project-requested contract.
-2. **Execute:** Apply small behavior-preserving steps on a task branch. Keep public signatures, exit codes, output formats, and error contracts unchanged; remove created dead code; commit cleanly and run author checks.
-3. **Verify (Equivalence + Tree Receipt):** `"$STAGE" enter verify`.
-   - Prefer **1 fresh-context verifier** via native delegation. If delegation cannot start, run acceptance checks directly and label them `direct` (never count `direct` as independent); keep failed results and explicit independence rules.
-   - Brief with ONLY goal, preserved invariants, worktree, `base..HEAD`, and characterization/test commands. It must prove equivalence without editing files.
-   - Fail -> `execute`. Pass on unchanged tree -> `"$STAGE" verify -- <check_cmd>` and `"$STAGE" evidence "<HEAD> <context_id>: <cmd> -> <obs>; verdict: pass"`.
-4. **Review (`M` or expanded `S`):** `"$STAGE" enter review`. Read `git diff <base>..HEAD` for unintended behavior drift or weakened assertions; record `review finding`/`resolution` and `"$STAGE" review complete "<conclusion>"`.
-5. **Land & Archive:** `"$STAGE" enter land` -> `"$STAGE" check-receipt` -> `land commit <SHA>` (+ remote PR/CI -> **PR-ready**). `"$STAGE" enter archive` -> update `GLOSSARY.md`/ADR only if boundaries moved, skip `gbrain` unless `memory.gbrain=true`, record `evidence` (+ `pending` if PR open).
-6. Finish: pipe Markdown (`## 目标`, `## 状态`, `## 改动`, `## 需要你处理`) to `"$STAGE" end --report-file -` via quoted heredoc, then print `route` summary.
+Execute: `flow:execute` - Inspect affected code, change one unit, run its checks and inspect the diff. Use a task branch. Commit tested changes.
+
+`enter verify`: `flow:verify` - Probe real behavior against each criterion independently of author tests. Prefer 1 fresh-context verifier. Give only criteria, worktree, base..HEAD and commands. If delegation cannot start, run acceptance checks and label them `direct` (never count `direct` as independent). Honor required independence and failures. Log context, command, result and pass/fail/blocked. On success run `verify -- <check_cmd>` and `evidence` for this candidate. Failure or change -> execute, verify again.
+
+Only when review is in the resulting path: `enter review`. `flow:review` - Read the full diff against the task and challenge weak assertions. Log `review finding`, `review resolution`, `review complete`.
+
+`enter land`: `flow:land` - Include verification, decisions and risk in the PR. Confirm `check-receipt` when issued and record `land commit <SHA>`. With remote, push, open/update ready PR, record `land pr <URL>` and check required CI on that head. Red -> execute. PR-ready only. Merge requires named PR.
+
+`enter archive`: `flow:archive` - Update changed terms or decisions and clean merged worktrees. Only use gbrain if `memory.gbrain=true`. Record `evidence` and `pending` for open PRs. Pipe Markdown (`## 目标`, `## 状态`, `## 改动`, `## 需要你处理`) via quoted heredoc to `"$STAGE" end --report-file -`. Report gaps.

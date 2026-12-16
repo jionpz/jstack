@@ -6,6 +6,10 @@ disable-model-invocation: true
 
 # Archive
 
+<!-- jstack:protocol-brief -->
+Update changed terms or decisions and clean merged worktrees
+<!-- /jstack:protocol-brief -->
+
 The archive stage's provider. It has two parts, split by the merge:
 
 - **Before merge** (sections 2, 3, 5): run in the session that did the work, once the task is PR-ready.

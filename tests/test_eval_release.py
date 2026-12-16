@@ -171,6 +171,34 @@ class EvalReleaseTests(unittest.TestCase):
         self.assertEqual(rs.returncode, 0, rs.stdout + rs.stderr)
         self.assertIn("✓ t-setup：初始状态失败，参考解通过", rs.stdout)
 
+    def test_skills_eval_group_isolated(self) -> None:
+        (self.fix / "AGENTS.md").write_text("This repository follows the jstack workflow. Start with route.\nKeep this project rule.\n")
+        control = self.out / "plain"; control.mkdir()
+        self.iso.write_shim("pi", PI_TPL.format(out=str(control), mode="no_usage"))
+        _, result = self._run_eval("plain", ["--harness", "pi", "--model", "mock", "--group", "control", "t-one"])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("--skill", (control / "pi-args.txt").read_text().splitlines())
+        self.assertEqual((control / "pi-context.txt").read_text(), "Keep this project rule.\n")
+        for harness, shim, group in (("pi", PI_TPL, "all"), ("claude", CLAUDE_TPL, "skills")):
+            od = self.out / harness; od.mkdir()
+            self.iso.write_shim(harness, shim.format(out=str(od), mode="no_usage"))
+            _, res = self._run_eval(harness, ["--harness", harness, "--model", "mock-model", "--group", group, "--keep", "t-one"])
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            rows = [json.loads(line) for line in (od / "results.jsonl").read_text().splitlines()]
+            self.assertEqual([r["group"] for r in rows], ["workflow", "control", "skills"] if group == "all" else ["skills"])
+            self.assertEqual((rows[-1]["pass"], rows[-1]["gates"]), (True, "off"))
+            self.assertIn("| t-one | 仅技能 | 1/1 |", res.stdout)
+            args = (od / f"{harness}-args.txt").read_text().splitlines()
+            if harness == "pi":
+                self.assertEqual([args[i + 1] for i, a in enumerate(args) if a == "--skill"], [str(REPO / f"plugins/{p}/skills") for p in ("pstack", "spec")])
+                self.assertNotIn("-e", args)
+                self.assertEqual((od / "pi-context.txt").read_text(), "Keep this project rule.\n")
+            else:
+                cfg = Path((od / "claude-config-dir.txt").read_text().strip())
+                self.assertTrue(all((cfg / "skills" / s / "SKILL.md").is_file() for s in ("poteto-mode", "grilling")))
+                self.assertFalse((cfg / "skills/route").exists())
+                self.assertTrue(json.loads(args[args.index("--settings") + 1])["disableAllHooks"])
+
     def test_pi_smoke_uses_project_route_and_real_completion_events(self) -> None:
         installed = self.iso.base / "smoke/pi/project with spaces"
         init_git_repo(installed)

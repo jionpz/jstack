@@ -8,6 +8,18 @@ JStack 将不同来源的插件、技能和工作流组合起来，服务个人�
 
 [工作流设计](docs/adr/0002-flow-is-the-product.md) · [宿主职责与消融实验](docs/adr/0016-harness-boundary.md) · [最小入口基线复盘](docs/adr/0017-minimal-interactive-baseline.md) · [交付边界](docs/adr/0007-flow-ends-at-pr-ready.md)
 
+## 按需使用专业技能
+
+改一行配置可以直接修改、验证。遇到跨模块变更时，先复用现有规格和任务，再请 Matt 协助补齐拆分。需要追查影响范围时可选 PStack，项目有对应技能时优先用项目技能。详见 [按需编排与消融评测](docs/adr/0018-skill-guided-flow.md)。
+
+项目安装后可以只查看一个技能的指引。以下命令均在项目根目录执行。
+
+```bash
+.agents/skills/route/locate.sh --guide local --harness codex
+.agents/skills/route/locate.sh --guide spec:to-tickets
+.agents/skills/route/locate.sh --guide pstack:blast-radius
+```
+
 ## 快速开始
 
 ### 方式一：安装到 Claude Code 插件市场（个人）
