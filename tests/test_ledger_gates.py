@@ -62,7 +62,9 @@ class LedgerAndGatesTests(unittest.TestCase):
             out = second.stderr + second.stdout
             self.assertIn("验证已连续失败 2 次", out)
             if built: self.assertIn("playbooks/investigation.md", out)
-            self.assertIn("连续失败 2 次", json.loads(run("status", "--json").stdout)["recovery"]["hint"])
+            hint = json.loads(run("status", "--json").stdout)["recovery"]["hint"]
+            self.assertIn("连续失败 2 次", hint)
+            if built: self.assertIn("playbooks/investigation.md", hint)
             self.assertEqual(run("verify", "--", "true").returncode, 0)
             again = run("verify", "--", "false")
             self.assertNotIn("连续失败", again.stderr + again.stdout)
@@ -78,6 +80,8 @@ class LedgerAndGatesTests(unittest.TestCase):
         res = self._stage(repo, "streak-custom", "verify", "--", "false")
         self.assertIn("验证已连续失败 2 次。停止同法重试，先定位根因", res.stderr + res.stdout)
         self.assertNotIn("investigation.md", res.stderr + res.stdout)
+        hint = json.loads(self._stage(repo, "streak-custom", "status", "--json").stdout)["recovery"]["hint"]
+        self.assertIn("先定位根因", hint); self.assertNotIn("按调查方法", hint)
 
     def test_ledger_lifecycle_subagent_concurrency_and_cleanup(self) -> None:
         self.assertLessEqual(len((FLOW_SRC / "skills/route/stage.sh").read_text().splitlines()), 60)

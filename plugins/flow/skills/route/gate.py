@@ -5,7 +5,8 @@ import argparse, hashlib, json, re, subprocess, sys
 from pathlib import Path
 _HERE = str(Path(__file__).resolve().parent)
 if _HERE not in sys.path: sys.path.insert(0, _HERE)
-import config, contract
+import config, contract, stage_table
+VERIFY_ESCALATE_AT = 2
 HEX_SHA_RE = re.compile(r"(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})")
 PR_URL_RE = re.compile(r"^https?://.+/(?:pull|merge_requests)/[0-9]+$")
 def review_basis(data: dict[str, object], repo: Path, sdir: Path, def_stages: Path | None = None, *, current_tree: str = "") -> str | None:
@@ -229,10 +230,14 @@ def evaluate_snapshot(state_path: Path, data: dict, *, mode: str, fallback_repo:
     ok = not missing
     open_findings = tuple(b["finding_id"] for b in blockers if "finding_id" in b)
     legal, rec = _compute_recovery(ok, path, stage, bool(asks), evidence_status, codes, missing, has_receipt, open_findings)
-    streak = data.get("verify_streak")
-    if isinstance(streak, int) and streak >= 2 and rec["kind"] == "auto_recover":
-        rec["hint"] = f"验证已连续失败 {streak} 次：停止同法重试，按 verify 输出的调查方法定位根因；{rec['hint']}"
+    if rec["kind"] == "auto_recover" and (esc := verify_escalation(data.get("verify_streak"), repo_dir)): rec["hint"] = f"{esc} {rec['hint']}"
     return dict(_projection(ok, missing, stage, path, changed, asks, evidence_status=evidence_status, codes=codes, ci_status=ci_status, legal_next=legal, recovery=rec, tree_error=tree_error, current_tree=current_tree), blockers=blockers)
+def verify_escalation(streak: object, repo: Path | None) -> str:
+    """Deterministic hand-off after repeated verify failures; the method comes from the effective stage table."""
+    if not isinstance(streak, int) or streak < VERIFY_ESCALATE_AT: return ""
+    method = stage_table.stage_method_path("investigate", Path(__file__), repo)
+    where = f"按调查方法 {method} " if method else ""
+    return f"验证已连续失败 {streak} 次。停止同法重试，先{where}定位根因，换证据或方法后再改。"
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="gate.py"); cp = p.add_subparsers(dest="cmd", required=True).add_parser("check")
     cp.add_argument("state_file", type=Path); cp.add_argument("--mode", default="wait", choices=("readonly", "wait", "retry"))

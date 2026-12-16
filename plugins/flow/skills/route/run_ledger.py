@@ -18,7 +18,6 @@ VALID_SIZES, MUTABLE_SIZES, STALE_SECONDS = ("-", "XS", "S", "M", "L", "XL", "Qu
 SUBAGENT_RUN_COMMANDS = {"evidence", "review", "finding", "resolution", "land", "pr", "default", "decision", "ask"}
 MUTATING_COMMANDS = SUBAGENT_RUN_COMMANDS | {"start", "enter", "size", "verify", "answer", "end", "resume", "pending", "settled"}
 RECHECK_STAGES = ("verify", "review", "land", "archive")
-VERIFY_ESCALATE_AT = 2
 
 class LedgerError(Exception):
     def __init__(self, msg: str, code: int = 1, *, kind: str = "LEDGER_ERROR") -> None:
@@ -330,13 +329,8 @@ def _cmd_verify(args: list[str], sf: Path, *, receipt_alias: bool = False, run_i
     except (AttributeError, OSError, ValueError, contract.ContractError, subprocess.SubprocessError) as err: raise LedgerError(f"无法完成配置的验证命令：{err}") from None
     if rc == 0: print(msg or "jstack: 配置的验证命令通过"); return 0
     if rc == contract.NO_COMMAND: raise LedgerError("仓库没有配置 verify.command")
-    raise LedgerError((msg.strip() or "配置的验证命令未能完成") + _escalation(streak, resolved))
-def _escalation(streak: int, repo: Path) -> str:
-    """Deterministic hand-off after repeated failures; the method comes from the effective stage table."""
-    if streak < VERIFY_ESCALATE_AT: return ""
-    method = stage_table.stage_method_path("investigate", Path(__file__), repo)
-    where = f"按调查方法 {method} " if method else ""
-    return f"\njstack: 验证已连续失败 {streak} 次。停止同法重试，先{where}定位根因，换证据或方法后再改。"
+    esc = gate.verify_escalation(streak, resolved)
+    raise LedgerError((msg.strip() or "配置的验证命令未能完成") + (f"\njstack: {esc}" if esc else ""))
 def _resolution_logged(sdir: Path, run_id: str, fid: str, resolution: dict) -> bool:
     """A retry may follow a persisted snapshot whose event append failed."""
     log = _run_root(sdir) / "events" / f"{run_id}.jsonl"
