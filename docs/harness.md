@@ -23,7 +23,7 @@ flow 通过提示 Hook 或扩展提供阶段上下文。宿主负责权限、审
 - **五端已知降级**：
   1. **Pi**：项目扩展首次加载可能需要宿主信任。
   2. **Cursor**：用户级插件、Claude 兼容导入共存时优先使用项目阶段提示。
-  3. **OMP**：缺 `~/.omp/agent/extensions/jstack-flow-gates.ts`（用户级）或 `.omp/extensions/jstack-flow-gates.ts`（项目级）时门禁不触发，`stage.sh` 报错缺少会话 id。
+  3. **OMP**：缺 `~/.omp/agent/extensions/jstack-flow-gates.ts`（用户级）或 `.omp/extensions/jstack-flow-gates.ts`（项目级）时门禁不触发，`stage.sh` 报错缺少会话 id。发布级别为「未验证」：由于缺少稳定可用的模型，v3.0.0–v3.1.0 的 smoke 均未完整通过。本机默认模型无效时，会退到已耗尽额度的免费模型。使用有效的 `JSTACK_SMOKE_OMP_MODEL` 时，实测阶段注入、隐藏入口、route 和 poteto-agent 通过，skill URI 未通过。在一次完整通过前，不承诺 OMP 可用。
   4. **Codex**：由宿主决定是否信任项目 hooks。提示不可用时仍可运行 CLI。
   5. **子代理权限**：Pi/OMP 扩展跳过 `parentSession`，`stage.sh` 拒绝 `JSTACK_SUBAGENT_ID`；子 shell 可能继承环境变量，主会话必须亲自重验并写入凭据，真隔离靠 OS/容器/工作目录边界。
 

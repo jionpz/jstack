@@ -18,7 +18,7 @@
 
 ## Headless Smoke 与真机首轮验收
 
-- **自动 smoke**：`./jstack smoke [all|claude-code|pi|omp|cursor|codex]`（或 `./jstack check --smoke`）。`all` 要求 `claude-code` 与 `pi` 通过（`JSTACK_SMOKE_TIMEOUT` 默认 600s，`SMOKE_SETTLE_LINE` 处理 Pi subagents 常驻句柄）；`omp`、`cursor`（调用内置 `plugins-loader.cjs`）、`codex` 为尽力而为。
+- **自动 smoke**：`./jstack smoke [all|claude-code|pi|omp|cursor|codex]`（或 `./jstack check --smoke`）。`all` 要求 `claude-code` 与 `pi` 通过（`JSTACK_SMOKE_TIMEOUT` 默认 600s，`SMOKE_SETTLE_LINE` 处理 Pi subagents 常驻句柄）；`omp`、`cursor`（调用内置 `plugins-loader.cjs`）、`codex` 为尽力而为。各端可用 `JSTACK_SMOKE_{CLAUDE,PI,OMP}_MODEL` 指定模型，宿主默认模型无效或额度耗尽时，失败应计为环境问题，不当作 JStack 缺陷。
 - **Pi**：真实检查阶段续接、技能目录、隐藏入口与后台 Agent，另在同一临时项目直接执行 route 比对提供者。按委派 ID 核对结果或完成通知；仅正常结束且未调用任何工具时重试一次，已派发或出错不重发。
 - **Codex 离线范围**：以隔离的空白 HOME 运行 `codex debug prompt-input` 检查项目 route 可见，执行已安装的 `locate.sh` 比对提供者，并检查 agent 定义。不会调用模型、写入信任或使用用户凭据。不支持该调试命令时报告未通过。需另验真实模型时，使用已授权的独立测试环境在临时克隆中手动运行 `codex exec --ephemeral -s read-only "Do not use tools. Reply only OK."`；此项只确认模型响应。Hook 与子代理须另行在宿主中核验。
 - **干净克隆首轮手工验收**（需模型与登录态）：用 `./jstack install --scope project --harnesses <h> --repo <tmp>`（测 Pi 委派时加 `--with-pi-recommended`）生成临时仓并提交后克隆到新路径，隔离用户级 JStack 插件/扩展打开新会话，逐项核对：
