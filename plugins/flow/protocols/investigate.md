@@ -2,7 +2,7 @@
 
 Scope: Read-only engineering investigation, "why"/"how" question, or PR-status check.
 Stage path: `investigate`. Gate: Cite inspected evidence. Keep the investigation read-only.
-From repo root use `$STAGE` (route's `stage.sh`, e.g. `.claude/skills/route/stage.sh` or `.agents/skills/route/stage.sh`). Honor harness decisions; don't ask twice. If tracking is off, report directly. No extra skill reads. Only after a user decision, record `"$STAGE" answer "<exact question?>" "<decision>"` for that question.
+Use `$STAGE` (`.claude/skills/route/stage.sh` or `.agents/skills/route/stage.sh`) from repo root. Honor harness decisions; don't ask twice; if tracking is off, report directly; no extra skill reads. After user decision, run `"$STAGE" answer "<exact question?>" "<decision>"`.
 
 ## Rules
 1. Start: `"$STAGE" start --size Question investigate`.
