@@ -1,118 +1,70 @@
 #!/usr/bin/env python3
 from __future__ import annotations
-
-import argparse
-import importlib.util
-import json
-import os
-import subprocess
-import sys
-import time
+import argparse, importlib.util, json, os, subprocess, sys, time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 PLUGINS = ("pstack", "spec", "flow")
 
-
 def _load_mod(name: str, path: Path):
     spec = importlib.util.spec_from_file_location(name, path)
     assert spec and spec.loader
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
-
+    mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod); return mod
 
 def _read_json(path: Path) -> object:
-    try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-
+    try: return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError): return None
 
 def _manifest_version(plugin_dir: Path) -> str | None:
     for rel in (".claude-plugin/plugin.json", ".cursor-plugin/plugin.json", ".omp-plugin/plugin.json"):
         data = _read_json(plugin_dir / rel)
-        if isinstance(data, dict) and isinstance(data.get("version"), str) and data["version"]:
-            return data["version"]
+        if isinstance(data, dict) and isinstance(data.get("version"), str) and data["version"]: return data["version"]
     return None
-
 
 def _is_stale(harness: str, plugin: str, version: str) -> bool:
     exp = _manifest_version(ROOT / "plugins" / ("pstack-cursor" if harness == "cursor" and plugin == "pstack" else plugin))
     return bool(exp and version != exp)
 
-
-def _find_repo_root() -> Path | None:
-    d = Path(os.environ.get("JSTACK_REPO") or Path.cwd())
-    if not d.is_dir():
-        return None
-    d = d.resolve()
-    while not ((d / ".jstack/config.json").is_file() or (d / ".git").exists()):
-        if d.parent == d:
-            return None
-        d = d.parent
-    return d
-
-
 def _adr_watermark(repo: Path, config_mod) -> str | None:
     adr_rel, adr_max = config_mod.adr_settings(repo)
-    if Path(adr_rel).is_absolute():
-        return None
+    if Path(adr_rel).is_absolute(): return None
     target = (repo / adr_rel).resolve(strict=False)
-    try:
-        target.relative_to(repo)
-    except ValueError:
-        return None
-    if not target.is_dir():
-        return None
+    try: target.relative_to(repo)
+    except ValueError: return None
+    if not target.is_dir(): return None
     skip = {"readme.md", "template.md", "index.md"}
     active = [p for p in target.iterdir() if p.is_file() and not p.is_symlink() and p.suffix.lower() == ".md" and p.name.lower() not in skip]
-    if len(active) <= adr_max:
-        return None
+    if len(active) <= adr_max: return None
     clean = adr_rel.rstrip("/")
     return f"! 活跃 ADR 水位提醒：{clean} 下有 {len(active)} 篇活跃 ADR（阈值 {adr_max}），建议将已取代或陈旧的早期 ADR 移入 {clean}/archive/（保持免冲突文件名，无需维护集中式 INDEX.md）"
 
-
 def _collect_rows(repo: Path | None) -> list[tuple[str, str, str, str, str, str, int, int]]:
-    rows: list[tuple[str, str, str, str, str, str, int, int]] = []
-    home = Path.home()
+    rows: list[tuple[str, str, str, str, str, str, int, int]] = []; home = Path.home()
     try:
         proc = subprocess.run(["claude", "plugin", "list", "--json"], text=True, capture_output=True, check=False, timeout=15)
         items = json.loads(proc.stdout) if proc.returncode == 0 and proc.stdout.strip() else []
-    except (OSError, subprocess.SubprocessError, ValueError):
-        items = []
+    except (OSError, subprocess.SubprocessError, ValueError): items = []
     for it in items if isinstance(items, list) else []:
-        if not isinstance(it, dict) or not str(it.get("id") or "").endswith("@jstack"):
-            continue
+        if not isinstance(it, dict) or not str(it.get("id") or "").endswith("@jstack"): continue
         plugin, scope, version = str(it["id"]).rsplit("@", 1)[0], str(it.get("scope") or ""), str(it.get("version") or "")
         fold, proj = str(it.get("folderVersion") or ""), str(it.get("projectPath") or "")
-        stale = int(bool(fold and fold != version))
-        try:
-            inrepo = int(bool(repo is not None and scope == "project" and proj and Path(proj).resolve() == repo))
-        except OSError:
-            inrepo = 0
+        try: inrepo = int(bool(repo is not None and scope == "project" and proj and Path(proj).resolve() == repo))
+        except OSError: inrepo = 0
         src = str(it.get("readFromFolder") or "marketplace:jstack") + (f" project:{proj}" if proj else "")
-        rows.append(("claude-code", scope, plugin, version, str(it.get("installPath") or ""), src, inrepo, stale))
+        rows.append(("claude-code", scope, plugin, version, str(it.get("installPath") or ""), src, inrepo, int(bool(fold and fold != version))))
 
     pi_agent, seen_pi = Path(os.environ.get("PI_AGENT_DIR") or home / ".pi/agent"), set()
-
     def add_pi_tree(pkg_dir: Path) -> None:
-        if not pkg_dir.is_dir():
-            return
-        try:
-            pkg = pkg_dir.resolve()
-        except OSError:
-            return
+        if not pkg_dir.is_dir(): return
+        try: pkg = pkg_dir.resolve()
+        except OSError: return
         pkg_json = _read_json(pkg / "package.json")
-        if not isinstance(pkg_json, dict) or pkg_json.get("name") != "jstack" or pkg in seen_pi:
-            return
+        if not isinstance(pkg_json, dict) or pkg_json.get("name") != "jstack" or pkg in seen_pi: return
         seen_pi.add(pkg)
         for plugin in PLUGINS:
-            pdir = pkg / "plugins" / plugin
-            if pdir.is_dir():
+            if (pdir := pkg / "plugins" / plugin).is_dir():
                 v = _manifest_version(pdir) or (pkg_json.get("version") if isinstance(pkg_json.get("version"), str) else None) or "-"
                 rows.append(("pi", "package", plugin, v, str(pdir), f"path:{pkg}", 0, int(_is_stale("pi", plugin, v))))
-
     add_pi_tree(pi_agent / "npm/node_modules/jstack")
     pi_cfg = _read_json(pi_agent / "settings.json")
     for entry in (pi_cfg.get("packages") if isinstance(pi_cfg, dict) and isinstance(pi_cfg.get("packages"), list) else []):
@@ -121,34 +73,28 @@ def _collect_rows(repo: Path | None) -> list[tuple[str, str, str, str, str, str,
 
     for pdir in sorted((Path(os.environ.get("OMP_PLUGINS_DIR") or home / ".omp/plugins") / "cache/plugins").glob("jstack___*")):
         parts = pdir.name.split("___")
-        if not pdir.is_dir() or len(parts) < 3 or not parts[1] or not parts[-1]:
-            continue
+        if not pdir.is_dir() or len(parts) < 3 or not parts[1] or not parts[-1]: continue
         plugin, version = parts[1], parts[-1]
         stale, src, ext = int(_is_stale("omp", plugin, version)), "omp-cache", home / ".omp/agent/extensions/jstack-flow-gates.ts"
         if plugin == "flow" and ext.is_file():
             target = ""
             for line in ext.read_text(encoding="utf-8", errors="ignore").splitlines():
                 if line.startswith("export { default } from "):
-                    try:
-                        target = json.loads(line[len("export { default } from "):].rstrip(";"))
-                    except ValueError:
-                        target = ""
+                    try: target = json.loads(line[len("export { default } from "):].rstrip(";"))
+                    except ValueError: target = ""
                     break
             tpath = Path(target) if target and Path(target).is_absolute() else (ext.parent / target if target else None)
             fold = _manifest_version(tpath.parent.parent) if tpath else None
-            if not tpath or not tpath.is_file() or not fold or fold != version:
-                stale, src = 1, f"omp-cache extension:{fold or 'unknown'}"
+            if not tpath or not tpath.is_file() or not fold or fold != version: stale, src = 1, f"omp-cache extension:{fold or 'unknown'}"
         rows.append(("omp", "cache", plugin, version, str(pdir), src, 0, stale))
 
     for pdir in sorted((Path(os.environ.get("CURSOR_PLUGINS_DIR") or home / ".cursor/plugins") / "local").glob("*")):
         if pdir.is_dir() and (v := _manifest_version(pdir)):
             rows.append(("cursor", "local", pdir.name, v, str(pdir), "cursor-local", 0, int(_is_stale("cursor", pdir.name, v))))
-
     for pdir in sorted((Path(os.environ.get("CODEX_HOME") or home / ".codex") / "plugins/cache/jstack").glob("*/*")):
         if pdir.is_dir():
             plugin, v = pdir.parent.name, _manifest_version(pdir) or "unknown"
             rows.append(("codex", "cache", plugin, v, str(pdir), "codex-cache", 0, int(_is_stale("codex", plugin, v))))
-
     if repo is not None:
         jdir = repo / ".jstack"; vplugins = jdir / "vendor/plugins"
         if not jdir.is_symlink() and not (jdir / "vendor").is_symlink() and not vplugins.is_symlink() and vplugins.is_dir():
@@ -161,57 +107,39 @@ def _collect_rows(repo: Path | None) -> list[tuple[str, str, str, str, str, str,
                 rows.append(("vendor", "project", str(plugin), "missing", str(vplugins / str(plugin)), "vendor", 1, 0))
     return rows
 
-
 def _probe_mcp_stdio(command: str, args: list[str], cwd: Path) -> tuple[bool, float, str]:
     t0 = time.monotonic()
-    req = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "jstack-doctor", "version": "3.0.1"}}}) + "\n"
-    try:
-        proc = subprocess.Popen([command, *args], cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-    except OSError as exc:
-        return False, round((time.monotonic() - t0) * 1000, 2), f"无法启动 MCP 服务：{exc}"
-    try:
-        out, err = proc.communicate(input=req, timeout=5)
+    req = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "jstack-doctor", "version": "3.0.2"}}}) + "\n"
+    try: proc = subprocess.Popen([command, *args], cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    except OSError as exc: return False, round((time.monotonic() - t0) * 1000, 2), f"无法启动 MCP 服务：{exc}"
+    try: out, err = proc.communicate(input=req, timeout=5)
     except subprocess.TimeoutExpired:
-        proc.kill(); proc.communicate()
-        return False, round((time.monotonic() - t0) * 1000, 2), "MCP stdio initialize 握手超时（5s）"
+        proc.kill(); proc.communicate(); return False, round((time.monotonic() - t0) * 1000, 2), "MCP stdio initialize 握手超时（5s）"
     ms = round((time.monotonic() - t0) * 1000, 2)
     line = next((ln.strip() for ln in out.splitlines() if ln.strip()), "")
-    if not line:
-        return False, ms, f"MCP 服务无响应（exit={proc.returncode}）：{err.strip()}"
-    try:
-        resp = json.loads(line)
-    except ValueError as exc:
-        return False, ms, f"MCP 响应非合法 JSON-RPC：{exc}"
-    if not isinstance(resp, dict) or "result" not in resp:
-        return False, ms, f"MCP initialize 返回错误或缺少 result：{resp}"
+    if not line: return False, ms, f"MCP 服务无响应（exit={proc.returncode}）：{err.strip()}"
+    try: resp = json.loads(line)
+    except ValueError as exc: return False, ms, f"MCP 响应非合法 JSON-RPC：{exc}"
+    if not isinstance(resp, dict) or "result" not in resp: return False, ms, f"MCP initialize 返回错误或缺少 result：{resp}"
     return True, ms, "MCP stdio initialize 握手成功"
 
-
 def main(argv: list[str] | None = None) -> int:
-    t0 = time.monotonic()
-    parser = argparse.ArgumentParser(add_help=False)
-    parser.add_argument("--json", action="store_true"); parser.add_argument("--structured", action="store_true")
-    parser.add_argument("--no-fail", action="store_true"); parser.add_argument("--updates", action="store_true")
+    t0 = time.monotonic(); parser = argparse.ArgumentParser(add_help=False)
+    for fl in ("--json", "--structured", "--no-fail", "--updates"): parser.add_argument(fl, action="store_true")
     parser.add_argument("--repo"); parser.add_argument("--probe-mcp", default="")
     args, extra = parser.parse_known_args(argv)
-    if extra:
-        print(f"jstack: 未知参数：{extra[0]}（用法：./jstack doctor [--json] [--structured] [--probe-mcp <id>] [--no-fail] [--updates] [--repo <dir>]）", file=sys.stderr); return 1
-    if args.updates and (args.json or args.structured):
-        print("jstack: --updates 不能与 --json 或 --structured 同时用", file=sys.stderr); return 1
-    if args.repo is not None:
-        if not Path(args.repo).is_dir():
-            print(f"jstack: --repo 指向的目录不存在：{args.repo}", file=sys.stderr); return 1
-        repo: Path | None = Path(args.repo).resolve()
-    else:
-        repo = _find_repo_root()
-
+    if extra: print(f"jstack: 未知参数：{extra[0]}（用法：./jstack doctor [--json] [--structured] [--probe-mcp <id>] [--no-fail] [--updates] [--repo <dir>]）", file=sys.stderr); return 1
+    if args.updates and (args.json or args.structured): print("jstack: --updates 不能与 --json 或 --structured 同时用", file=sys.stderr); return 1
     pi_mod, cfg_mod = _load_mod("jstack_project_install", ROOT / "scripts/project-install.py"), _load_mod("jstack_flow_config", ROOT / "src/flow/skills/route/config.py")
+    if args.repo is not None:
+        if not Path(args.repo).is_dir(): print(f"jstack: --repo 指向的目录不存在：{args.repo}", file=sys.stderr); return 1
+        repo: Path | None = Path(args.repo).resolve()
+    else: repo = cfg_mod.find_repo_root()
+
     rows, rc, has_lock, lock_doc, lock_plugins = _collect_rows(repo), 0, False, {}, {}
-    diagnostics: list[dict[str, object]] = []
-    cap_entries: list[dict[str, object]] = []
+    diagnostics: list[dict[str, object]] = []; cap_entries: list[dict[str, object]] = []
     if repo is not None:
-        try:
-            pi_mod.doctor(repo, ROOT, pi_mod.full_inventory())
+        try: pi_mod.doctor(repo, ROOT, pi_mod.full_inventory())
         except (pi_mod.ProjectError, OSError, KeyError, TypeError, ValueError) as exc:
             rc = 1
             if not args.structured: print(f"jstack: {exc}", file=sys.stderr)
@@ -232,8 +160,7 @@ def main(argv: list[str] | None = None) -> int:
         elif inrepo != 1: lock_cell = "-"
         elif not has_lock: lock_cell = "no-lock"
         else:
-            val = lock_plugins.get(plugin)
-            lockver = val.get("version") if isinstance(val, dict) else val
+            val = lock_plugins.get(plugin); lockver = val.get("version") if isinstance(val, dict) else val
             lock_cell = "missing" if not isinstance(lockver, str) or not lockver else (f"drift {version}!={lockver}" if lockver != version else "ok")
         final_rows.append((h, scope, plugin, version, path, src, lock_cell))
 
@@ -256,18 +183,14 @@ def main(argv: list[str] | None = None) -> int:
             cfg_caps = {k: [] for k in ("skills", "agents", "mcp", "settings")}; rc = 1
             diagnostics.append({"code": "CAPABILITY_CONFIG_INVALID", "severity": "error", "harness": None, "capability_id": None, "path": ".jstack/config.json", "status": "drift", "configured": False, "runtime_verified": False, "message": str(exc), "remediation": "修复 .jstack/config.json 中的 capabilities 配置"})
         lock_caps = {(c.get("kind"), c.get("id")): c for c in (lock_doc.get("capabilities") or []) if isinstance(c, dict)}
-        kind_map = {"skills": "skill", "agents": "agent", "mcp": "mcp", "settings": "settings"}
-        for gname, ckind in kind_map.items():
+        for gname, ckind in {"skills": "skill", "agents": "agent", "mcp": "mcp", "settings": "settings"}.items():
             for c in cfg_caps.get(gname, []):
                 lc = lock_caps.get((ckind, c["id"]))
-                if c["enabled"] and (not lc or not lc.get("enabled") or not lc.get("paths")):
-                    unsup = lc.get("unsupported", []) if lc else []
-                    if not unsup:
-                        rc = 1
-                        diagnostics.append({"code": "CAPABILITY_NOT_PROJECTED", "severity": "error", "harness": None, "capability_id": c["id"], "path": None, "status": "missing", "configured": False, "runtime_verified": False, "message": f"受管能力 {ckind}:{c['id']} 已启用但尚未投影到当前项目", "remediation": f"运行 ./jstack refresh --repo {repo}"})
-                if lc and lc.get("unsupported"):
-                    for uh in lc["unsupported"]:
-                        diagnostics.append({"code": "CAPABILITY_UNSUPPORTED", "severity": "warning", "harness": uh, "capability_id": c["id"], "path": None, "status": "unsupported", "configured": False, "runtime_verified": False, "message": f"{uh} 不支持原生投影 {ckind}:{c['id']}", "remediation": "仅在支持的宿主上使用该能力"})
+                if c["enabled"] and (not lc or not lc.get("enabled") or not lc.get("paths")) and not (lc.get("unsupported", []) if lc else []):
+                    rc = 1
+                    diagnostics.append({"code": "CAPABILITY_NOT_PROJECTED", "severity": "error", "harness": None, "capability_id": c["id"], "path": None, "status": "missing", "configured": False, "runtime_verified": False, "message": f"受管能力 {ckind}:{c['id']} 已启用但尚未投影到当前项目", "remediation": f"运行 ./jstack refresh --repo {repo}"})
+                for uh in (lc.get("unsupported") or [] if lc else []):
+                    diagnostics.append({"code": "CAPABILITY_UNSUPPORTED", "severity": "warning", "harness": uh, "capability_id": c["id"], "path": None, "status": "unsupported", "configured": False, "runtime_verified": False, "message": f"{uh} 不支持原生投影 {ckind}:{c['id']}", "remediation": "仅在支持的宿主上使用该能力"})
                 cap_entries.append({"id": c["id"], "kind": ckind, "enabled": c["enabled"], "configured": bool(lc and lc.get("paths")), "runtime_verified": False, "harnesses": lc.get("harnesses", []) if lc else [], "paths": lc.get("paths", []) if lc else [], "unsupported": lc.get("unsupported", []) if lc else []})
         if args.probe_mcp:
             target_mcp = next((c for c in cfg_caps.get("mcp", []) if c["id"] == args.probe_mcp), None)
@@ -277,8 +200,7 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 ok_p, p_ms, p_msg = _probe_mcp_stdio(str(target_mcp["command"]), list(target_mcp["args"]), repo)
                 for ce in cap_entries:
-                    if ce["kind"] == "mcp" and ce["id"] == args.probe_mcp:
-                        ce["runtime_verified"] = ok_p; ce["probe_ms"] = p_ms
+                    if ce["kind"] == "mcp" and ce["id"] == args.probe_mcp: ce["runtime_verified"], ce["probe_ms"] = ok_p, p_ms
                 if not ok_p: rc = 1
                 diagnostics.append({"code": "MCP_PROBE_OK" if ok_p else "MCP_PROBE_FAILED", "severity": "info" if ok_p else "error", "harness": None, "capability_id": args.probe_mcp, "path": None, "status": "ok" if ok_p else "drift", "configured": True, "runtime_verified": ok_p, "probe_ms": p_ms, "message": p_msg, "remediation": "" if ok_p else "检查 MCP command/args 及本地运行时"})
 
@@ -292,12 +214,10 @@ def main(argv: list[str] | None = None) -> int:
             print("! 仓库配置里的 must-stop 已停用（#138）：删掉 must_stop / must_stop_enabled，命令权限交给 harness 与资源侧；接线见 docs/harness.md", file=sys.stderr)
     if repo is not None and (msg := _adr_watermark(repo, cfg_mod)) and not args.structured: print(msg, file=sys.stderr)
 
-    keys = ("harness", "scope", "plugin", "version", "path", "source", "lock")
-    inst_objs = [dict(zip(keys, r)) for r in final_rows]
+    inst_objs = [dict(zip(("harness", "scope", "plugin", "version", "path", "source", "lock"), r)) for r in final_rows]
     if args.structured:
         if rc != 0 and args.no_fail: rc = 0
-        payload = {"schema_version": "2.0", "ok": rc == 0, "repo": str(repo) if repo else None, "timing_ms": round((time.monotonic() - t0) * 1000, 2), "installations": inst_objs, "capabilities": cap_entries, "diagnostics": diagnostics}
-        print(json.dumps(payload, ensure_ascii=False, indent=2)); return rc
+        print(json.dumps({"schema_version": "2.0", "ok": rc == 0, "repo": str(repo) if repo else None, "timing_ms": round((time.monotonic() - t0) * 1000, 2), "installations": inst_objs, "capabilities": cap_entries, "diagnostics": diagnostics}, ensure_ascii=False, indent=2)); return rc
     if args.json:
         print(json.dumps(inst_objs, ensure_ascii=False, indent=2))
         if stale_n: print(f"! {stale_n} 条安装的记录与构建版本或对应扩展不一致；Claude Desktop 从缓存加载", file=sys.stderr)
@@ -310,13 +230,10 @@ def main(argv: list[str] | None = None) -> int:
         print(f"\n共 {len(final_rows)} 条安装：{drift} 条与源目录或 lock 不一致（其中 {stale_n} 条记录版本落后于源目录）。")
         for d in diagnostics:
             if d["severity"] == "error" or args.probe_mcp: print(f"! [{d['code']}] {d['message']}")
-
     if rc != 0 and args.no_fail: print("! 有版本漂移或 lock 不一致；--no-fail 下不返回失败。", file=sys.stderr); rc = 0
     if args.updates:
         if repo is None: print("jstack: --updates 需要在 Git 仓库里运行，或传 --repo", file=sys.stderr); return 1
         _load_mod("jstack_updates", ROOT / "scripts/updates.py").check(ROOT, repo, False)
     return rc
 
-
-if __name__ == "__main__":
-    raise SystemExit(main())
+if __name__ == "__main__": raise SystemExit(main())

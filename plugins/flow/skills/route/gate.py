@@ -117,10 +117,10 @@ def evaluate_snapshot(state_path: Path, data: dict, *, mode: str, fallback_repo:
     repo_dir = Path(str(data.get("repo") or "")) if data.get("repo") else fb
     trees = dict(data["trees"]) if isinstance(data.get("trees"), dict) else {}
     start_tree = str(trees.get("start") or data.get("start_tree") or "")
-    is_git = repo_dir.is_dir() and config.git(repo_dir, "rev-parse", "--is-inside-work-tree") == (0, "true")
-    current_tree, tree_error = "", None
-    if is_git:
-        try: current_tree = contract.tree(repo_dir.resolve(), warn_non_regular=False)
+    wroot = config.worktree_root(repo_dir) if repo_dir.is_dir() else None
+    is_git, current_tree, tree_error = wroot is not None, "", None
+    if wroot is not None:
+        try: current_tree = contract.tree(wroot, warn_non_regular=False)
         except (OSError, contract.ContractError, subprocess.SubprocessError) as exc: tree_error = str(exc)
     elif start_tree or data.get("worktree_rebound"):
         tree_error = f"任务仓库不是有效 Git 工作树：{repo_dir}"

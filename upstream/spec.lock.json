@@ -1,9 +1,9 @@
 {
   "repo": "https://github.com/mattpocock/skills.git",
   "path": ".",
-  "ref": "bbadaa631c37af594e5a05c9cefacd9956136b18",
-  "sha": "bbadaa631c37af594e5a05c9cefacd9956136b18",
+  "ref": "main",
+  "sha": "0cf239c83ccd814b53e8d526dd7bef0e9a49aca3",
   "version": "1.3.2",
-  "tree": "bf522cb937d5152443ae6f8be6baf144c360032a38e7b7d04c8c251c8f0c7d0f",
-  "synced": "2026-11-28"
+  "tree": "b3fc1e8ad112f7c31d0628b5bd46846ae1818c031c74c1c0da2d7ce39f470842",
+  "synced": "2026-12-16"
 }

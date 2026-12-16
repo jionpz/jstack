@@ -1,24 +1,12 @@
 """Consolidates run ledger, resume, gate matrix, runtime robustness, and contract gate / pre-push tests."""
 from __future__ import annotations
-
-import hashlib
-import json
-import os
+import hashlib, json, os, shutil, stat, subprocess, sys, threading, time, unittest
 from pathlib import Path
-import shutil
-import stat
-import subprocess
-import sys
-import threading
-import time
-import unittest
-
 from _harness import FLOW_BUILT, FLOW_HOOKS, FLOW_ROUTE, FLOW_SRC, IsolatedEnv, JSTACK, REPO, bash_exe, init_git_repo, run_cmd
 
-STAGE_SH = FLOW_ROUTE / "stage.sh"
-PROMPT_SH = FLOW_HOOKS / "prompt.sh"
-CONTRACT_PY = FLOW_ROUTE / "contract.py"
-RECHECK_PY = FLOW_ROUTE / "recheck.py"
+STAGE_SH, PROMPT_SH = FLOW_ROUTE / "stage.sh", FLOW_HOOKS / "prompt.sh"
+LEDGER_PY, COMMANDS_TXT = FLOW_ROUTE / "run_ledger.py", FLOW_ROUTE / "commands.txt"
+CONTRACT_PY, RECHECK_PY = FLOW_ROUTE / "contract.py", FLOW_ROUTE / "recheck.py"
 
 
 class LedgerAndGatesTests(unittest.TestCase):
@@ -36,16 +24,11 @@ class LedgerAndGatesTests(unittest.TestCase):
     def tearDown(self) -> None:
         self.iso.cleanup()
 
+    _SEED_FILES = (("src/a/one.py", "x = 1\n"), ("src/b/two.py", "y = 1\n"), ("api/spec.yaml", "v: 1\n"), ("tests/billing/test_core.py", "def test_ok(): pass\n"))
+
     def _init_repo(self, name: str, *, seed_tree: bool = True, remote_url: str = "") -> Path:
         repo = self.base / name
-        init_git_repo(repo)
-        if seed_tree:
-            for rel, content in (("src/a/one.py", "x = 1\n"), ("src/b/two.py", "y = 1\n"), ("api/spec.yaml", "v: 1\n"), ("tests/billing/test_core.py", "def test_ok(): pass\n")):
-                p = repo / rel; p.parent.mkdir(parents=True, exist_ok=True); p.write_text(content)
-            run_cmd(["git", "-C", str(repo), "add", "-A"], env=self.env)
-            run_cmd(["git", "-C", str(repo), "commit", "-qm", "seed"], env=self.env)
-        if remote_url:
-            run_cmd(["git", "-C", str(repo), "remote", "add", "origin", remote_url], env=self.env)
+        init_git_repo(repo, extra_files=self._SEED_FILES if seed_tree else (), remote_url=remote_url)
         return repo
 
     def _run_cli(self, repo: Path, args: list[str], *, sid: str | None = "lg-sid", subagent: str | None = None, cwd: Path | None = None, extra: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
@@ -61,7 +44,9 @@ class LedgerAndGatesTests(unittest.TestCase):
 
     def _stage(self, repo: Path, sid: str, *args: str, cwd: Path | None = None, extra: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
         e = {**self.env, "CLAUDE_CODE_SESSION_ID": sid, **(extra or {})}
-        return run_cmd([bash_exe(), str(STAGE_SH), *args], cwd=cwd or repo, env=e)
+        if extra and "PATH" in extra:
+            return run_cmd([bash_exe(), str(STAGE_SH), *args], cwd=cwd or repo, env=e)
+        return run_cmd([sys.executable, "-sEB", str(LEDGER_PY), "--commands", str(COMMANDS_TXT), *args], cwd=cwd or repo, env=e)
 
     def test_ledger_lifecycle_subagent_concurrency_and_cleanup(self) -> None:
         self.assertLessEqual(len((FLOW_SRC / "skills/route/stage.sh").read_text().splitlines()), 60)

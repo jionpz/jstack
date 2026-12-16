@@ -1,45 +1,18 @@
 from __future__ import annotations
-
-import hashlib
-import importlib.util
-import io
-import json
-import os
-import runpy
-import shutil
-import signal
-import subprocess
-import sys
-import time
-import unittest
+import hashlib, importlib.util, io, json, os, runpy, shutil, signal, subprocess, sys, time, unittest
 from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 from urllib.error import HTTPError
-
-from _harness import (
-    CHECK_SH,
-    FLOW_BUILT,
-    JSTACK,
-    PROJECT_INSTALL,
-    PROMPT_SH,
-    REPO,
-    SMOKE_SH,
-    STAGE_SH,
-    USER_INSTALL_SH,
-    IsolatedEnv,
-    bash_exe,
-    extract_shell_func,
-    init_git_repo,
-    run_cmd,
-)
+from _harness import CHECK_SH, FLOW_BUILT, JSTACK, PROJECT_INSTALL, PROMPT_SH, REPO, SMOKE_SH, STAGE_SH, USER_INSTALL_SH, IsolatedEnv, bash_exe, extract_shell_func, init_git_repo, run_cmd
 
 CLI_MODULES = (REPO / "scripts/runs.py", REPO / "scripts/jstack-build.sh", SMOKE_SH, REPO / "scripts/doctor.py", CHECK_SH)
 
 
 class DoctorAndCliTests(unittest.TestCase):
     def setUp(self) -> None:
-        self.iso = IsolatedEnv("js-doc-")
+        self.iso = IsolatedEnv("js-doc-", seed_cas=True)
+        self.iso.write_shim("claude", '#!/bin/sh\nprintf "[]\\n"\n')
         self.addCleanup(self.iso.cleanup)
 
     def test_fast_paths_do_not_leak_tmpdir_and_atomic_pi_mode(self) -> None:

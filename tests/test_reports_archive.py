@@ -1,11 +1,6 @@
 from __future__ import annotations
-
-import json
-import os
-import sys
-import unittest
+import json, os, sys, unittest
 from pathlib import Path
-
 from _harness import FLOW_BUILT, JSTACK, PROMPT_SH, REPO, STAGE_SH, IsolatedEnv, bash_exe, init_git_repo, run_cmd
 
 REPORT = "## 目标\n整理运行报告。\n\n## 状态\nPR-ready。\n\n## 改动\n归档并发布报告。\n\n## 需要你处理\n无。\n"
@@ -60,15 +55,10 @@ class FlowReportTests(unittest.TestCase):
 
     def make_repo(self, name: str, *, github: bool) -> Path:
         repo = self.iso.base / name
-        (repo / ".jstack").mkdir(parents=True); (repo / "docs/agents/tickets").mkdir(parents=True)
         cfg = {"tracker": {"type": "github"}} if github else {"tracker": {"type": "local", "local_dir": "docs/agents/tickets"}}
-        (repo / ".jstack/config.json").write_text(json.dumps(cfg), encoding="utf-8")
-        init_git_repo(repo)
-        if github:
-            run_cmd(["git", "-C", str(repo), "remote", "add", "origin", f"https://github.com/example/{'other' if name == 'other' else 'repo'}.git"])
-        (repo / "jstack").write_text(f"#!/usr/bin/env bash\nexec \"{JSTACK}\" \"$@\"\n", encoding="utf-8")
-        (repo / "jstack").chmod(0o755)
-        run_cmd(["git", "-C", str(repo), "add", "."]); run_cmd(["git", "-C", str(repo), "commit", "-qm", "fixture"])
+        rurl = f"https://github.com/example/{'other' if name == 'other' else 'repo'}.git" if github else ""
+        init_git_repo(repo, extra_files=((".jstack/config.json", json.dumps(cfg)), ("jstack", f'#!/usr/bin/env bash\nexec "{JSTACK}" "$@"\n')), remote_url=rurl)
+        (repo / "docs/agents/tickets").mkdir(parents=True, exist_ok=True); (repo / "jstack").chmod(0o755)
         return repo
 
     def stage(self, sid: str, *args: str, repo: Path | None = None, extra_env: dict[str, str] | None = None, input_text: str | None = None):
@@ -300,6 +290,7 @@ class FlowReportTests(unittest.TestCase):
 class ArchiveMemoryAndAdrTests(unittest.TestCase):
     def setUp(self) -> None:
         self.iso = IsolatedEnv("js-adr-")
+        self.iso.write_shim("claude", '#!/bin/sh\nprintf "[]\\n"\n')
         self.addCleanup(self.iso.cleanup)
 
     def test_gbrain_sink_default_precedence_and_degrade(self) -> None:

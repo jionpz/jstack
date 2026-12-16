@@ -1,16 +1,7 @@
 """Consolidates stage table, 7-layout locate, hook adapters, route budget, fast-path protocols, and core hook protocol matrix."""
 from __future__ import annotations
-
-import json
-import os
+import json, os, re, runpy, shutil, subprocess, sys, unittest
 from pathlib import Path
-import re
-import runpy
-import shutil
-import subprocess
-import sys
-import unittest
-
 from _harness import CHECK_SH, FLOW_BUILT, FLOW_HOOKS, FLOW_ROUTE, FLOW_SRC, IsolatedEnv, JSTACK, PROJECT_INSTALL, REPO, bash_exe, extract_shell_func, init_git_repo, run_cmd
 
 COMPILER = REPO / "scripts/compile-protocols.py"
@@ -39,9 +30,8 @@ class HooksAndProtocolsTests(unittest.TestCase):
 
     def _stage(self, sid: str, *args: str, cwd: Path | None = None, env: dict[str, str] | None = None, inp: str | None = None) -> subprocess.CompletedProcess[str]:
         e = {**self.env, **(env or {})}
-        if sid:
-            e["CLAUDE_CODE_SESSION_ID"] = sid
-        return run_cmd([bash_exe(), str(FLOW_BUILT / "skills/route/stage.sh"), *args], cwd=cwd, env=e, input=inp)
+        if sid: e["CLAUDE_CODE_SESSION_ID"] = sid
+        return run_cmd([sys.executable, "-sEB", str(FLOW_BUILT / "skills/route/run_ledger.py"), "--commands", str(FLOW_BUILT / "skills/route/commands.txt"), *args], cwd=cwd, env=e, input=inp)
 
     def _hook(self, name: str, payload: str, *, cwd: Path | None = None, env: dict[str, str] | None = None, flow: Path = FLOW_BUILT) -> subprocess.CompletedProcess[str]:
         return run_cmd([bash_exe(), str(flow / "hooks" / f"{name}.sh")], cwd=cwd, env={**self.env, **(env or {})}, input=payload)

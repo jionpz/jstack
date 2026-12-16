@@ -1,17 +1,7 @@
 """Consolidates CAS/hydration, clone, project install/lifecycle/refresh, Pi, and OMP user tests."""
 from __future__ import annotations
-
-import hashlib
-import json
-import os
+import hashlib, json, os, re, shutil, stat, subprocess, sys, unittest
 from pathlib import Path
-import re
-import shutil
-import stat
-import subprocess
-import sys
-import unittest
-
 from _harness import IsolatedEnv, JSTACK, PROJECT_INSTALL, REPO, USER_INSTALL_SH, bash_exe, extract_shell_func, init_git_repo, run_cmd
 
 PLUGINS = ("pstack", "spec", "flow")
@@ -56,7 +46,13 @@ def _chmod_writable_tree(root: Path) -> None:
 
 
 def _copy_checkout(dest: Path) -> None:
-    shutil.copytree(REPO, dest, symlinks=True, ignore=lambda _s, ns: {n for n in (".git", ".jstack", ".agents", ".claude", ".codex", ".cursor", ".omp", ".pi", "__pycache__") if n in ns})
+    dest.mkdir(parents=True, exist_ok=True)
+    for item in ("jstack", "package.json", ".claude-plugin", "scripts", "plugins", "src"):
+        s, d = REPO / item, dest / item
+        if s.is_dir(): shutil.copytree(s, d, symlinks=True, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+        else: shutil.copy2(s, d)
+    (dest / "upstream").mkdir()
+    for lk in (REPO / "upstream").glob("*.lock.json"): shutil.copy2(lk, dest / "upstream" / lk.name)
 
 
 def _tree_hash(path: Path) -> str:
@@ -77,7 +73,7 @@ def _tree_hash(path: Path) -> str:
 
 class InstallAndCasTests(unittest.TestCase):
     def setUp(self) -> None:
-        self.iso = IsolatedEnv("js-cas-")
+        self.iso = IsolatedEnv("js-cas-", seed_cas=True)
         self.env = self.iso.env()
         self.bins = {p: self.iso.write_shim(p, '#!/bin/sh\nif [ "${0##*/} ${1:-} ${2:-}" = "claude plugin list" ]; then printf "[]\\n"; exit 0; fi\nprintf "%s\\n" "$0 $*" >>"$HOME/calls"\nexit 97\n') for p in ("claude", "pi", "omp", "cursor", "codex", "gbrain")}
 

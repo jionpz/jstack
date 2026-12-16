@@ -894,14 +894,16 @@ def stage_project(source_root: Path, stage: Path, entry_mode: str, vendor_mode: 
             ldata = json_object(lp); upstream[p] = ldata.get("sha") or ""
             if isinstance(ldata.get("repo"), str): upstream_repos[p] = ldata["repo"]
     h_map = {h: {"scope": "project", "records": harness_records(h, entry_mode) + sorted(plan["extra"][h])} for h in harnesses}  # type: ignore[index]
+    v_snap = vendor_snapshot(vendor)
     lock_doc: dict[str, object] = {
         "version": 2, "entry_mode": entry_mode, "vendor_mode": vendor_mode, "jstack": jstack_meta,
-        "vendor": {"tree": vendor_snapshot(vendor)[2]}, "upstream": upstream, "upstream_repositories": upstream_repos,
+        "vendor": {"tree": v_snap[2]}, "upstream": upstream, "upstream_repositories": upstream_repos,
         "plugins": {p: {"version": json_object(source_root / f"plugins/{p}/.claude-plugin/plugin.json")["version"]} for p in PLUGINS},
         "harnesses": h_map,
     }
     if plan["records"]: lock_doc["capabilities"] = plan["records"]
     (stage / LOCK).parent.mkdir(parents=True, exist_ok=True); (stage / LOCK).write_bytes(encoded(lock_doc))
+    plan["vendor_snap"] = v_snap
     return plan
 
 def install(repo, stage, dry, recommendation, locked, inventory, *, plan=None):
@@ -916,7 +918,7 @@ def install(repo, stage, dry, recommendation, locked, inventory, *, plan=None):
     vendor_mode, old_vendor_mode = desired.get("vendor_mode") or "cas", (old.get("vendor_mode", "committed") if old else None)
     vendor_target = checked_path(repo, VENDOR)
     old_vendor, _, _ = vendor_snapshot(vendor_target)
-    new_vendor, new_files, new_tree = vendor_snapshot(stage / VENDOR)
+    new_vendor, new_files, new_tree = plan.get("vendor_snap") or vendor_snapshot(stage / VENDOR)
     if new_tree != desired["vendor"]["tree"]: raise ProjectError("暂存 vendor 树哈希与生成的 lock 不一致")
     if old_vendor is not None and old.get("vendor", {}).get("integrity") != old_vendor: raise ProjectError("vendor 内容已改动或来源不明，保留现有 vendor")
     if vendor_mode == "cas":
