@@ -57,28 +57,26 @@ def _verify_signed(payload: dict[str, object], root: Path) -> bool:
 def _require_main_session() -> None:
     if os.environ.get("JSTACK_SUBAGENT_ID"): raise ContractError("子代理不能修改契约锁或 Git 门禁配置；请交给主会话")
 def _compute_tree(repo_p: Path, scratch: Path, *, warn_non_regular: bool = True) -> tuple[str, dict[str, str]]:
-    index = os.fsdecode(_run_git(repo_p, "rev-parse", "--git-path", "index").stdout).strip()
-    if index and not os.path.isabs(index): index = os.path.join(repo_p, index)
-    has_index = bool(index) and Path(index).is_file()
+    rp_lines = os.fsdecode(_run_git(repo_p, "rev-parse", "--git-path", "index", "--git-common-dir", "--git-path", "info/sparse-checkout").stdout).splitlines()
+    raw_idx, raw_common, raw_sparse = (rp_lines + ["", "", ""])[:3]
+    index = raw_idx if os.path.isabs(raw_idx) else os.path.join(repo_p, raw_idx)
+    real_obj = (Path(raw_common).resolve() if os.path.isabs(raw_common) else (repo_p / raw_common).resolve()) / "objects"
+    info_p = Path(raw_sparse) if os.path.isabs(raw_sparse) else (repo_p / raw_sparse)
+    has_index = bool(raw_idx) and Path(index).is_file()
     target, scratch_obj = scratch / "index", scratch / "objects"
     scratch_obj.mkdir(exist_ok=True)
     if has_index: shutil.copyfile(index, target)
-    real_obj = resolve_git_common_dir(repo_p) / "objects"
     alts = [p for p in (os.environ.get("GIT_OBJECT_DIRECTORY"), str(real_obj), os.environ.get("GIT_ALTERNATE_OBJECT_DIRECTORIES")) if p]
     env = {**os.environ, "GIT_INDEX_FILE": str(target), "GIT_OBJECT_DIRECTORY": str(scratch_obj), "GIT_ALTERNATE_OBJECT_DIRECTORIES": os.pathsep.join(alts)}
-    if has_index and _run_git(repo_p, "rev-parse", "--verify", "HEAD", check=False).returncode == 0:
-        absent: list[bytes] = []
+    if has_index and _run_git(repo_p, "read-tree", "HEAD", check=False, env=env).returncode == 0 and info_p.is_file():
         if _run_git(repo_p, "config", "--bool", "core.sparseCheckout", check=False, env=env).stdout.strip() == b"true":
-            info = os.fsdecode(_run_git(repo_p, "rev-parse", "--git-path", "info/sparse-checkout", env=env).stdout).strip()
-            info_p = Path(info) if os.path.isabs(info) else repo_p / info
             try: pats = [ln for ln in info_p.read_text(encoding="utf-8").splitlines() if ln]
             except OSError: pats = []
             cones, root_f = {ln.lstrip("/") for ln in pats if ln.startswith("/") and ln.endswith("/")}, "/*" in pats
             if cones or root_f:
                 in_cone = lambda p: (parts := os.fsdecode(p).split("/")) and (root_f if len(parts) == 1 else all("/".join(parts[:i]) + "/" in cones for i in range(1, len(parts))))
-                absent = sorted(p for p in _run_git(repo_p, "ls-tree", "-r", "-z", "--name-only", "HEAD", env=env).stdout.split(b"\0") if p and not os.path.lexists(repo_p / os.fsdecode(p)) and not in_cone(p))
-        _run_git(repo_p, "read-tree", "HEAD", env=env)
-        if absent: _run_git(repo_p, "update-index", "--skip-worktree", "-z", "--stdin", env=env, stdin=b"\0".join(absent) + b"\0")
+                if absent := sorted(p for p in _run_git(repo_p, "ls-tree", "-r", "-z", "--name-only", "HEAD", env=env).stdout.split(b"\0") if p and not os.path.lexists(repo_p / os.fsdecode(p)) and not in_cone(p)):
+                    _run_git(repo_p, "update-index", "--skip-worktree", "-z", "--stdin", env=env, stdin=b"\0".join(absent) + b"\0")
     skip: list[str] = []
     changed_t = _run_git(repo_p, "diff-files", "--name-only", "-z", env=env).stdout.split(b"\0")
     untracked = _run_git(repo_p, "ls-files", "--others", "--exclude-standard", "-z", env=env).stdout.split(b"\0")
@@ -280,10 +278,11 @@ def enforce_contract(repo: Path | str | None, sessions_dir: Path | None = None) 
         except ValueError: raise ContractError(f"CONTRACT_TAMPERED: 工作区契约文件越界：{srel}") from None
         if hashlib.sha256(sp.read_bytes()).hexdigest() != exp: raise ContractError(f"CONTRACT_TAMPERED: 工作区契约文件锁定后被修改：{srel}")
     alw, frb = [compile_glob(p) for p in (data.get("allowedGlobs") or [])], [compile_glob(p) for p in (data.get("forbiddenGlobs") or [])]
-    for rel in sorted(_changed_files_union(wroot, str(data.get("baseCommit") or ""))):
-        if rel == srel and rel.startswith(".jstack/"): continue
-        if any(rx.match(rel) for rx in frb): raise ContractError(f"SCOPE_VIOLATION: 路径 {rel} 命中 forbidden_globs")
-        if not rel.startswith(".jstack/") and alw and not any(rx.match(rel) for rx in alw): raise ContractError(f"SCOPE_VIOLATION: 路径 {rel} 超出 allowed_globs 允许范围")
+    if alw or frb:
+        for rel in sorted(_changed_files_union(wroot, str(data.get("baseCommit") or ""))):
+            if rel == srel and rel.startswith(".jstack/"): continue
+            if any(rx.match(rel) for rx in frb): raise ContractError(f"SCOPE_VIOLATION: 路径 {rel} 命中 forbidden_globs")
+            if not rel.startswith(".jstack/") and alw and not any(rx.match(rel) for rx in alw): raise ContractError(f"SCOPE_VIOLATION: 路径 {rel} 超出 allowed_globs 允许范围")
     return data
 def _mandatory_commands(wroot: Path, lock_data: dict[str, object] | None, extra: Iterable[str] = ()) -> tuple[list[tuple[str, float]], set[str], str | None]:
     try: cfg = config.verify_settings(wroot)

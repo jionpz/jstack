@@ -48,7 +48,7 @@ def _normalize_repo(p: str) -> Path:
     if not Path(p).is_dir(): raise LedgerError(f"任务仓库不存在：{p}")
     phys = Path(p).resolve(); return config.worktree_root(phys) or phys
 def _tree_id(repo: Path) -> str:
-    if not repo.is_dir() or config.git(repo, "rev-parse", "--is-inside-work-tree") != (0, "true"): return ""
+    if not repo.is_dir(): return ""
     try: return contract.tree(repo.resolve(), warn_non_regular=False)
     except (OSError, contract.ContractError, subprocess.SubprocessError): return ""
 def _need_state(sf: Path) -> dict[str, object]:
