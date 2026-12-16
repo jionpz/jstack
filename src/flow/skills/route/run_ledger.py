@@ -116,20 +116,22 @@ def _print_usage(commands_file: Path, code: int) -> int:
                 lines.extend([f"用法：stage.sh {p[1]}", f"      {p[2]}"] if not lines else [f"      stage.sh {p[1]}  {p[2]}"])
     else: lines.append(f"用法：stage.sh <子命令> [...]（缺少 {commands_file}）")
     print("\n".join(lines), file=sys.stdout if code == 0 else sys.stderr); return code
-def _demote_prior(data: dict[str, object], *, keep_execute: bool = False, switching: bool = False) -> None:
-    prior = data.setdefault("prior", []); assert isinstance(prior, list)
-    ev = list(data.get("evidence") or []) if isinstance(data.get("evidence"), list) else []
+def _demote_prior(data: dict[str, object], *, keep_execute: bool = False, switching: bool = False, keep_review: bool = False) -> None:
+    prior, ev = data.setdefault("prior", []), list(data.get("evidence") or []) if isinstance(data.get("evidence"), list) else []
+    assert isinstance(prior, list)
     kept = [e for e in ev if keep_execute and isinstance(e, dict) and e.get("stage") not in RECHECK_STAGES]
     old_ev = [e for e in ev if not (keep_execute and isinstance(e, dict) and e.get("stage") not in RECHECK_STAGES)]
     rev, land, trees = (data.get(k) if isinstance(data.get(k), dict) else {} for k in ("review", "land", "trees"))
-    old_trees = {k: v for k, v in trees.items() if k != "start" and v}
+    kept_k = {"start", "review"} if keep_review else {"start"}
+    old_trees, old_rev = {k: v for k, v in trees.items() if k not in kept_k and v}, ({"findings": {}, "resolutions": {}, "complete": ""} if keep_review else rev)
     # Only a ticket handoff is a reportable snapshot. Retries and resumed attempts stay historical.
     ref = data.get("ticket") if switching and data.get("ticket_explicit") and not data.get("ticket_inferred") else None
-    if ref or old_ev or rev.get("findings") or rev.get("resolutions") or rev.get("complete") or land.get("commit") or land.get("prs") or old_trees:
-        prior.append({"report_ticket": ref, "worktree": data.get("repo"), "evidence": old_ev, "review": rev, "land": land, "trees": old_trees})
+    if ref or old_ev or old_rev.get("findings") or old_rev.get("resolutions") or old_rev.get("complete") or land.get("commit") or land.get("prs") or old_trees:
+        prior.append({"report_ticket": ref, "worktree": data.get("repo"), "evidence": old_ev, "review": old_rev, "land": land, "trees": old_trees})
     data.pop("explicit_check", None)
-    data["evidence"], data["review"], data["land"] = kept, {"findings": {}, "resolutions": {}, "complete": ""}, {"commit": "", "prs": []}
-    data["trees"] = {"start": trees["start"]} if trees.get("start") else {}
+    if keep_review: rev["reused"] = True
+    else: data["review"] = {"findings": {}, "resolutions": {}, "complete": ""}
+    data["evidence"], data["land"], data["trees"] = kept, {"commit": "", "prs": []}, {k: trees[k] for k in kept_k if trees.get(k)}
 def _mutate(sf: Path, sdir: Path, actor: str | None, fn) -> int:
     with config.locked(sf.with_name(sf.name + ".lock")):
         if (res := fn(d := _need_state(sf))) is None: return 0
@@ -335,7 +337,7 @@ def _resolution_logged(sdir: Path, run_id: str, fid: str, resolution: dict) -> b
             except ValueError: raise LedgerError(f"运行事件日志第 {number} 行损坏", kind="STATE_CORRUPT") from None
             if event.get("id") == fid and event.get("event") in ("finding", "resolution"): last = event
     return bool(last and last["event"] == "resolution" and all(last.get(key) == value for key, value in resolution.items()))
-def _cmd_review(args: list[str], sf: Path, sdir: Path, actor: str | None, *, bound_run: tuple[str, Path] | None = None) -> int:
+def _cmd_review(args: list[str], sf: Path, sdir: Path, actor: str | None, *, bound_run: tuple[str, Path] | None = None, def_stages: Path | None = None) -> int:
     if len(args) < 2: raise UsageError()
     kind, rest = args[0], args[1:]
     def _fn(d):
@@ -366,7 +368,11 @@ def _cmd_review(args: list[str], sf: Path, sdir: Path, actor: str | None, *, bou
                 if resos[fid] != resolution: raise LedgerError(f"{fid} 已有处置 {resos[fid]['action']}：{resos[fid]['text']}", kind="RESOLUTION_CONFLICT")
                 if _resolution_logged(sdir, bound_run[0], fid, resolution): return None
             resos[fid], entry, ev, pay = resolution, f"review resolution {fid} {act} {text}", "resolution", {"id": fid, **resolution}
-        else: rev["complete"], entry, ev, pay = text, f"review complete {text}", "review_complete", {"text": text}
+        else:
+            rev["complete"], entry, ev, pay = text, f"review complete {text}", "review_complete", {"text": text}
+            rev.pop("reused", None)
+            if basis := gate.review_basis(d, _repo_of(d), sdir, def_stages): rev["basis"] = basis
+            else: rev.pop("basis", None)
         sha = _tree_id(_repo_of(d)) if kind == "complete" else ""
         if kind == "complete" and sha: d.setdefault("trees", {})["review"] = sha
         return ev, pay, sha, "" if bound_run else f"jstack: 已记录 {entry}"
@@ -570,7 +576,14 @@ def _finish_resume(src: Path, dst: Path, d: dict[str, object], pending: dict[str
     if errors: raise OSError(f"{config.RESUME_INCOMPLETE}：{'; '.join(errors)}")
     del d["resume_pending"]; _write_state(dst, d)
     print(f"jstack: 已在 {d['ticket']} 的 {d['stage']} 阶段续跑 {run_id}"); return 0
-def _cmd_resume(args: list[str], sf: Path, sdir: Path) -> int:
+def _can_keep_review(d: dict[str, object], wroot: Path, sdir: Path, dstages: Path) -> bool:
+    rev, trees = d.get("review"), d.get("trees")
+    if "review" not in (d.get("path") or []) or d.get("worktree_rebound") or d.get("ask") or d.get("failed_checks") or not isinstance(rev, dict) or not rev.get("complete") or not isinstance(rev.get("basis"), str) or not rev["basis"]: return False
+    finds, resos = rev.get("findings"), rev.get("resolutions")
+    if not isinstance(finds, dict) or not isinstance(resos, dict) or any(fid not in resos or not isinstance(resos[fid], dict) or resos[fid].get("action") not in ("fixed", "dismissed") or not str(resos[fid].get("text") or "").strip() for fid in finds): return False
+    if not isinstance(trees, dict) or not trees.get("review") or trees["review"] != _tree_id(wroot) or contract.inspect_receipt(wroot, sessions_dir=sdir, verify_required=False)["reason_code"] in ("VERIFY_FAILED", "RECEIPT_SUPERSEDED_BY_FAILURE", "RECEIPT_CORRUPT", "RECEIPT_BAD_SIGNATURE", "CONTRACT_TAMPERED", "SCOPE_VIOLATION", "VERIFY_CONFIG_ERROR"): return False
+    return gate.review_basis(d, wroot, sdir, dstages) == rev.get("basis")
+def _cmd_resume(args: list[str], sf: Path, sdir: Path, dstages: Path | None = None) -> int:
     rest, repo_opt = list(args), ""
     if rest and rest[0] == "--repo":
         if len(rest) < 2 or not rest[1]: raise UsageError()
@@ -610,7 +623,7 @@ def _cmd_resume(args: list[str], sf: Path, sdir: Path) -> int:
                 if not plist or not stage: raise ValueError("阶段记录缺少 path/stage")
                 if d.get("run_id") != run_id: raise ValueError("运行 ID 与原会话不符")
                 if str(d.get("ticket") or "") != tk: raise ValueError("当前 ticket 与原运行不符")
-                location: dict[str, object] = {}
+                location, keep_rev = {}, False
                 if rebind: old_wt, new_wt = _rebind_worktree(d, repo_val, sdir); location = {"from_worktree": str(old_wt), "worktree": str(new_wt)}
                 else:
                     if not config.same_repository(d.get("repo"), repo_val): raise ValueError("请在原运行的仓库续跑")
@@ -621,8 +634,10 @@ def _cmd_resume(args: list[str], sf: Path, sdir: Path) -> int:
                             rd = contract.receipt_directory(contract.resolve_worktree_root(repo_val), sdir)
                             if (rd / "latest.json").is_file() or (rd / "last-fail.json").is_file(): d["verify_required"] = True
                         except contract.ContractError: pass
-                ns = next((s for s in plist if s in RECHECK_STAGES[: RECHECK_STAGES.index(stage) + 1]), stage) if stage in RECHECK_STAGES else stage
-                _demote_prior(d, keep_execute=not rebind); d["stage"], d["session"] = ns, sf.name; d.setdefault("visited", []).append(ns)  # type: ignore[union-attr]
+                    keep_rev = bool(cwt and _can_keep_review(d, cwt, sdir, dstages or (Path(__file__).resolve().parent / "stages.md")))
+                recheck = tuple(s for s in RECHECK_STAGES if not (keep_rev and s == "review"))
+                ns = next((s for s in plist if s in recheck and RECHECK_STAGES.index(s) <= RECHECK_STAGES.index(stage)), stage) if stage in RECHECK_STAGES else stage
+                _demote_prior(d, keep_execute=not rebind, keep_review=keep_rev); d["stage"], d["session"] = ns, sf.name; d.setdefault("visited", []).append(ns)  # type: ignore[union-attr]
                 pending = {"request": request, "event": {"from_session": old_sid, "ticket": tk, "stage": ns, **location, "resume_id": secrets.token_hex(16)}, "tree": _tree_id(_repo_of(d))}
                 d["resume_pending"] = pending; _write_state(src, d)
                 if src != dst: os.replace(src, dst)
@@ -686,7 +701,7 @@ def main(argv: list[str] | None = None) -> int:
         if sf is None: print(f"jstack: 会话 id {sid} 不能用作文件名，阶段门禁不生效" if sid else "jstack: 这个 harness 没有会话 id，阶段门禁不生效"); return 0
         if actor and cmd in MUTATING_COMMANDS and (not ex_run or cmd not in SUBAGENT_RUN_COMMANDS):
             raise LedgerError("子代理不能执行该生命周期命令；请交给主会话" if ex_run else "子代理不能修改主会话阶段记录；请将结果交给主会话")
-        dispatch = {"start": lambda: _cmd_start(rest, sf, sdir, dstages), "enter": lambda: _cmd_enter(rest, sf, sdir), "size": lambda: _cmd_size(rest, sf, sdir), "evidence": lambda: _cmd_evidence(rest, sf, sdir, actor), "verify": lambda: _cmd_verify(rest, sf, run_id=ex_run), "review": lambda: _cmd_review(rest, sf, sdir, actor), "finding": lambda: _cmd_review(["finding", *rest], sf, sdir, actor), "resolution": lambda: _cmd_review(["resolution", *rest], sf, sdir, actor), "land": lambda: _cmd_land(rest, sf, sdir, actor), "pr": lambda: _cmd_land(["pr", *rest], sf, sdir, actor), "default": lambda: _cmd_default(rest, sf, sdir, actor), "decision": lambda: _cmd_default(rest, sf, sdir, actor), "ask": lambda: _cmd_ask(rest, sf, sdir, actor), "answer": lambda: _cmd_answer(rest, sf, sdir, ex_run), "end": lambda: _cmd_end(rest, sf, sdir), "show": lambda: _cmd_show_or_status("show", rest, sf), "gate": lambda: _cmd_show_or_status("gate", rest, sf), "status": lambda: _cmd_show_or_status("status", rest, sf), "events": lambda: _cmd_events(rest, sdir, ex_run, sf), "resume": lambda: _cmd_resume(rest, sf, sdir), "pending": lambda: _cmd_pending(rest, sdir, sf, settled=False), "settled": lambda: _cmd_pending(rest, sdir, sf, settled=True)}
+        dispatch = {"start": lambda: _cmd_start(rest, sf, sdir, dstages), "enter": lambda: _cmd_enter(rest, sf, sdir), "size": lambda: _cmd_size(rest, sf, sdir), "evidence": lambda: _cmd_evidence(rest, sf, sdir, actor), "verify": lambda: _cmd_verify(rest, sf, run_id=ex_run), "review": lambda: _cmd_review(rest, sf, sdir, actor, def_stages=dstages), "finding": lambda: _cmd_review(["finding", *rest], sf, sdir, actor, def_stages=dstages), "resolution": lambda: _cmd_review(["resolution", *rest], sf, sdir, actor, def_stages=dstages), "land": lambda: _cmd_land(rest, sf, sdir, actor), "pr": lambda: _cmd_land(["pr", *rest], sf, sdir, actor), "default": lambda: _cmd_default(rest, sf, sdir, actor), "decision": lambda: _cmd_default(rest, sf, sdir, actor), "ask": lambda: _cmd_ask(rest, sf, sdir, actor), "answer": lambda: _cmd_answer(rest, sf, sdir, ex_run), "end": lambda: _cmd_end(rest, sf, sdir), "show": lambda: _cmd_show_or_status("show", rest, sf), "gate": lambda: _cmd_show_or_status("gate", rest, sf), "status": lambda: _cmd_show_or_status("status", rest, sf), "events": lambda: _cmd_events(rest, sdir, ex_run, sf), "resume": lambda: _cmd_resume(rest, sf, sdir, dstages), "pending": lambda: _cmd_pending(rest, sdir, sf, settled=False), "settled": lambda: _cmd_pending(rest, sdir, sf, settled=True)}
         return dispatch[cmd]() if cmd in dispatch else _print_usage(cfile, 2)
     except UsageError: return _print_usage(cfile, 2)
 if __name__ == "__main__":
