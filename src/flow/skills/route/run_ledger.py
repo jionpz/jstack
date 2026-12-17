@@ -229,7 +229,7 @@ def _cmd_enter(args: list[str], sf: Path, sdir: Path) -> int:
         if ticket:
             d.pop("ticket_inferred", None)
             tks = [str(t) for t in (d.get("tickets") or [])] if isinstance(d.get("tickets"), list) else []
-            if switching: d.pop("failed_checks", None)
+            if switching: d.pop("failed_checks", None); d.pop("verify_streak", None)
             if tk not in tks: tks.append(tk)
             d["tickets"], d["ticket"], d["ticket_explicit"] = tks, tk, True
         d["stage"] = sname; d.setdefault("visited", []).append(sname)  # type: ignore[union-attr]
@@ -249,7 +249,7 @@ def _cmd_evidence(args: list[str], sf: Path, sdir: Path, actor: str | None) -> i
         return "evidence", {"stage": st, "text": text}, sha, f"jstack: 已记录 {st} 阶段证据：{text}"
     return _mutate(sf, sdir, actor, _fn)
 def _cmd_verify(args: list[str], sf: Path, *, receipt_alias: bool = False, run_id: str = "") -> int:
-    mode, extra, idx, repo_opt = "wait", [], 0, ""
+    mode, extra, idx, repo_opt, streak = "wait", [], 0, "", 0
     while idx < len(args):
         if args[idx] == "--retry": mode, idx = "retry", idx + 1
         elif receipt_alias and args[idx] == "--repo" and idx + 1 < len(args) and args[idx + 1]: repo_opt, idx = args[idx + 1], idx + 2
@@ -320,10 +320,17 @@ def _cmd_verify(args: list[str], sf: Path, *, receipt_alias: bool = False, run_i
                 if not failures:
                     cur.pop("failed_checks")
                 _write_state(sf, cur)
+        if rc != contract.NO_COMMAND:
+            with config.locked(sf.with_name(sf.name + ".lock")):
+                cur = current()
+                if rc == 0: cur.pop("verify_streak", None)
+                else: cur["verify_streak"] = streak = int(cur.get("verify_streak") or 0) + 1
+                _write_state(sf, cur)
     except (AttributeError, OSError, ValueError, contract.ContractError, subprocess.SubprocessError) as err: raise LedgerError(f"无法完成配置的验证命令：{err}") from None
     if rc == 0: print(msg or "jstack: 配置的验证命令通过"); return 0
     if rc == contract.NO_COMMAND: raise LedgerError("仓库没有配置 verify.command")
-    raise LedgerError(msg.strip() or "配置的验证命令未能完成")
+    esc = gate.verify_escalation(streak, resolved)
+    raise LedgerError((msg.strip() or "配置的验证命令未能完成") + (f"\njstack: {esc}" if esc else ""))
 def _resolution_logged(sdir: Path, run_id: str, fid: str, resolution: dict) -> bool:
     """A retry may follow a persisted snapshot whose event append failed."""
     log = _run_root(sdir) / "events" / f"{run_id}.jsonl"

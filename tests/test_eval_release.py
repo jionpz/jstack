@@ -18,7 +18,7 @@ if [ "$mode" = timeout ]; then
 fi
 printf '%s\\n' '{{"type":"session","version":3,"id":"mock","cwd":"/tmp"}}' '{{"type":"agent_start"}}' '{{"type":"turn_start"}}'
 if [ "$mode" = ok ] || [ "$mode" = exit ]; then
-  printf '%s\\n' '{{"type":"tool_execution_start","toolCallId":"c1","toolName":"read","args":{{"path":"/repo/plugins/flow/skills/route/SKILL.md"}}}}'
+  printf '%s\\n' '{{"type":"tool_execution_start","toolCallId":"c1","toolName":"read","args":{{"path":"/repo/plugins/flow/skills/route/SKILL.md"}}}}' '{{"type":"tool_execution_start","toolCallId":"c2","toolName":"bash","args":{{"command":".agents/skills/route/locate.sh --guide spec:to-tickets"}}}}'
 fi
 if [ "$mode" = error ]; then
   printf '%s\\n' '{{"type":"message_end","message":{{"role":"assistant","content":[{{"type":"text","text":"done"}}],"usage":{{"input":1,"output":1,"cacheRead":0,"cacheWrite":0,"totalTokens":2,"cost":{{"total":0.1}}}},"stopReason":"error","errorMessage":"boom"}}}}'
@@ -43,7 +43,7 @@ if [ -n "${{CLAUDE_CONFIG_DIR:-}}" ] && [ -f "$CLAUDE_CONFIG_DIR/settings.json" 
 else printf 'missing\\n' >"$out/claude-user-hooks.txt"; fi
 [ -f .claude/settings.json ] && grep -q '\\.jstack/vendor/plugins/flow' .claude/settings.json && [ -L .claude/skills/route ] && [ -d .jstack/vendor/plugins/flow ] && printf 'project\\n' >"$out/claude-install.txt" || printf 'none\\n' >"$out/claude-install.txt"
 printf '%s\\n' '{{"type":"system","subtype":"init","model":"mock-claude"}}'
-printf '%s\\n' '{{"type":"assistant","parent_tool_use_id":null,"message":{{"content":[{{"type":"text","text":"done"}},{{"type":"tool_use","name":"Skill","input":{{"skill":"route"}}}},{{"type":"tool_use","name":"Read","input":{{"file_path":"/repo/.jstack/vendor/plugins/flow/protocols/patch.md"}}}}]}}}}'
+printf '%s\\n' '{{"type":"assistant","parent_tool_use_id":null,"message":{{"content":[{{"type":"text","text":"done"}},{{"type":"tool_use","name":"Skill","input":{{"skill":"route"}}}},{{"type":"tool_use","name":"Read","input":{{"file_path":"/repo/.jstack/vendor/plugins/flow/protocols/patch.md"}}}},{{"type":"tool_use","name":"Bash","input":{{"command":"locate.sh --guide pstack:blast-radius --page 2"}}}},{{"type":"tool_use","name":"Bash","input":{{"command":"locate.sh --json"}}}}]}}}}'
 [ -f .claude/settings.json ] && printf '%s\\n' '{{"type":"user","message":{{"content":[{{"type":"text","text":"Stop hook feedback:\\njstack verify 门禁"}}]}}}}'
 if [ "$mode" = multi ]; then
   printf '%s\\n' '{{"type":"result","subtype":"success","is_error":false,"result":"first line\\nsecond line","session_id":"s","num_turns":1,"modelUsage":{{"mock-claude":{{"inputTokens":3,"outputTokens":2}}}},"total_cost_usd":0.1}}'
@@ -94,8 +94,8 @@ class EvalReleaseTests(unittest.TestCase):
             self.assertIn(f, args)
         self.assertEqual(args.count("--skill"), 3); self.assertEqual(args.count("--model"), 1); self.assertEqual(args[-1], "do the thing")
         rec = json.loads((od / "results.jsonl").read_text(encoding="utf-8").splitlines()[0])
-        self.assertEqual((rec["harness"], rec["provider"], rec["thinking"], rec["pass"], rec["tokens"], rec["premium_tokens"], rec["cost_usd"], rec["route"], rec["gates"]),
-                         ("pi", "mock-provider", "high", True, 12, 0, 0.5, True, "extension"))
+        self.assertEqual((rec["harness"], rec["provider"], rec["thinking"], rec["pass"], rec["tokens"], rec["premium_tokens"], rec["cost_usd"], rec["route"], rec["gates"], rec["guide_reads"]),
+                         ("pi", "mock-provider", "high", True, 12, 0, 0.5, True, "extension", 1))
 
         for mode, field, expected in [("no_usage", "tokens", None), ("no_end", "pass", False), ("error", "pass", False), ("exit", "pass", False)]:
             d = self.out / f"pi-{mode}"; d.mkdir()
@@ -133,8 +133,8 @@ class EvalReleaseTests(unittest.TestCase):
         _, res = self._run_eval("claude-def", ["--group", "workflow", "--model", "mock-claude", "--keep", "t-one"])
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         rec = json.loads((od / "results.jsonl").read_text(encoding="utf-8").splitlines()[0])
-        self.assertEqual((rec["harness"], rec["pass"], rec["group"], rec["gates"], rec["stop_blocks"], rec["protocol_reads"]),
-                         ("claude", True, "workflow", "project", 1, 1))
+        self.assertEqual((rec["harness"], rec["pass"], rec["group"], rec["gates"], rec["stop_blocks"], rec["protocol_reads"], rec["guide_reads"]),
+                         ("claude", True, "workflow", "project", 1, 1, 1))
         self.assertEqual((od / "claude-install.txt").read_text().strip(), "project")
         self.assertEqual((od / "claude-user-hooks.txt").read_text().strip(), "false")
 
@@ -170,6 +170,34 @@ class EvalReleaseTests(unittest.TestCase):
         _, rs = self._run_eval("selftest", ["--selftest", "t-setup"])
         self.assertEqual(rs.returncode, 0, rs.stdout + rs.stderr)
         self.assertIn("✓ t-setup：初始状态失败，参考解通过", rs.stdout)
+
+    def test_skills_eval_group_isolated(self) -> None:
+        (self.fix / "AGENTS.md").write_text("This repository follows the jstack workflow. Start with route.\nKeep this project rule.\n")
+        control = self.out / "plain"; control.mkdir()
+        self.iso.write_shim("pi", PI_TPL.format(out=str(control), mode="no_usage"))
+        _, result = self._run_eval("plain", ["--harness", "pi", "--model", "mock", "--group", "control", "t-one"])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("--skill", (control / "pi-args.txt").read_text().splitlines())
+        self.assertEqual((control / "pi-context.txt").read_text(), "Keep this project rule.\n")
+        for harness, shim, group in (("pi", PI_TPL, "all"), ("claude", CLAUDE_TPL, "skills")):
+            od = self.out / harness; od.mkdir()
+            self.iso.write_shim(harness, shim.format(out=str(od), mode="no_usage"))
+            _, res = self._run_eval(harness, ["--harness", harness, "--model", "mock-model", "--group", group, "--keep", "t-one"])
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            rows = [json.loads(line) for line in (od / "results.jsonl").read_text().splitlines()]
+            self.assertEqual([r["group"] for r in rows], ["workflow", "control", "skills"] if group == "all" else ["skills"])
+            self.assertEqual((rows[-1]["pass"], rows[-1]["gates"]), (True, "off"))
+            self.assertIn("| t-one | 仅技能 | 1/1 |", res.stdout)
+            args = (od / f"{harness}-args.txt").read_text().splitlines()
+            if harness == "pi":
+                self.assertEqual([args[i + 1] for i, a in enumerate(args) if a == "--skill"], [str(REPO / f"plugins/{p}/skills") for p in ("pstack", "spec")])
+                self.assertNotIn("-e", args)
+                self.assertEqual((od / "pi-context.txt").read_text(), "Keep this project rule.\n")
+            else:
+                cfg = Path((od / "claude-config-dir.txt").read_text().strip())
+                self.assertTrue(all((cfg / "skills" / s / "SKILL.md").is_file() for s in ("poteto-mode", "grilling")))
+                self.assertFalse((cfg / "skills/route").exists())
+                self.assertTrue(json.loads(args[args.index("--settings") + 1])["disableAllHooks"])
 
     def test_pi_smoke_uses_project_route_and_real_completion_events(self) -> None:
         installed = self.iso.base / "smoke/pi/project with spaces"

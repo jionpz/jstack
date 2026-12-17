@@ -6,6 +6,10 @@ disable-model-invocation: true
 
 # Land
 
+<!-- jstack:protocol-brief -->
+Include verification, decisions and risk in the PR
+<!-- /jstack:protocol-brief -->
+
 You own publication, not implementation. Execute, verify, and review have already happened. Turn their result into commits on a branch and, when there is a remote, a ready PR. Never invent verification, skip a failed check, or merge the PR.
 
 ## 1. Inspect the diff before committing

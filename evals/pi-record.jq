@@ -66,6 +66,7 @@ def round_error($i; $r):
     cost_usd: (if ($costs | length) == 0 then null else ($costs | add) end),
     route: any($tools[]; (. | skill_read("route")) or (. | skill_call("route")) or (. | skill_bash("route"))),
     protocol_reads: ([$tools[] | select(protocol_read)] | length),
+    guide_reads: ([$tools[] | select((.toolName | tostring | test("^bash$"; "i")) and ((.args.command // "" | tostring) | test("(locate\\.sh|stage_table\\.py locate).*--guide")))] | length),
     poteto: any($tools[]; (. | skill_read("poteto-mode")) or (. | skill_call("poteto-mode")) or (. | skill_bash("poteto-mode"))),
     subagents: ([ $tools[] | select((.toolName | tostring) | test("^(Agent|Task|subagent)$"; "i")) ] | length),
     stop_blocks: stop_blocks,

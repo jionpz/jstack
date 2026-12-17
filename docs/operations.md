@@ -18,7 +18,7 @@
 
 ## Headless Smoke 与真机首轮验收
 
-- **自动 smoke**：`./jstack smoke [all|claude-code|pi|omp|cursor|codex]`（或 `./jstack check --smoke`）。`all` 要求 `claude-code` 与 `pi` 通过（`JSTACK_SMOKE_TIMEOUT` 默认 600s，`SMOKE_SETTLE_LINE` 处理 Pi subagents 常驻句柄）；`omp`、`cursor`（调用内置 `plugins-loader.cjs`）、`codex` 为尽力而为。
+- **自动 smoke**：`./jstack smoke [all|claude-code|pi|omp|cursor|codex]`（或 `./jstack check --smoke`）。`all` 要求 `claude-code` 与 `pi` 通过（`JSTACK_SMOKE_TIMEOUT` 默认 600s，`SMOKE_SETTLE_LINE` 处理 Pi subagents 常驻句柄）；`omp`、`cursor`（调用内置 `plugins-loader.cjs`）、`codex` 为尽力而为。各端可用 `JSTACK_SMOKE_{CLAUDE,PI,OMP}_MODEL` 指定模型，宿主默认模型无效或额度耗尽时，失败应计为环境问题，不当作 JStack 缺陷。
 - **Pi**：真实检查阶段续接、技能目录、隐藏入口与后台 Agent，另在同一临时项目直接执行 route 比对提供者。按委派 ID 核对结果或完成通知；仅正常结束且未调用任何工具时重试一次，已派发或出错不重发。
 - **Codex 离线范围**：以隔离的空白 HOME 运行 `codex debug prompt-input` 检查项目 route 可见，执行已安装的 `locate.sh` 比对提供者，并检查 agent 定义。不会调用模型、写入信任或使用用户凭据。不支持该调试命令时报告未通过。需另验真实模型时，使用已授权的独立测试环境在临时克隆中手动运行 `codex exec --ephemeral -s read-only "Do not use tools. Reply only OK."`；此项只确认模型响应。Hook 与子代理须另行在宿主中核验。
 - **干净克隆首轮手工验收**（需模型与登录态）：用 `./jstack install --scope project --harnesses <h> --repo <tmp>`（测 Pi 委派时加 `--with-pi-recommended`）生成临时仓并提交后克隆到新路径，隔离用户级 JStack 插件/扩展打开新会话，逐项核对：
@@ -36,3 +36,9 @@
 3. **升级项目**：从官方 tag 检出（`git checkout --detach vX.Y.Z`），在旧 checkout 或新版本中先运行 `./jstack refresh --dry-run --repo <项目>` 预览，再执行 `./jstack refresh --repo <项目>` 与 `./jstack doctor --repo <项目>` 并提交目标仓 diff。新接入团队项目先按 [ADR-0006](adr/0006-project-level-install.md) 与 CAS 模式初始化（用户级渠道另用原生插件市场更新）。
 4. **本仓 dogfood**：本仓与用户默认路径一致使用 `--vendor-mode cas`，`.jstack/vendor` 不入库；克隆或新建 worktree 后先运行 `./jstack hydrate --repo .`（CI 在 `./jstack check` 前同样执行），缺失 vendor 时 check 直接失败而非跳过。
 5. **回滚项目**：在目标仓库直接 `git revert <升级提交>` 并重跑 `./jstack doctor --repo <项目>`；需要修复 JStack 本身时在 `main` 提交修正并发布新 tag。演练只应在专用临时克隆中进行。
+
+## 技能与编排的配对评测
+
+- `./jstack eval --selftest` 仅在临时仓库验证样例。另有 `test_guidance.py` 将并发修复拆开，核对单测全绿时真实 CLI 丢写仍会失败。
+- 经授权使用真实模型时，`./jstack eval --harness pi --provider "$PROVIDER" --model "$MODEL" --group all --samples 3 m-route-concurrent-add` 可在同一设置下跑三组。Claude Code 使用 `--harness claude`，省去 `--provider`。这会调用模型并产生费用。
+- `control` 只用原生宿主，`skills` 增加同版 Matt 和 PStack，`workflow` 运行完整流程。前两组清除路由提示，保留普通项目约束。默认 `both` 仍只运行 workflow 与 control。各组独立工作目录，比较以实际行为、验收遗漏和人工开销为准；汇总表单列按需方法页读取次数，其用量已计入总 tokens。参见 [ADR-0018](adr/0018-skill-guided-flow.md)。

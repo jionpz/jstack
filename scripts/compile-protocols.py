@@ -18,17 +18,6 @@ PROTOCOL_NAMES = ("investigate", "patch", "feature", "refactor", "epic")
 MAX_PROTOCOL_TOKENS = 900
 REQUIRED_STAGES = ("clarify", "plan", "investigate", "execute", "verify", "review", "land", "archive")
 REQUIRED_COMMANDS = ("start", "enter", "evidence", "verify", "receipt", "check-receipt", "review", "land", "default", "ask", "answer", "pending", "settled", "contract", "end")
-DEFAULT_STAGE_PROVIDERS = {
-    "size": ["flow:route"],
-    "clarify": ["spec:grill-with-docs"],
-    "plan": ["spec:setup-matt-pocock-skills", "spec:to-spec", "spec:to-tickets", "spec:wayfinder", "spec:handoff"],
-    "investigate": ["pstack:poteto-mode/playbooks/investigation.md"],
-    "execute": ["flow:execute", "pstack:poteto-mode"],
-    "verify": ["flow:verify"],
-    "review": ["flow:review", "pstack:interrogate", "pstack:swarm"],
-    "land": ["flow:land"],
-    "archive": ["flow:archive"],
-}
 FORBIDDEN_HOP_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("SKILL.md", re.compile(r"SKILL\.md")), ("locate.sh", re.compile(r"locate\.sh")),
     ("stages.md", re.compile(r"stages\.md")), ("reference.md", re.compile(r"reference\.md")),
@@ -105,140 +94,95 @@ def _sanitize_brief(text: str, limit: int = 80) -> str:
     return (clean[:limit].rstrip() + "...") if len(clean) > limit else clean
 
 
-def _stage_addon(resolved: dict[str, dict[str, object]] | None, stage: str) -> str:
-    if not resolved or stage not in resolved:
-        return ""
-    active = resolved[stage].get("active") or []
-    ids = [str(x["id"]) for x in active]
-    defaults = DEFAULT_STAGE_PROVIDERS.get(stage, [])
-    if not ids or ids == defaults or (ids == defaults[:1] and len(ids) == 1):
-        return ""
+def _method(resolved, stage: str) -> str:
+    """Only the selected providers own methods. Gates and receipts belong to Flow."""
     parts = []
-    for x in active:
-        brief = _sanitize_brief(str(x.get("brief") or "")) if x.get("mode") != "on-demand" and (x["id"] not in defaults or len(ids) > 1) else ""
-        parts.append(f"`{x['id']}` ({x['source']}" + (f": {brief}" if brief else "") + ")")
-    return f" [Providers: {' + '.join(parts)}]"
+    for item in resolved[stage]["active"]:
+        name = item["id"].split("/", 1)[0]
+        brief = item.get("brief", "")
+        # Matt's descriptions are invocation hints, not inlined methods.
+        if item["mode"] == "on-demand" or (name.startswith("spec:") and
+                "jstack:protocol-brief" not in _read_required(Path(item["path"]))):
+            brief = ""
+        elif not name.startswith("flow:"):
+            brief = _sanitize_brief(brief, limit=112)
+        if name == "spec:setup-matt-pocock-skills":
+            brief = brief or "only for missing tracker setup"
+            if stage == "plan" and resolved[stage]["composition"] == "alternatives":
+                available = [x["id"] for g in resolved[stage]["groups"] for x in g
+                             if x["status"] == "ok" and x["id"] in ("spec:to-spec", "spec:to-tickets")]
+                if available:
+                    brief += ". For missing artifacts use " + " then ".join(available)
+        parts.append(f"`{name}`" + (f" - {brief}" if brief else ""))
+    return " + ".join(parts)
 
 
-def _compile_all(stages: dict[str, dict[str, object]], resolved: dict[str, dict[str, object]] | None = None) -> dict[str, str]:
-    # Every clause can change the gate. Reject oversize protocols rather than excerpting rules.
-    inv_gate, exec_gate, verify_gate, review_gate, land_gate, archive_gate = (
-        str(stages[k]["gate"]) for k in ("investigate", "execute", "verify", "review", "land", "archive")
-    )
-    a_inv, a_exec, a_ver, a_rev, a_land, a_arch, a_clar, a_plan = (
-        _stage_addon(resolved, k) for k in ("investigate", "execute", "verify", "review", "land", "archive", "clarify", "plan")
-    )
-    stage_helper = (
-        "Use `$STAGE` (`.claude/skills/route/stage.sh` or `.agents/skills/route/stage.sh`) from repo root. "
-        "Honor harness decisions; don't ask twice; if tracking is off, report directly; no extra skill reads. "
-        'After user decision, run `"$STAGE" answer "<exact question?>" "<decision>"`.'
-    )
-    finish_block = (
-        "Finish: pipe Markdown (`## 目标`, `## 状态`, `## 改动`, `## 需要你处理`) "
-        "to `\"$STAGE\" end --report-file -` via quoted heredoc, then print `route` summary."
-    )
+def _compile_all(stages, resolved) -> dict[str, str]:
+    # Keep complete gates. Oversize candidates fail before writing any output.
+    def gates(*names):
+        return "Gates: " + " | ".join(f"{k}: {stages[k]['gate']}" for k in names if stages[k]["gate"] != "None")
 
+    method = {k: _method(resolved, k) for k in REQUIRED_STAGES}
+    helper = (
+        'Run subcommands via `"$STAGE"` from repo root. '
+        'Tracking off: report directly. After reply: `answer "<exact question?>" "<decision>"`.'
+    )
+    finish = (
+        'Pipe Markdown (`## 目标`, `## 状态`, `## 改动`, `## 需要你处理`) via quoted heredoc '
+        'to `"$STAGE" end --report-file -`. Report gaps.'
+    )
+    investigate = f"""# Investigate (Question)
+{helper}
+{gates('investigate')}
+
+1. `"$STAGE" start --size Question investigate`. No tracked edits, commits or PR changes.
+2. {method['investigate']}. Cite inspected code by path:line, decisions by commit/ADR or PR status by current head and checks. Run read-only probes in scratch space.
+3. Record `evidence "<sources> -> <observations>"`. Answer the question, separating facts from inference. {finish}
+"""
     fallback = (
-        "If delegation cannot start, run acceptance checks directly and label them `direct` (never count `direct` as independent); "
-        "keep failed results and explicit independence rules."
+        "If delegation cannot start, run acceptance checks and label them `direct` "
+        "(never count `direct` as independent). Honor required independence and failures."
     )
-    investigate = f"""# Fast-Path Protocol: Investigate (`Question`)
-
-Scope: Read-only engineering investigation, "why"/"how" question, or PR-status check.{a_inv}
-Stage path: `investigate`. Gate: {inv_gate}.
-{stage_helper}
-
-## Rules
-1. Start: `"$STAGE" start --size Question investigate`.
-2. Strict read-only: NEVER modify tracked files (`src/`, `bin/`, tests, configs), create commits, or open/merge PRs.
-3. Trace the real code paths, tests, `git log`/`blame`, or `gh pr view` state (`path:line` citations). For motivation ("why") questions, check commit history and ADRs (`docs/adr/`).
-4. If diagnostic command execution is helpful and read-only, run it on temp paths (or `"$STAGE" verify -- <readonly_cmd>` only when `.jstack/config.json` configures checks on a clean worktree) without leaving repo mutations.
-5. Structure the answer cleanly:
-   - Explanation: **Overview / Key Concepts / How It Works / Where Things Live (`path:line`) / Gotchas** (omit unused sections).
-   - Decision/tradeoff question: concrete recommendation + compact tradeoffs table. If asked "are we sure?", give an honest verdict with evidence and push back if the premise is wrong.
-6. Record `"$STAGE" evidence "<inspected files/commands> -> cited answer"`, pipe the summary to `"$STAGE" end --report-file -`, and reply with the cited answer + finish block (`状态：已回答`).
-
-Constraints: Keep workspace `git status` clean. Never claim a command ran unless observed in this session.
-"""
-
-    patch = f"""# Fast-Path Protocol: Patch (`XS`)
-
-Scope: Clear 1-file bug fix, copy/message change, or tight config fix (`XS`).
-Stage path: `execute,verify,land,archive`.
-Gates: execute ({exec_gate}); verify ({verify_gate}); land ({land_gate}); archive ({archive_gate}).
-{stage_helper}
-
-## Flow
-1. **Start:** `"$STAGE" start --size XS execute,verify,land,archive --recheck-size`. Read target files, tests, and repo `AGENTS.md`/`CLAUDE.md`. If `--recheck-size` later expands the path with `review`, complete step 4 before `land`.
-2. **Execute:** Switch off the default branch onto a task branch if in Git (no remote push yet). Make the minimal root-cause fix and add/update a focused test when practical. Self-check diff (no debug leftovers or unrelated edits) and commit cleanly.{a_exec}
-3. **Verify (XS direct + physical receipt):** `"$STAGE" enter verify`.{a_ver}
-   - In a Git repo with configured/locked checks or concrete CLI/test commands, run `"$STAGE" verify -- <check_cmd>` (runs repo `verify.command`, locked checks, and `<check_cmd>`, binding a single-track `tree receipt`); otherwise run the minimal artifact/CLI check directly.
-   - Verify real behavior (exit code, stdout/stderr, state file), never proxies. Fail -> `"$STAGE" enter execute` to fix.
-   - Pass -> `"$STAGE" evidence "<HEAD or tree> <cmd> -> <observed pass + receipt>"`.
-4. **Conditional Review:** Run ONLY if `--recheck-size` inserted `review`: `"$STAGE" enter review`, inspect full diff against task, fix/dismiss findings (`review finding` / `review resolution`), then `"$STAGE" review complete "<conclusion>"`.{a_rev}
-5. **Land & Archive:**
-   - `"$STAGE" enter land`. If a receipt was issued, confirm `"$STAGE" check-receipt` passes; record `"$STAGE" land commit "$(git rev-parse HEAD)"` (in Git). With remote: push branch, open/update ready PR (`What changed / Verification / Decisions / Risk`), record `land pr <URL>`, wait once for required CI; stop at **PR-ready** (never merge unless current prompt names that PR).{a_land}
-   - `"$STAGE" enter archive`. Update `GLOSSARY.md` or conflict-free `docs/adr/NNNN-slug.md` only if needed; skip `gbrain` unless `memory.gbrain=true`; record `evidence` (+ `pending` if PR open).{a_arch}
-6. {finish_block}
-"""
-
-    feature = f"""# Fast-Path Protocol: Feature (`S` / `M`)
-
-Scope: Single-ticket feature or non-trivial fix (`S` clear, `M` clear/ambiguous).
-Paths: `S` -> `execute,verify,land,archive --recheck-size`; `M clear` -> `execute,verify,review,land,archive`; `M ambiguous` -> `clarify,execute,verify,review,land,archive`.
-Gates: verify ({verify_gate}); review ({review_gate}); land ({land_gate}); archive ({archive_gate}).
-{stage_helper}
-
-## Flow
-1. **Start & Clarify:** Inspect target module and tests, then run `"$STAGE" start --size <S|M> <path>`. Settle facts from code. Record reversible defaults with `"$STAGE" default "<decision> -> <why>"`. Only on unresolved product/API forks, run `"$STAGE" ask "<question?>"` once with recommended defaults and record `clarify` evidence. Lock a task contract only when requested.
-2. **Execute:** On a task branch, deliver the vertical slice + boundary/error tests. Run author checks, inspect your diff, and commit candidate changes.{a_exec}
-3. **Verify (Acceptance + Tree Receipt):** `"$STAGE" enter verify`.{a_ver}
-   - Prefer **1 fresh-context verifier** via native delegation. {fallback}
-   - Brief with ONLY task/criteria, worktree, `base..HEAD`, and run commands (hide author check output & expected verdict). Verifier drives real CLI/API/tests to falsify criteria without editing files and returns `<context_id>: <cmd> -> <obs>; verdict: pass|fail|blocked`.
-   - Fail -> `execute`. Pass on unchanged tree -> `"$STAGE" verify -- <check_cmd>` and `"$STAGE" evidence "<HEAD> <context_id>: <cmd> -> <obs>; verdict: pass"`.
-4. **Review (`M` or expanded `S`):** `"$STAGE" enter review`. Read every hunk of `git diff <base>..HEAD` vs task bounds. Fix bugs (commit + re-verify) or dismiss (`review finding`/`resolution`), then `"$STAGE" review complete "<conclusion>"`.{a_rev}
-5. **Land & Archive:** `"$STAGE" enter land` -> `"$STAGE" check-receipt` -> `land commit <SHA>` (+ push, ready PR, `land pr <URL>`, wait once for CI -> **PR-ready**).{a_land} `"$STAGE" enter archive` -> `GLOSSARY.md`/conflict-free `docs/adr/NNNN-slug.md` if needed, `gbrain` only if `memory.gbrain=true`, `evidence` (+ `pending` if PR open).{a_arch}
-6. {finish_block}
-"""
-
-    refactor = f"""# Fast-Path Protocol: Refactor (`S` / `M`)
-
-Scope: Behavior-preserving structural refactor (`S` or `M`).
-Paths: `S` -> `execute,verify,land,archive --recheck-size`; `M` -> `execute,verify,review,land,archive`.
-Gates: verify ({verify_gate}); review ({review_gate}); land ({land_gate}); archive ({archive_gate}).
-{stage_helper}
-
-## Flow
-1. **Start & Baseline:** `"$STAGE" start --size <S|M> <path>`. Inspect callers, public APIs, tests, and CLI contracts. Run baseline tests/CLI probes before editing (add characterization tests if thin). Use `contract lock` only for a project-requested contract.
-2. **Execute:** Apply small behavior-preserving steps on a task branch. Keep public signatures, exit codes, output formats, and error contracts unchanged; remove created dead code; commit cleanly and run author checks.{a_exec}
-3. **Verify (Equivalence + Tree Receipt):** `"$STAGE" enter verify`.{a_ver}
-   - Prefer **1 fresh-context verifier** via native delegation. {fallback}
-   - Brief with ONLY goal, preserved invariants, worktree, `base..HEAD`, and characterization/test commands. It must prove equivalence without editing files.
-   - Fail -> `execute`. Pass on unchanged tree -> `"$STAGE" verify -- <check_cmd>` and `"$STAGE" evidence "<HEAD> <context_id>: <cmd> -> <obs>; verdict: pass"`.
-4. **Review (`M` or expanded `S`):** `"$STAGE" enter review`. Read `git diff <base>..HEAD` for unintended behavior drift or weakened assertions; record `review finding`/`resolution` and `"$STAGE" review complete "<conclusion>"`.{a_rev}
-5. **Land & Archive:** `"$STAGE" enter land` -> `"$STAGE" check-receipt` -> `land commit <SHA>` (+ remote PR/CI -> **PR-ready**).{a_land} `"$STAGE" enter archive` -> update `GLOSSARY.md`/ADR only if boundaries moved, skip `gbrain` unless `memory.gbrain=true`, record `evidence` (+ `pending` if PR open).{a_arch}
-6. {finish_block}
-"""
-
-    epic = f"""# Fast-Path Protocol: Epic (`L` / `XL`)
-
-Scope: Cross-module, multi-ticket or multi-session work.
-Path: `clarify,plan,execute,verify,review,land,archive`.
-Gates: verify ({verify_gate}); review ({review_gate}); land ({land_gate}); archive ({archive_gate}).
-{stage_helper}
-
-## Flow
-1. **Clarify:** `"$STAGE" start --size <L|XL> clarify,plan,execute,verify,review,land,archive`. Read `GLOSSARY.md`, `docs/adr/`, `.jstack/config.json`. Settle code facts; ask costly forks once via `"$STAGE" ask "<question?>"` with defaults; log `"$STAGE" default "<decision> -> <why>"` + `clarify` evidence.{a_clar}
-2. **Plan:** `"$STAGE" enter plan`. Publish spec + acyclic `XS`/`S`/`M` DAG (`Blocked by`, scope, criteria; `plan` evidence). `XL`: freeze seams in ADR; hand off between batches.{a_plan}
-3. **Per-Ticket (`execute` -> `verify` -> `review` -> `land`):{a_exec}**
-   - Pick unblocked tickets; `"$STAGE" enter execute --ticket <ref>` (optional `"$STAGE" contract lock`). Commit slice + tests; if tickets share interface dependencies, check combined behavior via existing tests/CI (add 1 integration case only if uncovered).
-   - `"$STAGE" enter verify`: default **2 independent fresh-context verifiers** blinded to author checks/each other; use **1 fresh-context verifier** only for a local `XS`/`S` sub-ticket with clear criteria if `"$STAGE" evidence` logs `git diff --name-only` vs base <=3 paths in 1 module, touching none of `.jstack/`, `.github/`, `openapi.*` or dirs `api`/`public`/`schema(s)`/`hooks`/`permissions`, and no project 2-verifier rule (else keep 2). 1st-verifier failure returns to `execute` (never waived). {fallback} Pass -> `"$STAGE" verify -- <check_cmd>` + `"$STAGE" evidence`.{a_ver}
-   - `"$STAGE" enter review` -> resolve findings (`review finding`/`resolution`) -> `review complete`.{a_rev}
-   - `"$STAGE" enter land` -> `"$STAGE" check-receipt` -> `land commit <SHA>` (+ push, ready PR, `land pr <URL>`, wait once for CI -> **PR-ready**; merge only if prompt names PR).{a_land}
-4. **Archive:** `"$STAGE" enter archive`. Sync `GLOSSARY.md`/ADR (no `INDEX.md`), `gbrain` only if `memory.gbrain=true`, `pending` for open PRs or close merged/local tickets with evidence, clean merged worktrees.{a_arch}
-5. {finish_block}
-"""
-    return {"investigate": investigate, "patch": patch, "feature": feature, "refactor": refactor, "epic": epic}
+    single = ("Prefer 1 fresh-context verifier. Give only criteria, worktree, base..HEAD and commands. " + fallback)
+    epic_verify = (
+        "Use 2 independent fresh-context verifiers blinded to author results and each other. "
+        "Allow 1 fresh-context verifier only for clear local `XS`/`S` with `evidence` of `git diff --name-only` vs base "
+        "<=3 paths in 1 module outside `.jstack/`, `.github/`, `openapi.*` and `api`/`public`/`schema(s)`/`hooks`/`permissions` "
+        "unless two are required. 1st-verifier failure returns to `execute` (never waived). " + fallback
+    )
+    short = "execute,verify,land,archive --recheck-size"
+    medium = "execute,verify,review,land,archive"
+    paths = {
+        "patch": f'`"$STAGE" start --size XS {short}`. Make the smallest fix and check the affected case.',
+        "feature": f'`"$STAGE" start --size <S|M> <path>`. S: `{short}`. M: `{medium}`. For ambiguous M prepend `clarify,`. Test the requested behavior and its boundaries.',
+        "refactor": f'`"$STAGE" start --size <S|M> <path>`. S: `{short}`. M: `{medium}`. Capture baseline behavior first. Preserve API, output, error and exit contracts. Check equivalence.',
+        "epic": f'`"$STAGE" start --size <L|XL> clarify,plan,{medium}`. Check repo rules.',
+    }
+    docs = {"investigate": investigate}
+    for name, start in paths.items():
+        epic = name == "epic"
+        pre = []
+        if name in ("feature", "epic"):
+            pre.append(f"If clarifying: {method['clarify']}. Log `default` or `ask` once, record `evidence`.")
+        if epic:
+            pre.append(f"`enter plan` with {method['plan']}. Publish spec and acyclic tickets with dependencies, scope and criteria. Record `evidence`. XL: freeze seams, hand off between batches.")
+        checks = epic_verify if epic else ("Check directly." if name == "patch" else single)
+        execute = ("For each unblocked ticket `enter execute --ticket <ref>`. Check combined behavior across shared interfaces. " if epic else "")
+        order = (["clarify", "plan"] if epic else (["clarify"] if name == "feature" else []))
+        docs[name] = "\n\n".join([
+            f"# {name.title()}\n{helper}\n{gates(*order, 'execute', 'verify', 'review', 'land', 'archive')}",
+            start, *pre,
+            f"Execute: {execute}{method['execute']}. Use a task branch. Commit tested changes.",
+            f"`enter verify`: {method['verify']}. {checks} Log context, command, result and pass/fail/blocked. "
+            "On success run `verify -- <check_cmd>` and `evidence` for this candidate. Failure or change -> execute, verify again; "
+            "after 2 failures follow the method it names.",
+            f"Only when review is in the resulting path: `enter review`. {method['review']}. "
+            "Log `review finding`, `review resolution`, `review complete`.",
+            f"`enter land`: {method['land']}. Confirm `check-receipt` when issued and record `land commit <SHA>`. "
+            "With remote, push, open/update ready PR, record `land pr <URL>` and check required CI on that head. Red -> execute. PR-ready only. Merge requires named PR.",
+            f"`enter archive`: {method['archive']}. Only use gbrain if `memory.gbrain=true`. Record `evidence` and `pending` for open PRs. {finish}",
+        ]) + "\n"
+    return docs
 
 
 def compile_protocols(root: Path, flow_dir: Path, out_dir: Path, *, repo_root: Path | None = None) -> dict[str, int]:

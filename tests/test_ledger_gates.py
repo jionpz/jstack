@@ -48,6 +48,41 @@ class LedgerAndGatesTests(unittest.TestCase):
             return run_cmd([bash_exe(), str(STAGE_SH), *args], cwd=cwd or repo, env=e)
         return run_cmd([sys.executable, "-sEB", str(LEDGER_PY), "--commands", str(COMMANDS_TXT), *args], cwd=cwd or repo, env=e)
 
+    def test_repeated_verify_failures_name_the_investigate_method(self) -> None:
+        repo = self._init_repo("streak", seed_tree=False)
+        for built in (False, True):
+            sid = f"streak-{built}"
+            run = (lambda *a: run_cmd([bash_exe(), str(FLOW_BUILT / "skills/route/stage.sh"), *a], cwd=repo, env={**self.env, "CLAUDE_CODE_SESSION_ID": sid})) if built else (lambda *a: self._stage(repo, sid, *a))
+            self.assertEqual(run("start", "--size", "S", "execute,verify,land,archive").returncode, 0)
+            run("enter", "verify")
+            first = run("verify", "--", "false")
+            self.assertNotEqual(first.returncode, 0)
+            self.assertNotIn("连续失败", first.stderr + first.stdout)
+            second = run("verify", "--", "false")
+            out = second.stderr + second.stdout
+            self.assertIn("验证已连续失败 2 次", out)
+            if built: self.assertIn("playbooks/investigation.md", out)
+            hint = json.loads(run("status", "--json").stdout)["recovery"]["hint"]
+            self.assertIn("连续失败 2 次", hint)
+            if built: self.assertIn("playbooks/investigation.md", hint)
+            self.assertEqual(run("verify", "--", "true").returncode, 0)
+            again = run("verify", "--", "false")
+            self.assertNotIn("连续失败", again.stderr + again.stdout)
+        # A replaced investigate provider replaces the named method; a missing one still escalates without a path.
+        custom = repo / "stages-custom.md"
+        text = (FLOW_ROUTE / "stages.md").read_text(encoding="utf-8")
+        custom.write_text(text.replace("`pstack:poteto-mode/playbooks/investigation.md`", "`pstack:does-not-exist`"), encoding="utf-8")
+        (repo / ".jstack").mkdir(exist_ok=True)
+        (repo / ".jstack/config.json").write_text(json.dumps({"stages_file": "stages-custom.md"}), encoding="utf-8")
+        self.assertEqual(self._stage(repo, "streak-custom", "start", "--size", "S", "execute,verify,land,archive").returncode, 0)
+        self._stage(repo, "streak-custom", "enter", "verify")
+        self._stage(repo, "streak-custom", "verify", "--", "false")
+        res = self._stage(repo, "streak-custom", "verify", "--", "false")
+        self.assertIn("验证已连续失败 2 次。停止同法重试，先定位根因", res.stderr + res.stdout)
+        self.assertNotIn("investigation.md", res.stderr + res.stdout)
+        hint = json.loads(self._stage(repo, "streak-custom", "status", "--json").stdout)["recovery"]["hint"]
+        self.assertIn("先定位根因", hint); self.assertNotIn("按调查方法", hint)
+
     def test_ledger_lifecycle_subagent_concurrency_and_cleanup(self) -> None:
         self.assertLessEqual(len((FLOW_SRC / "skills/route/stage.sh").read_text().splitlines()), 60)
         self.assertIn("status [--json]", run_cmd([bash_exe(), str(STAGE_SH), "--help"], env=self.env).stdout)

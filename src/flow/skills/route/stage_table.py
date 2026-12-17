@@ -234,13 +234,76 @@ def resolve_stage_providers(stages: dict[str, dict[str, object]], *, repo_root: 
             "diagnostics": errs,
         }
     return out
-def _cmd_locate(script: Path, *, as_json: bool = False) -> int:
-    if _HERE not in sys.path: sys.path.insert(0, _HERE)
-    import config, json  # noqa: PLC0415
+def _guide(token: str, host: str | None, page: int, repo: Path | None, root: Path, base: Path, harness: str) -> int:
+    """Show a single installed method. No invocation, network, state or auto-discovery."""
+    import config  # noqa: PLC0415
+    if page < 1 or (host and host not in config.CAP_HARNESSES):
+        raise ValueError("invalid page or harness")
+    if token == "local" or token.startswith("local:"):
+        if repo is None: raise ValueError("no project root for local skills")
+        skills = {"local:" + x["id"]: x for x in config.capabilities_settings(repo)["skills"]
+                  if x["enabled"] and ("harnesses" not in x or host in x["harnesses"])}
+        if token == "local":
+            for key in sorted(skills): print(key)
+            return 0
+        if token not in skills: raise ValueError("project skill unavailable for this harness")
+        directory = repo / skills[token]["source"]
+        path = directory / "SKILL.md"
+        if path.is_symlink() or not path.resolve().is_relative_to(repo.resolve()):
+            raise ValueError("invalid project skill path")
+    else:
+        if not re.fullmatch(r"(?:spec|pstack):[a-z0-9][a-z0-9-]*", token):
+            raise ValueError("expected spec:<skill>, pstack:<skill> or local:<id>")
+        plugin, name = token.split(":")
+        hits, _ = _find_skill_candidates(plugin, name, "SKILL.md", root, base, harness, repo_root=repo)
+        # In some layouts Flow appears before the requested plugin in the search order.
+        flow_skills = (root / "skills").resolve()
+        path = next((p for p, _, _ in hits if not p.is_symlink() and not p.parent.is_symlink()
+                     and not p.resolve().is_relative_to(flow_skills)), None)
+        if path is None: raise ValueError(f"missing skill {token}")
+    content = path.read_text(encoding="utf-8")
+    width = 3200
+    offset = (page - 1) * width
+    if offset >= len(content): raise ValueError("no such page")
+    print(f"{token} ({path}) [{page}/{(len(content)+width-1)//width}]")
+    print(content[offset:offset+width])
+    if offset + width < len(content): print(f"[continued: add --page {page+1}]")
+    return 0
+
+
+def _layout(script: Path) -> tuple[Path, Path, Path, str]:
     src = script.resolve(); root = src.parents[2]; base = root.parent.parent if root.parent.name == "flow" else root.parent
     rp = root.as_posix()
     harness = "cursor" if "/.cursor/plugins/" in rp else ("omp" if "/.omp/plugins/" in rp else ("pi" if any(x in rp for x in ("/.pi/agent/", "/.pi/npm/", "/.pi/git/")) else ("codex" if "/.codex/plugins/" in rp else "claude")))
+    return src, root, base, harness
+def stage_method_path(stage: str, script: Path, repo_root: Path | None) -> str:
+    """Path of the first resolvable provider for a stage in the effective stage table, or ''."""
+    if _HERE not in sys.path: sys.path.insert(0, _HERE)
+    import config  # noqa: PLC0415
+    try:
+        src, root, base, harness = _layout(script)
+        stages = Path(env) if (env := os.environ.get("JSTACK_STAGES_FILE", "").strip()) else config.stages_path_for(repo_root, src.parent / "stages.md")
+        row = parse_stage_table(stages.read_text(encoding="utf-8"), require_tool_profile=False).get(stage) or {}
+        for tok in row.get("providers") or []:
+            info = resolve_provider(str(tok), repo_root=repo_root, flow_dir=root, base=base, harness=harness)
+            if info["status"] == "ok" and info["path"]: return str(info["path"])
+    except (StageTableError, OSError, ValueError, IndexError): pass
+    return ""
+def _cmd_locate(script: Path, *, as_json: bool = False, guide=None, host=None, page=None) -> int:
+    if _HERE not in sys.path: sys.path.insert(0, _HERE)
+    import config, json  # noqa: PLC0415
+    src, root, base, harness = _layout(script)
     repo_root = config.find_repo_root()
+    if guide is not None:
+        try:
+            if as_json: raise ValueError("--guide cannot be combined with --json")
+            return _guide(guide, host, page if page is not None else 1, repo_root, root, base, harness)
+        except (ValueError, OSError, RuntimeError) as err:
+            print(f"locate: {err}", file=sys.stderr)
+            return 1
+    if host is not None or page is not None:
+        print("locate: --harness and --page require --guide", file=sys.stderr)
+        return 1
     stages = Path(env) if (env := os.environ.get("JSTACK_STAGES_FILE", "").strip()) else config.stages_path_for(repo_root, src.parent / "stages.md")
     if not stages.is_file(): print(f"locate: 找不到阶段表 {stages}", file=sys.stderr); return 1
     try:
@@ -271,8 +334,9 @@ def main(argv: list[str] | None = None) -> int:
     vp = sub.add_parser("validate"); vp.add_argument("path", type=Path); vp.add_argument("--require-stage", action="append", default=[], dest="require_stages"); vp.add_argument("--require-tool-profile", action="store_true"); vp.add_argument("--require-tiers", action="store_true")
     rp = sub.add_parser("resolve"); rp.add_argument("path", type=Path); rp.add_argument("--root", type=Path); rp.add_argument("--repo", type=Path); rp.add_argument("--json", action="store_true")
     lp = sub.add_parser("locate"); lp.add_argument("--script", type=Path, required=True); lp.add_argument("--json", action="store_true")
+    lp.add_argument("--guide", metavar="ID"); lp.add_argument("--harness"); lp.add_argument("--page", type=int)
     args = p.parse_args(raw)
-    if args.cmd == "locate": return _cmd_locate(args.script, as_json=args.json)
+    if args.cmd == "locate": return _cmd_locate(args.script, as_json=args.json, guide=args.guide, host=args.harness, page=args.page)
     if args.cmd == "resolve":
         import json  # noqa: PLC0415
         rows = parse_stage_table(args.path.read_text(encoding="utf-8"), require_tool_profile=False)

@@ -6,6 +6,10 @@ disable-model-invocation: true
 
 # Verify
 
+<!-- jstack:protocol-brief -->
+Probe real behavior against each criterion independently of author tests
+<!-- /jstack:protocol-brief -->
+
 ## Interactive route
 
 Verify the actual candidate against the acceptance criteria. Use a separate acceptance check after author testing. XS checks directly. Prefer one fresh verifier for S/M, two for L/XL (one for a low-risk local XS/S Epic sub-ticket unless two are required).

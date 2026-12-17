@@ -6,20 +6,16 @@ argument-hint: "<task description>"
 
 # Route
 
-Drive engineering tasks through jstack's compiled fast-path protocols (built from [stages.md](stages.md), which remains SSOT for `managed-export`, custom `stages_file`, and conditional providers).
+Choose the smallest path that meets repo rules. Hand off methods to existing skills. Keep decisions, evidence and completion with this run. Follow harness permissions. No extra approvals or second task ledger.
 
 ## 1. Fast-path dispatch (single hop)
 
-Unless `仓库配置` sets a custom `stages_file` or the user asks for `locate.sh`/provider paths, size the task (Section 2) and read **only one** self-contained protocol (zero secondary skill reads):
-- `Question` -> `protocols/investigate.md`
-- `XS` -> `protocols/patch.md`
-- `S` or `M` feature / fix -> `protocols/feature.md`
-- `S` or `M` refactor -> `protocols/refactor.md`
-- `L` or `XL` -> `protocols/epic.md`
+Read one protocol under `.jstack/vendor/plugins/flow/protocols/` or `../../protocols/` relative to this file. Set `STAGE` to the absolute `stage.sh` beside this file and work from the repo root.
+- Question → `investigate.md`. XS → `patch.md`.
+- S/M → `feature.md` for features and fixes, `refactor.md` to preserve behavior.
+- L/XL → `epic.md`. The one-verifier exception applies only to a low-risk local XS/S Epic sub-ticket under its exact conditions.
 
-Locate `protocols/<mode>.md` at `.jstack/vendor/plugins/flow/protocols/<mode>.md` (project installs) or `../../protocols/<mode>.md` relative to `route/SKILL.md` (`"${CLAUDE_SKILL_DIR}/../../protocols/<mode>.md"`). Run `stage.sh` beside this file (`"${CLAUDE_SKILL_DIR}/stage.sh"`, `.claude/skills/route/stage.sh`, or `.agents/skills/route/stage.sh`).
-
-**Fallback / provider lookup:** Read [stages.md](stages.md) / [reference.md](reference.md) and run `locate.sh` beside this file only when `仓库配置` sets `stages_file`, the user asks for `locate.sh`/providers, resuming via `stage.sh resume`, or invoking conditional `pstack:interrogate`, `pstack:swarm`, `pstack:poteto-mode` (multi-day), or `spec:setup-matt-pocock-skills`. If an optional provider is missing, use the stage criteria directly and disclose the fallback. Honor explicit project requirements.
+For custom `stages_file`, provider inspection or `stage.sh resume` use [reference.md](reference.md), the effective stages table and `locate.sh`. Honor configured replacements, required capabilities and gates. Resume from recorded evidence, recheck changed candidates.
 
 ## 2. Size the task and pick the stage path
 
@@ -34,52 +30,18 @@ Decide from the request and a quick repo check; do not ask the user to size it.
 | XL | More than one session can hold, or many decisions are still unknown | plan with wayfinder, then L for each cleared area; handoff when the session must end |
 | Question | An investigation, a "why" or "how does" question, or a PR-status request, at any size | investigate only. The cited answer or the PR state is the output |
 
-The repo's `CLAUDE.md` or `.claude/rules/` overrides sizes, spec paths, and gates. State the size and path in one sentence, run `stage.sh start`, open a todo list (one item per stage naming its gate), and start immediately.
+State size and path once, start immediately. Use `--recheck-size` for Git XS/S. Skip spec work for clear small changes. Start only unblocked tickets, integrate independent work before acceptance.
 
-## 3. Walk the stages
+## 3. Bring in one method when needed
 
-Keep the task repo as cwd. Use the absolute `stage.sh` path and `--help` for commands. Before Git XS/S edits use `--recheck-size`. See [reference.md](reference.md) for custom stages and resume.
+Use the protocol directly when the next action and proof are clear. Prefer an applicable project skill. If evidence is missing or attempts repeat without progress, identify the gap, consult only the matching method and return its result to the current stage. No nested workflow or new permissions.
 
-Walk stages in order; mark each done only when its gate passes:
-- **clarify, plan.** Run spec providers (`to-spec` then `to-tickets` for L; `wayfinder` first for XL; `handoff` if session must end). Run `setup-matt-pocock-skills` only if `docs/agents/issue-tracker.md` is missing (fold setup questions into round 1 with recommended defaults).
-- **investigate.** Produce a cited answer from inspected evidence; make no code changes or PRs.
-- **execute.** Return committed candidate, run instructions, author checks, and self-review. Self-review satisfies `review` only if recorded via `stage.sh review` after entering `review`; otherwise run `flow:review`. Pass existing PR URLs to `land`.
-- **verify.** Check XS directly. Prefer one fresh verifier for S/M and two for L/XL (one for a low-risk local XS/S Epic sub-ticket unless two are required). Each report needs command, observation, and `pass`/`fail`/`blocked`. Record passing checks with `stage.sh evidence` (and `stage.sh verify` when `verify.command` is configured). When native delegation is unavailable, run a separate acceptance check directly, label it `direct` (never count as independent), and continue. Honor explicit independence requirements and failed checks.
-- **review.** Default is `flow:review`. Use `pstack:interrogate` for contested designs or user request (`pstack:swarm` only when swarm review is needed). Record findings/resolutions and `review complete`.
-- **land.** No remote: branch commits meet the gate. With remote: push, open/update PR with verification + default receipts, record `land commit <SHA>` + `land pr <URL>`, and wait once for required CI. Red CI returns to `execute`. Stop at **PR-ready** (never merge or enable auto-merge unless the user's current message names that PR).
-- **archive.** Before merge: GLOSSARY.md, ADRs, optional gbrain (when `memory.gbrain=true`), lessons (`stage.sh evidence`). After merge: close tickets with evidence and clean merged worktrees; while PR stays open, run `stage.sh pending "<PR URL> <left>"` and clear merged ones on future runs via `stage.sh settled <PR URL>`.
-- **L frontier.** Start a ticket only when all blockers are closed; run `execute`–`land` per ticket and mark done after `verify`. Pass spec path, issue URL, ticket order, clarified decisions, and ADRs/GLOSSARY to `execute`.
+- Unsettled requirements → `spec:grill-with-docs`. For L, reuse `spec:to-spec` and `spec:to-tickets` for missing artifacts. XL sequencing → `spec:wayfinder`. Handoff → `spec:handoff`. Setup only if tracker instructions are missing.
+- Design rationale → `pstack:why`. Trace behavior → `pstack:how`. Cheap regression case → `pstack:tdd`. Unclear scope → `pstack:blast-radius`. Contested review → `pstack:interrogate`, swarm only on request.
+- Respect each skill’s invocation rules. Use an available native skill or `locate.sh --guide ID` beside this file for its instructions. `--guide local` lists enabled project IDs. For harness-specific entries pass `--harness` with the actual host. If optional guidance is missing, disclose it and test directly. Never use Matt's `implement`, `implement-spec` or `ask-matt`.
 
-## 4. Decisions
+## 4. Decisions and completion
 
-Settle factual questions by inspecting/running tests; interrupt only for user decisions. Record non-trivial defaults with `stage.sh default "<decision> -> <why>"`.
+Inspect code first. Record reversible choices with `stage.sh default`. Only ask once for unresolved consequential forks with recommended answers. Queue via `stage.sh ask`, mark blocked tickets `needs-human`, continue independent work.
 
-1. **Authority.** Follow user instructions, repository rules, and harness decisions. Continue authorized work without duplicate approval prompts. Respect denials and keep working on independent items.
-2. **Unsettled forks.** Ask only when evidence cannot settle a product/preference call and undoing is costly, readings change what gets built, or it reaches users/production; otherwise adopt and record your recommended default.
-3. **Breakdowns.** Publish L/XL breakdowns without sign-off unless there is a costly ordering/scope disagreement or unsettled testing seam (ask together in one message).
-4. **One round.** Label blocked tickets `needs-human`, keep working independent tickets, queue questions via `stage.sh ask "<question?>"`, and ask once numbered with recommended answers so "yes" accepts.
-
-## 5. Finish
-
-A turn can end at any stage. When work remains, give the next action and keep the run resumable. Only mark a run complete with observed evidence.
-
-Pass a Markdown excerpt (`## 目标`, `## 状态`, `## 改动`, `## 需要你处理`) to `stage.sh end --report-file -` via a quoted heredoc (retry failed publishes with `./jstack report <run-id>`). End with one phone-readable summary in this exact order:
-
-```
-目标：<one line>
-状态：<PR-ready（<PR URL>，CI 通过，等你合并） / done（已合并、已归档） / 未完成（<missing gate/CI/question>） / 已回答>
-改了什么：<tickets, commits, files; note any unmet stage>
-验证：<commands run and observed output>
-采用的默认决定：<every stage.sh default with reason; 无 if none>
-需要你处理：<every queued question and needs-human ticket; 无 if none>
-```
-
-Never report `PR-ready` without green CI on the inspected head, or `done` while a PR or after-merge archive is open.
-
-## Never
-
-- Never use Matt Pocock's `implement`, `implement-spec`, or `ask-matt`, even if installed.
-- Never run `clarify` or `plan` for XS, S, or clear M work just to produce a spec.
-- Never ask the user which command or workflow to run.
-- Never guess a provider's path; use the compiled fast-path protocol by default, or `locate.sh` when fallback applies.
-- Never merge a PR or enable auto-merge unless the user's current message explicitly names that PR.
+Stop at PR-ready with green CI on the exact head. Never merge or enable auto-merge unless the current user message names that PR. Record open PRs with `pending`, use `settled` after merge. Keep incomplete runs resumable. Report goal, status, changes, evidence, defaults and outstanding user decisions. Claim completion only after archive.

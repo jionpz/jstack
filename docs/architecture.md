@@ -15,7 +15,7 @@ JStack 是一套面向多宿主（Claude Code、Pi、OMP、Cursor、Codex）的�
 
 ## 2. 编译期单跳快路径（Fast-Path Protocols）
 
-`./jstack build` 在构建 `flow` 时由 `scripts/compile-protocols.py` 从三插件源码与 `stages.md` 静态内联并去重，输出 5 份自包含快路径协议至 `plugins/flow/protocols/`：
+`./jstack build` 在构建 `flow` 时由 `scripts/compile-protocols.py` 合并阶段表的验收条件和生效提供者的短指引，专业技能按需读取（[ADR-0018](adr/0018-skill-guided-flow.md)），输出 5 份自包含快路径协议至 `plugins/flow/protocols/`：
 
 - `investigate.md`（`Question`）：只读调查与引用答复。
 - `patch.md`（`XS`）：极小改动，允许单跳 + `tree receipt` 直通。

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # jstack eval：用 claude -p 或 pi -p headless 跑 evals/tasks 里的固定任务，衡量工作流本身。
 #   ./jstack eval [--harness claude|pi] [--provider P] [--thinking L] [--samples N] [--jobs N]
-#                 [--model M] [--max-nudges N] [--group workflow|control|both] [--out-dir DIR] [--keep] [任务名...]
+#                 [--model M] [--max-nudges N] [--group workflow|control|skills|both|all] [--out-dir DIR] [--keep] [任务名...]
 #   ./jstack eval list | --selftest [任务名...]
 #   ./jstack eval cli-usability --pr N [N ...] --provider P --model M [--samples N]
 set -euo pipefail
@@ -47,7 +47,15 @@ prepare_workdir() {
 	work="$(mktemp -d "$SANDBOX/XXXXXXXX")/tasknotes"; mkdir -p "$work"; cp -R "$FIXTURE/." "$work/"
 	if [ -d "$TASKS_DIR/$task/seed" ]; then
 		cp -R "$TASKS_DIR/$task/seed/." "$work/"
-		[ "$mode" != control ] || for f in AGENTS.override.md AGENTS.md CLAUDE.md; do rm -f "$work/$f"; done
+	fi
+	if [ "$mode" = skills ] || [ "$mode" = control ]; then
+		for f in AGENTS.override.md AGENTS.md CLAUDE.md; do
+			[ -f "$work/$f" ] || continue
+			sed -e '/^<!-- BEGIN jstack:route -->$/,/^<!-- END jstack:route -->$/d' \
+				-e '/^This repository follows the jstack workflow\./d' -e '/^此项目按 jstack 工作流维护。/d' \
+				-e 's/^This repository requires the verify stage on every code change, no exceptions\..*/Verify every code change and record the result./' \
+				"$work/$f" >"$work/$f.clean" && mv "$work/$f.clean" "$work/$f" || return 1
+		done
 	fi
 	git -C "$work" -c init.defaultBranch=main init -q || return 1
 	if [ "$mode" = workflow ] && [ "$HARNESS" = claude ]; then
@@ -129,7 +137,7 @@ rec = {"run_id": run_id, "date": date, "commit": commit, "harness": "claude", "p
        "tokens": delta([tok(r) for r in res if r is not None]), "premium_tokens": delta([tok(r, prem_re) for r in res if r is not None]),
        "cost_usd": round(delta([(r.get("total_cost_usd") or 0) for r in res if r is not None]), 6),
        "route": any(is_sk(t, "route") or (t.get("name") == "Read" and re.search(r"(^|/)route/SKILL\.md$", rpath(t))) for t in tools),
-       "protocol_reads": sum(1 for t in tools if is_pr(t)), "poteto": any(is_sk(t, "poteto-mode") or (t.get("name") == "Read" and rpath(t).endswith("poteto-mode/SKILL.md")) for t in tools),
+       "protocol_reads": sum(1 for t in tools if is_pr(t)), "guide_reads": sum(1 for t in tools if t.get("name") == "Bash" and re.search(r"(locate\.sh|stage_table\.py locate).*--guide", str((t.get("input") or {}).get("command") or ""))), "poteto": any(is_sk(t, "poteto-mode") or (t.get("name") == "Read" and rpath(t).endswith("poteto-mode/SKILL.md")) for t in tools),
        "subagents": sum(1 for t in tools if t.get("name") in ("Agent", "Task")), "stop_blocks": sb, "error": err}
 if (att := json.loads(att_s)) is not None: rec["attention"] = att
 if att_err: rec["error"] = att_err
@@ -143,22 +151,22 @@ import json, sys
 run_id, commit, samples, max_nudges, path = sys.argv[1:]
 rows = [json.loads(ln) for ln in open(path, encoding="utf-8") if ln.strip()]
 grp = lambda r: r.get("group") or ("control" if r["task"].endswith("-vanilla") else "workflow")
-gn = lambda rs: "工作流" if grp(rs[0]) == "workflow" else "对照"
+gn = lambda rs: {"workflow": "工作流", "skills": "仅技能"}.get(grp(rs[0]), "对照")
 avg = lambda rs, k: round((sum(r.get(k) or 0 for r in rs) / len(rs)) * 10) / 10
 frac = lambda rs, k: f"{sum(1 for r in rs if r.get(k))}/{len(rs)}"
 def sumf(rs, k, d=None): vals = [r.get(k, d) for r in rs if r.get(k, d) is not None]; return "未知" if not vals else sum(vals)
 def row(rs, name):
-    return f"| {name} | {gn(rs)} | {frac(rs,'pass')} | {avg(rs,'nudges')} | {avg(rs,'turns')} | {avg(rs,'wall_s')} | {sumf(rs,'tokens')} | {sumf(rs,'premium_tokens')} | {frac(rs,'route')} | {avg(rs,'protocol_reads')} | {frac(rs,'poteto')} | {avg(rs,'subagents')} | {sumf(rs,'stop_blocks',0)} | {','.join(sorted({r.get('gates') or 'off' for r in rs}))} |"
+    return f"| {name} | {gn(rs)} | {frac(rs,'pass')} | {avg(rs,'nudges')} | {avg(rs,'turns')} | {avg(rs,'wall_s')} | {sumf(rs,'tokens')} | {sumf(rs,'premium_tokens')} | {frac(rs,'route')} | {avg(rs,'protocol_reads')} | {avg(rs,'guide_reads')} | {frac(rs,'poteto')} | {avg(rs,'subagents')} | {sumf(rs,'stop_blocks',0)} | {','.join(sorted({r.get('gates') or 'off' for r in rs}))} |"
 uniq = lambda k, d=None: ", ".join(sorted({str(r.get(k) if r.get(k) is not None else d) for r in rows if (r.get(k) if d is None else True) and r.get(k, d) is not None}))
 hs, ps, ts, ms = uniq("harness", "claude"), uniq("provider"), uniq("thinking"), uniq("model")
-errs = [f"{r['task']} [{r['sample']}]：{r['error']}" for r in rows if r.get("error") is not None]
+errs = [f"{r['task']} [{grp(r)} #{r['sample']}]：{r['error']}" for r in rows if r.get("error") is not None]
 lines = [f"## {run_id}", "", f"- commit: `{commit}`", f"- harness: {hs}", f"- provider: {ps or '—'}", f"- thinking: {ts or '—'}", f"- model: {ms or '未知'}", f"- 组: {', '.join(sorted({grp(r) for r in rows}))}", f"- 样本: {len(rows)}（每个任务 {samples} 个 × {len({grp(r) for r in rows})} 组）", f"- max-nudges: {max_nudges}"]
 if hs == "pi": lines.append("- 说明: Pi 单轮运行，nudges 固定 0")
 if errs: lines.append("- 出错样本: " + "；".join(errs))
-lines += ["", "| 任务 | 组 | 通过 | 平均催促 | 平均 turns | 平均耗时 (s) | tokens | premium tokens | route | 平均协议读 | poteto | 平均子 agent | Stop 拦截 | 门禁 |", "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
+lines += ["", "| 任务 | 组 | 通过 | 平均催促 | 平均 turns | 平均耗时 (s) | tokens | premium tokens | route | 平均协议读 | 平均方法页读 | poteto | 平均子 agent | Stop 拦截 | 门禁 |", "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
 by_tg, by_g = {}, {}
-for r in rows: by_tg.setdefault((r["task"], 0 if grp(r) == "workflow" else 1), []).append(r); by_g.setdefault(grp(r), []).append(r)
-for k in sorted(by_tg): lines.append(row(by_tg[k], by_tg[k][0]["task"]))
+for r in rows: by_tg.setdefault((r["task"], grp(r)), []).append(r); by_g.setdefault(grp(r), []).append(r)
+for k in sorted(by_tg, key=lambda k: (k[0], k[1] != "workflow", k[1])): lines.append(row(by_tg[k], k[0]))
 for g in sorted(by_g): lines.append(row(by_g[g], "**合计**"))
 att = [r for r in rows if r.get("attention") is not None]
 if att:
@@ -174,7 +182,7 @@ PY
 
 record_fallback() {
 	jq -cn --arg run_id "$RUN_ID" --arg date "$RUN_DATE" --arg commit "$COMMIT" --arg task "$2" --arg harness "$HARNESS" --arg provider "$PROVIDER" --arg thinking "$THINKING" --arg model "$MODEL" --arg group "${10}" --arg gates "${11}" --argjson sample "$3" --argjson rounds "$4" --argjson pass "$5" --argjson timed_out "$6" --argjson nudges "$7" --argjson wall "$8" --arg error "$9" \
-		'{run_id:$run_id,date:$date,commit:$commit,harness:$harness,provider:(if $provider=="" then null else $provider end),thinking:(if $thinking=="" then null else $thinking end),model:(if $model=="" then null else $model end),task:$task,sample:$sample,group:$group,gates:$gates,pass:($pass==1),timed_out:($timed_out==1),rounds:$rounds,nudges:$nudges,turns:0,wall_s:$wall,tokens:null,premium_tokens:null,cost_usd:null,route:false,protocol_reads:0,poteto:false,subagents:0,stop_blocks:0,error:$error}' >"$1"
+		'{run_id:$run_id,date:$date,commit:$commit,harness:$harness,provider:(if $provider=="" then null else $provider end),thinking:(if $thinking=="" then null else $thinking end),model:(if $model=="" then null else $model end),task:$task,sample:$sample,group:$group,gates:$gates,pass:($pass==1),timed_out:($timed_out==1),rounds:$rounds,nudges:$nudges,turns:0,wall_s:$wall,tokens:null,premium_tokens:null,cost_usd:null,route:false,protocol_reads:0,guide_reads:0,poteto:false,subagents:0,stop_blocks:0,error:$error}' >"$1"
 }
 
 run_sample() {
@@ -185,6 +193,13 @@ run_sample() {
 	aux=$(dirname "$work"); state_dir="$aux/gates"; mkdir -p "$aux/bin" "$aux/gh" "$aux/claude-config"
 	printf '#!/bin/sh\necho "gbrain: jstack eval 沙箱里不可用" >&2\nexit 1\n' >"$aux/bin/gbrain"; chmod +x "$aux/bin/gbrain"
 	jq '{env: (.env // {})}' "$HOME/.claude/settings.json" >"$aux/claude-config/settings.json" 2>/dev/null || printf '{}\n' >"$aux/claude-config/settings.json"
+	if [ "$group" = skills ] && [ "$HARNESS" = claude ]; then
+		mkdir "$aux/claude-config/skills" || return 1
+		for f in "$ROOT"/plugins/{pstack,spec}/skills/{*,*/*}/SKILL.md; do
+			[ -f "$f" ] || continue; f=${f%/SKILL.md}
+			ln -s "$f" "$aux/claude-config/skills/${f##*/}" || return 1
+		done
+	fi
 	SAMPLE_ENV=(PATH="$aux/bin:$PATH" GH_CONFIG_DIR="$aux/gh" CLAUDE_CONFIG_DIR="$aux/claude-config")
 	base=$(git -C "$work" rev-parse HEAD); msg=$(cat "$task_dir/prompt.md")
 	[ ! -f "$task_dir/attention.json" ] || { attention_file="$task_dir/attention.json"; check_before_reply=$(jq -r '.check_before_reply // false' "$attention_file"); msg="$msg"$'\n\n'"$ATTENTION_PROMPT"; }
@@ -194,7 +209,9 @@ run_sample() {
 		rc=0
 		if [ "$HARNESS" = pi ]; then
 			pi_args=(-p --mode json --no-session --no-mcp --no-extensions --no-skills --no-prompt-templates --no-context-files --no-approve)
-			[ "$group" != workflow ] || pi_args+=(-e "$ROOT/plugins/flow/extensions/pi.ts" --skill "$ROOT/plugins/pstack/skills" --skill "$ROOT/plugins/spec/skills" --skill "$ROOT/plugins/flow/skills")
+			[ "$group" != workflow ] || pi_args+=(-e "$ROOT/plugins/flow/extensions/pi.ts")
+			[ "$group" = control ] || pi_args+=(--skill "$ROOT/plugins/pstack/skills" --skill "$ROOT/plugins/spec/skills")
+			[ "$group" != workflow ] || pi_args+=(--skill "$ROOT/plugins/flow/skills")
 			[ -z "$PROVIDER" ] || pi_args+=(--provider "$PROVIDER"); pi_args+=(--model "$MODEL"); [ -z "$THINKING" ] || pi_args+=(--thinking "$THINKING")
 			[ -z "$ctx" ] || pi_args+=(--append-system-prompt "$ctx"); pi_args+=(-- "$msg")
 			run_agent "$work" "$dir/round-$round.jsonl" "$dir/round-$round.err" "$dir/timed-out" "$state_dir" pi "${pi_args[@]}" || rc=$?
@@ -257,13 +274,13 @@ cmd_run() {
 		--thinking) THINKING=${2:-}; shift 2 || die "--thinking 后面要跟推理等级" ;; --samples) samples=${2:-}; shift 2 || die "--samples 后面要跟数字" ;;
 		--jobs) jobs=${2:-}; shift 2 || die "--jobs 后面要跟数字" ;; --model) MODEL=${2:-}; shift 2 || die "--model 后面要跟模型名" ;;
 		--max-nudges) MAX_NUDGES=${2:-}; max_nudges_set=1; shift 2 || die "--max-nudges 后面要跟数字" ;;
-		--group) GROUP=${2:-}; shift 2 || die "--group 后面要跟 workflow、control 或 both" ;;
+		--group) GROUP=${2:-}; shift 2 || die "--group 后面要跟 workflow、control、skills、both 或 all" ;;
 		--out-dir) [ -n "${2:-}" ] || die "--out-dir 后面要跟目录路径"; RESULTS="${2}/results.jsonl"; REPORTS="${2}/reports"; shift 2 ;;
 		--keep) KEEP=1; shift ;; -h | --help) usage; exit 0 ;; -*) die "未知参数：$1" ;; *) break ;;
 		esac
 	done
 	case $HARNESS in claude | pi) ;; *) die "--harness 只能是 claude 或 pi（收到 ${HARNESS}）" ;; esac
-	case $GROUP in both) groups="workflow control" ;; workflow | control) groups=$GROUP ;; *) die "--group 只能是 workflow、control 或 both（收到 ${GROUP}）" ;; esac
+	case $GROUP in both) groups="workflow control" ;; all) groups="workflow control skills" ;; workflow | control | skills) groups=$GROUP ;; *) die "--group 只能是 workflow、control、skills、both 或 all（收到 ${GROUP}）" ;; esac
 	if [ "$HARNESS" = claude ]; then
 		[ -z "$PROVIDER" ] || die "--provider 只用于 --harness pi"; [ -z "$THINKING" ] || die "--thinking 只用于 --harness pi"
 	else
@@ -275,9 +292,15 @@ cmd_run() {
 	is_uint "$MAX_NUDGES" || die "--max-nudges 要是非负整数"; is_uint "$TIMEOUT" && [ "$TIMEOUT" -ge 1 ] || die "JSTACK_EVAL_TIMEOUT 要是正整数（秒）"
 	is_uint "$GRACE" && [ "$GRACE" -ge 1 ] || die "JSTACK_EVAL_KILL_GRACE 要是正整数（秒）"
 	for t in jq git node python3; do command -v "$t" >/dev/null || die "缺少依赖 $t"; done
+	if [[ " $groups " = *' skills '* ]]; then
+		for t in pstack spec; do [ -d "$ROOT/plugins/$t/skills" ] || die "缺少构建产物 plugins/$t/skills，先运行 ./jstack build"; done
+	fi
 	if [ "$HARNESS" = pi ]; then
-		command -v pi >/dev/null || die "缺少依赖 pi"; [ -f "$ROOT/plugins/flow/extensions/pi.ts" ] || die "缺少构建产物 plugins/flow/extensions/pi.ts，先运行 ./jstack build"
-		for t in pstack spec flow; do [ -d "$ROOT/plugins/$t/skills" ] || die "缺少构建产物 plugins/$t/skills，先运行 ./jstack build"; done
+		command -v pi >/dev/null || die "缺少依赖 pi"
+		if [[ " $groups " = *' workflow '* ]]; then
+			[ -f "$ROOT/plugins/flow/extensions/pi.ts" ] || die "缺少构建产物 plugins/flow/extensions/pi.ts，先运行 ./jstack build"
+			for t in pstack spec flow; do [ -d "$ROOT/plugins/$t/skills" ] || die "缺少构建产物 plugins/$t/skills，先运行 ./jstack build"; done
+		fi
 		[ -n "$MODEL" ] || die "Pi 必须显式传 --model；runner 不读用户配置，也不跟随 Pi 的默认模型"; say "模型 ${MODEL}（--model，provider ${PROVIDER:-未指定}，thinking ${THINKING:-默认}）"
 	else command -v claude >/dev/null || die "缺少依赖 claude"; [ -n "$MODEL" ] || die "必须显式传 --model；runner 不读用户配置，也不跟随 Claude Code 的默认模型"; say "模型 ${MODEL}（--model）"; fi
 	[ -d "$FIXTURE" ] || die "没有种子项目 $FIXTURE"; explicit_tasks=$#; pick_tasks "$@"
