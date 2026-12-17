@@ -4,7 +4,7 @@
   "vendor_mode": "cas",
   "jstack": {
     "version": "3.1.0",
-    "commit": "4201c3b5f8116697498fe6f3c4d24f67669bc435"
+    "commit": "9e750ebdaf65b86b2b92ace4d25ba45b7c0cbb40"
   },
   "vendor": {
     "tree": "c3c5fef27be32df06f13ad2f225839340b4a5f7f8b8a182f054bd11a6f91bd70",

@@ -352,6 +352,32 @@ def git_common_exclude_path(repo: Path) -> Path | None:
     common = _git_common_dir(repo)
     return common / "info/exclude" if common is not None else None
 
+LOCAL_ONLY_DIRS = (".agents", ".claude", ".codex", ".cursor", ".jstack", ".omp", ".pi")
+LOCAL_ONLY_EXCLUDE_ENTRIES = tuple(f"/{d}/" for d in LOCAL_ONLY_DIRS) + ("/AGENTS.md",)
+
+def ensure_local_only_excluded(repo: Path) -> None:
+    """local-only：受管面只在本机用，写入 .git/info/exclude（不落库、不进 .gitignore）。"""
+    excl = git_common_exclude_path(repo)
+    if excl is None: raise ProjectError("local-only 模式需要 Git 仓库（受管面靠 .git/info/exclude 隐藏）")
+    excl.parent.mkdir(parents=True, exist_ok=True)
+    existing = excl.read_text(encoding="utf-8") if excl.is_file() else ""
+    lines = [ln.strip() for ln in existing.splitlines()]
+    missing = [e for e in LOCAL_ONLY_EXCLUDE_ENTRIES if e not in lines]
+    if missing:
+        excl.write_text(existing + ("" if (not existing or existing.endswith("\n")) else "\n") + "\n".join(missing) + "\n", encoding="utf-8")
+    # AGENTS.md 若已被团队跟踪，exclude 藏不住受管块修改，用 skip-worktree 本地隐藏
+    if _git(repo, "ls-files", "--error-unmatch", "--", AGENT_INSTRUCTIONS).returncode == 0:
+        _git(repo, "update-index", "--skip-worktree", "--", AGENT_INSTRUCTIONS)
+
+def remove_local_only_excluded(repo: Path) -> None:
+    excl = git_common_exclude_path(repo)
+    if excl is not None and excl.is_file():
+        lines = excl.read_text(encoding="utf-8").splitlines()
+        filtered = [ln for ln in lines if ln.strip() not in LOCAL_ONLY_EXCLUDE_ENTRIES]
+        if filtered != lines: excl.write_text("\n".join(filtered) + ("\n" if filtered else ""), encoding="utf-8")
+    if _git(repo, "ls-files", "--error-unmatch", "--", AGENT_INSTRUCTIONS).returncode == 0:
+        _git(repo, "update-index", "--no-skip-worktree", "--", AGENT_INSTRUCTIONS)
+
 def ensure_vendor_excluded(repo: Path) -> Path | None:
     excl = git_common_exclude_path(repo)
     if excl is None: return None
@@ -847,7 +873,7 @@ def _stage_hook_json(stage: Path, path: str) -> None:
         doc = {"hooks": {"UserPromptSubmit": [{"hooks": [handler]}]}}
     dst.write_bytes(encoded(doc))
 
-def stage_project(source_root: Path, stage: Path, entry_mode: str, vendor_mode: str, harnesses: list[str], *, repo: Path | None = None) -> dict[str, object]:
+def stage_project(source_root: Path, stage: Path, entry_mode: str, vendor_mode: str, harnesses: list[str], *, repo: Path | None = None, local_only: bool = False) -> dict[str, object]:
     vendor, linked_dirs = stage / VENDOR, set()
     _stage_vendor_from_source(source_root, vendor)
     caps = _repo_capabilities(repo, source_root) if repo is not None else {k: [] for k in ("skills", "agents", "mcp", "settings")}
@@ -881,7 +907,11 @@ def stage_project(source_root: Path, stage: Path, entry_mode: str, vendor_mode: 
     top = _git(source_root, "rev-parse", "--show-toplevel")
     if top.returncode == 0 and Path(top.stdout.decode().strip()).resolve() == source_root.resolve():
         sha = _git(source_root, "rev-parse", "--verify", "HEAD^{commit}").stdout.decode().strip()
-        if sha:
+        # 只记录能从远端分支/tag 到达的 commit：PR 分支头 squash 合并后不可达，
+        # 写进 lock 会让干净克隆的 doctor 来源校验必失败；不可达时只记 version。
+        refs = _git(source_root, "for-each-ref", "--format=%(refname)", "refs/remotes", "refs/tags").stdout.decode().splitlines()
+        reachable = not refs or bool(_git(source_root, "branch", "-r", "--contains", sha).stdout.strip()) or bool(_git(source_root, "tag", "--contains", sha).stdout.strip()) if sha else False
+        if sha and reachable:
             jstack_meta["commit"] = sha
             origin = _git(source_root, "config", "--get", "remote.origin.url").stdout.decode().strip()
             tag_sha = _git(source_root, "rev-parse", "--verify", f"refs/tags/v{ver}^{{commit}}").stdout.decode().strip()
@@ -901,6 +931,7 @@ def stage_project(source_root: Path, stage: Path, entry_mode: str, vendor_mode: 
         "plugins": {p: {"version": json_object(source_root / f"plugins/{p}/.claude-plugin/plugin.json")["version"]} for p in PLUGINS},
         "harnesses": h_map,
     }
+    if local_only: lock_doc["local_only"] = True
     if plan["records"]: lock_doc["capabilities"] = plan["records"]
     (stage / LOCK).parent.mkdir(parents=True, exist_ok=True); (stage / LOCK).write_bytes(encoded(lock_doc))
     plan["vendor_snap"] = v_snap
@@ -986,11 +1017,13 @@ def install(repo, stage, dry, recommendation, locked, inventory, *, plan=None):
     desired["vendor"]["integrity"], desired["managed"] = new_vendor, managed
     check_paths = {LOCK, *managed} if vendor_mode == "cas" else {LOCK, *managed, *(f"{VENDOR}/{p}" for p in new_files)}
     if desired["recommended"]: check_paths.add(PI_SETTINGS)
-    git_ignored(repo, check_paths, vendor_mode=vendor_mode, ignore_vendor_exclude=(vendor_mode == "committed" and old_vendor_mode == "cas"))
+    if not desired.get("local_only"):
+        git_ignored(repo, check_paths, vendor_mode=vendor_mode, ignore_vendor_exclude=(vendor_mode == "committed" and old_vendor_mode == "cas"))
     lock_data = encoded(desired)
     if not old or (repo / LOCK).read_bytes() != lock_data: changes[LOCK] = lock_data
     apply_changes(repo, changes, dry, old_paths=set(old_proofs), unsupported=plan["unsupported"])
     if not dry:
+        if desired.get("local_only"): ensure_local_only_excluded(repo)
         if vendor_mode == "cas": ensure_vendor_excluded(repo)
         elif old_vendor_mode == "cas":
             remove_vendor_exclude_if_unused(repo); git_ignored(repo, check_paths, vendor_mode="committed")
@@ -1177,7 +1210,15 @@ def doctor(repo, source, inventory):
         except ProjectError as exc: problems.append(str(exc))
     check_paths = {LOCK, *(record_paths(lock) - {PI_SETTINGS})} | (set() if vendor_mode == "cas" else {f"{VENDOR}/{p}" for p in files})
     if recommended.get("source") or PI_SETTINGS in lock.get("managed", {}): check_paths.add(PI_SETTINGS)
-    git_ignored(repo, check_paths, vendor_mode=vendor_mode)
+    if lock.get("local_only"):
+        excl = git_common_exclude_path(repo)
+        lines = [ln.strip() for ln in excl.read_text(encoding="utf-8").splitlines()] if excl is not None and excl.is_file() else []
+        missing = [e for e in LOCAL_ONLY_EXCLUDE_ENTRIES if e not in lines]
+        if missing: problems.append(f"local-only 模式下 .git/info/exclude 缺少受管面排除项 {missing}（请运行 jstack refresh --repo {repo}）")
+        tracked = [x for x in _git(repo, "ls-files", "-z", "--", *LOCAL_ONLY_DIRS).stdout.decode().split("\0") if x]
+        if tracked: problems.append(f"local-only 模式下 Git 索引仍跟踪受管面 {tracked[:5]}（请 git rm -r --cached 后重试）")
+    else:
+        git_ignored(repo, check_paths, vendor_mode=vendor_mode)
     try: check_source_commit(lock, source)
     except ProjectError as exc: problems.append(str(exc))
     if problems: raise ProjectError("\n! ".join(problems))
@@ -1299,16 +1340,18 @@ def main() -> int:
         fcntl.flock(fd, fcntl.LOCK_EX)
         if action == "project-install":
             source_root, dry_s, csv, rec, locked_s, emode, vmode = Path(args[0]), args[1], args[2], args[3], args[4], args[5], args[6]
+            local_only_s = args[7] if len(args) > 7 else "auto"
             lock = read_lock(repo, inventory)
             if emode == "auto": emode = lock.get("entry_mode") or "minimal" if lock else "minimal"
             if vmode == "auto": vmode = (lock.get("vendor_mode") or "committed") if lock else "cas"
+            local_only = bool(lock.get("local_only")) if local_only_s == "auto" and lock else local_only_s == "1"
             names = set(lock.get("harnesses", {}))
             if locked_s == "1":
                 if not names: raise ProjectError("没有可刷新的项目安装，请先运行 jstack install --scope project")
             else: names |= selection(csv)
             selected = [h for h in HARNESSES if h in names]
             with tempfile.TemporaryDirectory(prefix="jstack-project-stage-") as st_dir:
-                plan = stage_project(source_root, Path(st_dir), emode, vmode, selected, repo=repo)
+                plan = stage_project(source_root, Path(st_dir), emode, vmode, selected, repo=repo, local_only=local_only)
                 install(repo, Path(st_dir), dry_s == "1", rec, locked_s == "1", inventory, plan=plan)
             if dry_s != "1":
                 h_str = " ".join(selected)

@@ -335,6 +335,24 @@ class InstallAndCasTests(unittest.TestCase):
         self.assertEqual(self._run_js("refresh", "--repo", str(ra), "--repo", str(rb)).returncode, 0)
         self.assertTrue((ra / ".cursor/hooks.json").is_file())
 
+    def test_local_only_project_install(self) -> None:
+        app = self.iso.base / "app-local-only"; init_git_repo(app)
+        (app / "AGENTS.md").write_text("team\n")
+        run_cmd(["git", "-C", str(app), "add", "-A"], env=self.env)
+        run_cmd(["git", "-C", str(app), "commit", "-qm", "team"], env=self.env)
+        res = self._run_js("install", "--all", "--scope", "project", "--local-only", "--repo", str(app))
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        lock = json.loads((app / ".jstack/lock.json").read_text())
+        self.assertTrue(lock.get("local_only"))
+        # 受管面不进 git 可见面：status 干净（含已跟踪 AGENTS.md 的受管块）
+        self.assertEqual(run_cmd(["git", "-C", str(app), "status", "--short"], env=self.env).stdout.strip(), "")
+        self.assertIn("/.jstack/", (app / ".git/info/exclude").read_text())
+        # doctor 仍校验完整性且通过；refresh 保留 local-only
+        self.assertEqual(self._run_js("doctor", "--repo", str(app)).returncode, 0)
+        self.assertEqual(self._run_js("refresh", "--repo", str(app)).returncode, 0)
+        self.assertTrue(json.loads((app / ".jstack/lock.json").read_text()).get("local_only"))
+        self.assertEqual(run_cmd(["git", "-C", str(app), "status", "--short"], env=self.env).stdout.strip(), "")
+
     def test_pi_skill_filter_and_recommended(self) -> None:
         # Pi skill duplicate-name filter
         repo_f = self.iso.base / "pi-flt"; agents = repo_f / ".agents/skills"; vp = repo_f / ".jstack/vendor"

@@ -17,7 +17,7 @@ sha256_stream() {
 }
 
 install_project() {
-	project_install_tool project-install "$1" "$ROOT" "$2" "$3" "$4" "${5:-0}" "${6:-auto}" "${7:-auto}"
+	project_install_tool project-install "$1" "$ROOT" "$2" "$3" "$4" "${5:-0}" "${6:-auto}" "${7:-auto}" "${8:-auto}"
 }
 
 install_omp_extension() {
@@ -92,10 +92,10 @@ gbrain_hint() {
 }
 
 cmd_install() {
-	local scope=user all=0 repo= dry=0 harnesses= harnesses_set=0 recommended=auto entry_mode=auto vendor_mode=auto any=0
+	local scope=user all=0 repo= dry=0 harnesses= harnesses_set=0 recommended=auto entry_mode=auto vendor_mode=auto local_only=auto any=0
 	while [ $# -gt 0 ]; do
 		case $1 in
-		--all) all=1; shift ;; --dry-run) dry=1; shift ;;
+		--all) all=1; shift ;; --dry-run) dry=1; shift ;; --local-only) local_only=1; shift ;;
 		--harnesses) harnesses=${2:?--harnesses 后面要跟逗号分隔的 harness}; harnesses_set=1; shift 2 ;; --harnesses=*) harnesses=${1#*=}; harnesses_set=1; shift ;;
 		--entry-mode) entry_mode=${2:?--entry-mode 后面要跟 minimal 或 full}; shift 2 ;; --entry-mode=*) entry_mode=${1#*=}; shift ;;
 		--vendor-mode) vendor_mode=${2:?--vendor-mode 后面要跟 cas 或 committed}; shift 2 ;; --vendor-mode=*) vendor_mode=${1#*=}; shift ;;
@@ -111,11 +111,12 @@ cmd_install() {
 	if [ "$scope" = project ]; then
 		[ -n "$repo" ] || repo=$(git rev-parse --show-toplevel 2>/dev/null) || repo=$PWD
 		if [ "$all" -eq 1 ]; then [ "$harnesses_set" -eq 0 ] || die "--all 与 --harnesses 不能一起使用"; harnesses=claude-code,pi,omp,cursor,codex; elif [ "$harnesses_set" -eq 0 ]; then harnesses=claude-code; fi
-		install_project "$repo" "$dry" "$harnesses" "$recommended" 0 "$entry_mode" "$vendor_mode"; return
+		install_project "$repo" "$dry" "$harnesses" "$recommended" 0 "$entry_mode" "$vendor_mode" "$local_only"; return
 	fi
 	[ "$dry" -eq 0 ] || die "--dry-run 只用于 --scope project"; [ "$harnesses_set" -eq 0 ] || die "--harnesses 只用于 --scope project"
 	[ "$entry_mode" = auto ] || die "--entry-mode 只用于 --scope project"; [ "$vendor_mode" = auto ] || die "--vendor-mode 只用于 --scope project"
 	[ "$recommended" = auto ] || die "Pi 推荐包选项用于 --scope project 或 install-pi"
+	[ "$local_only" = auto ] || die "--local-only 只用于 --scope project"
 	if [ "$all" -eq 1 ]; then
 		if harness_present claude-code; then install_claude_user "$scope"; any=1; else say "! 没找到 Claude Code，跳过"; fi
 		if harness_present pi; then cmd_install_pi; any=1; else say "! 没找到 Pi，跳过"; fi
