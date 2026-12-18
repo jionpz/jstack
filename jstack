@@ -5,7 +5,7 @@
 #   ./jstack schema                    发现可供 AI 调用的操作
 #   ./jstack schema review.resolve     查看参数、返回值、写入条件和示例
 #   ./jstack call <操作> [JSON|-]      从参数或标准输入调用，返回单个 JSON
-#   ./jstack install [--all] [--scope user|project] [--repo <dir>] [--dry-run] [--harnesses <a,b>] [--entry-mode minimal|full] [--vendor-mode cas|committed] [--with-pi-recommended|--no-pi-recommended]
+#   ./jstack install [--all] [--local-only] [--scope user|project] [--repo <dir>] [--dry-run] [--harnesses <a,b>] [--entry-mode minimal|full] [--vendor-mode cas|committed] [--with-pi-recommended|--no-pi-recommended]
 #   ./jstack refresh [--repo <dir> ...] [--user] [--dry-run] [--entry-mode minimal|full] [--vendor-mode cas|committed]
 #   ./jstack hydrate [--repo <dir>] [--dry-run]     ./jstack migrate-cas [--repo <dir>] [--dry-run]
 #   ./jstack uninstall --scope project [--repo <dir>] [--dry-run] [--harnesses <a,b>]

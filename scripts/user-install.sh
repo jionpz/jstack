@@ -102,7 +102,7 @@ cmd_install() {
 		--with-pi-recommended | --no-pi-recommended) [ "$recommended" = auto ] || die "Pi 推荐包选项只能指定一次"; recommended=${1#--}; shift ;;
 		--repo) repo=${2:?--repo 后面要跟仓库路径}; shift 2 ;;
 		--scope) scope=${2:?--scope 后面要跟 user、project 或 local}; shift 2 ;; --scope=*) scope=${1#*=}; shift ;;
-		*) die "未知参数：${1}（用法：./jstack install [--all] [--scope user|project] [--entry-mode minimal|full] [--vendor-mode cas|committed] [--repo <dir>] [--dry-run]）" ;;
+		*) die "未知参数：${1}（用法：./jstack install [--all] [--scope user|project] [--entry-mode minimal|full] [--vendor-mode cas|committed] [--local-only] [--repo <dir>] [--dry-run]）" ;;
 		esac
 	done
 	case $scope in user | project | local) ;; *) die "未知作用域：${scope}（user、project 或 local）" ;; esac

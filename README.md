@@ -42,6 +42,7 @@ cd jstack
 ./jstack doctor --repo /absolute/path/to/your-project
 ```
 
+- **个人项目安装**：在不共享工作树的独立 Git 克隆中，可加 `--local-only`（仅 CAS）。只为本次安装新增的管理入口写入本地排除，不改 `.gitignore` 或 Git 索引；已跟踪的 `AGENTS.md` 保持原样，可手动调用本地 route 技能。遇到其他已跟踪入口时拒绝安装，不会覆盖团队配置。
 - **瘦锁与只读水合（默认 `--vendor-mode cas`）**：仅提交 `.jstack/lock.json` 和原生入口，`.jstack/vendor/` 经 `<git-common-dir>/info/exclude` 排除跟踪并从 `~/.cache/jstack/cas/` 以 `0444`/`0555` 硬链水合；协作者 `git clone` 后运行 `./jstack hydrate`。离线仓可传 `--vendor-mode committed`，旧仓可用 `./jstack migrate-cas` 迁移。
 - **最小入口（默认 `--entry-mode minimal`）**：仅链接 `route`，压低常驻上下文；需暴露全部 9 个入口时传 `--entry-mode full`。
 - **升级与清退**：运行 `./jstack refresh --repo <path> ...` 刷新已有接线；预览清理运行 `./jstack uninstall --scope project --repo <path> --dry-run`。请勿对同一工具同时启用用户级和项目级 JStack。可选 `gbrain` 记忆配置见 [`docs/agents/jstack-config.md`](docs/agents/jstack-config.md#接入-gbrain-项目记忆)。

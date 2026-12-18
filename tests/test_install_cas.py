@@ -337,21 +337,74 @@ class InstallAndCasTests(unittest.TestCase):
 
     def test_local_only_project_install(self) -> None:
         app = self.iso.base / "app-local-only"; init_git_repo(app)
+        excluded = app / ".git/info/exclude"
+        user_excludes = excluded.read_bytes() + b"/my-notes.txt\n"
+        excluded.write_bytes(user_excludes)
         (app / "AGENTS.md").write_text("team\n")
         run_cmd(["git", "-C", str(app), "add", "-A"], env=self.env)
         run_cmd(["git", "-C", str(app), "commit", "-qm", "team"], env=self.env)
+        (app / "AGENTS.md").write_text("team\nmy local edit\n")
         res = self._run_js("install", "--all", "--scope", "project", "--local-only", "--repo", str(app))
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
-        lock = json.loads((app / ".jstack/lock.json").read_text())
-        self.assertTrue(lock.get("local_only"))
-        # 受管面不进 git 可见面：status 干净（含已跟踪 AGENTS.md 的受管块）
-        self.assertEqual(run_cmd(["git", "-C", str(app), "status", "--short"], env=self.env).stdout.strip(), "")
-        self.assertIn("/.jstack/", (app / ".git/info/exclude").read_text())
-        # doctor 仍校验完整性且通过；refresh 保留 local-only
+        lock_path = app / ".jstack/lock.json"
+        self.assertTrue(json.loads(lock_path.read_text())["local_only"])
+        self.assertEqual((app / "AGENTS.md").read_text(), "team\nmy local edit\n")
+        self.assertEqual(run_cmd(["git", "-C", str(app), "status", "--porcelain"], env=self.env).stdout, " M AGENTS.md\n")
+        self.assertIn("/.jstack/lock.json", excluded.read_text())
+        self.assertTrue((app / ".agents/skills/route/SKILL.md").is_file())
         self.assertEqual(self._run_js("doctor", "--repo", str(app)).returncode, 0)
         self.assertEqual(self._run_js("refresh", "--repo", str(app)).returncode, 0)
-        self.assertTrue(json.loads((app / ".jstack/lock.json").read_text()).get("local_only"))
-        self.assertEqual(run_cmd(["git", "-C", str(app), "status", "--short"], env=self.env).stdout.strip(), "")
+        self.assertTrue(json.loads(lock_path.read_text())["local_only"])
+        removed = self._run_js("uninstall", "--scope", "project", "--repo", str(app))
+        self.assertEqual(removed.returncode, 0, removed.stdout + removed.stderr)
+        self.assertEqual(excluded.read_bytes(), user_excludes)
+        self.assertEqual(run_cmd(["git", "-C", str(app), "ls-files", "-v", "AGENTS.md"], env=self.env).stdout, "H AGENTS.md\n")
+        self.assertEqual(run_cmd(["git", "-C", str(app), "status", "--porcelain"], env=self.env).stdout, " M AGENTS.md\n")
+
+    def test_local_only_refusals_leave_git_and_project_unmodified(self) -> None:
+        app = self.iso.base / "local-refuse"; app.mkdir()
+        args = ("install", "--harnesses", "claude-code", "--scope", "project", "--local-only", "--repo", str(app))
+        def refused(*extra):
+            res = self._run_js(*args, *extra)
+            self.assertNotEqual(res.returncode, 0, res.stdout + res.stderr)
+            return res
+        self.assertIn("独立 Git 克隆", refused().stderr)
+        self.assertFalse((app / ".jstack").exists())
+        init_git_repo(app)
+        ignored = app / ".git/info/exclude"; initial_excludes = ignored.read_bytes()
+        self.assertIn("只支持 cas", refused("--vendor-mode", "committed").stderr)
+        config = app / ".claude/settings.json"; config.parent.mkdir(); config.write_text('{"team":true}\n')
+        run_cmd(["git", "-C", str(app), "add", "-A"], env=self.env)
+        run_cmd(["git", "-C", str(app), "commit", "-qm", "team"], env=self.env)
+        self.assertIn(".claude/settings.json", refused().stderr)
+        self.assertEqual(config.read_text(), '{"team":true}\n')
+        run_cmd(["git", "-C", str(app), "rm", ".claude/settings.json"], env=self.env)
+        (app / ".gitignore").write_text("!/.jstack/lock.json\n")
+        self.assertIn("未被 Git 忽略", refused().stderr)
+        self.assertEqual(ignored.read_bytes(), initial_excludes)
+        self.assertFalse((app / ".jstack").exists())
+        self.assertFalse(config.exists())
+
+    def test_install_lock_rejects_ephemeral_source_branch(self) -> None:
+        src = self.iso.base / "source"; _copy_checkout(src); init_git_repo(src)
+        def git(*args):
+            return run_cmd(["git", "-C", str(src), *args], env=self.env)
+        git("add", "-A"); git("commit", "-qm", "release tree")
+        git("remote", "add", "origin", "https://github.com/jionpz/jstack.git")
+        main = git("rev-parse", "HEAD").stdout.strip()
+        git("update-ref", "refs/remotes/origin/main", main)
+        app = self.iso.base / "target"; init_git_repo(app)
+        args = ("install", "--scope", "project", "--repo", str(app))
+        applied = self._run_js(*args, cli=src / "jstack")
+        self.assertEqual(applied.returncode, 0, applied.stdout + applied.stderr)
+        lock = app / ".jstack/lock.json"
+        self.assertEqual(json.loads(lock.read_text())["jstack"]["commit"], main)
+        git("commit", "--allow-empty", "-qm", "candidate")
+        head = git("rev-parse", "HEAD").stdout.strip()
+        git("update-ref", "refs/remotes/origin/feature", head)
+        applied = self._run_js("refresh", "--repo", str(app), cli=src / "jstack")
+        self.assertEqual(applied.returncode, 0, applied.stdout + applied.stderr)
+        self.assertNotIn("commit", json.loads(lock.read_text())["jstack"])
 
     def test_pi_skill_filter_and_recommended(self) -> None:
         # Pi skill duplicate-name filter
