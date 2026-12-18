@@ -234,6 +234,7 @@ def read_lock(repo, inventory):
     entry_mode, vendor_mode = lock.get("entry_mode"), lock.get("vendor_mode")
     if entry_mode is not None and entry_mode not in ENTRY_MODES: raise ProjectError(f"{LOCK} 的 entry_mode 无效：{entry_mode!r}")
     if vendor_mode is not None and vendor_mode not in VENDOR_MODES: raise ProjectError(f"{LOCK} 的 vendor_mode 无效：{vendor_mode!r}")
+    if "local_only" in lock and type(lock["local_only"]) is not bool: raise ProjectError(f"{LOCK} 的 local_only 必须是布尔值")
     managed = lock.get("managed")
     if not isinstance(managed, dict) or set(managed) != record_paths(lock): raise ProjectError(f"{LOCK} 的入口记录与所有权证明不一致")
     for p, proof in managed.items():
@@ -351,6 +352,41 @@ def _git_common_dir(repo: Path) -> Path | None:
 def git_common_exclude_path(repo: Path) -> Path | None:
     common = _git_common_dir(repo)
     return common / "info/exclude" if common is not None else None
+
+LOCAL_EXCLUDE = ".git/info/exclude"
+LOCAL_BEGIN, LOCAL_END = b"# BEGIN jstack:local-only\n", b"# END jstack:local-only\n"
+
+def local_only_paths(repo, paths):
+    if git_common_exclude_path(repo) != repo / LOCAL_EXCLUDE:
+        raise ProjectError("--local-only 需要独立 Git 克隆，不支持非 Git 目录或链接 worktree")
+    if not paths: return
+    found = _git(repo, "--literal-pathspecs", "ls-files", "-z", "--", *sorted(paths))
+    if found.returncode: raise ProjectError("无法读取 Git 索引，拒绝 local-only 安装")
+    if found.stdout:
+        names = [os.fsdecode(p) for p in found.stdout.split(b"\0") if p]
+        raise ProjectError(f"--local-only 不会改动 Git 已跟踪的文件：{', '.join(names[:5])}")
+
+def local_only_exclude(repo, paths):
+    path = checked_path(repo, LOCAL_EXCLUDE)
+    kind = mode(path)
+    if kind is not None and not stat.S_ISREG(kind): raise ProjectError(f"需要普通文件：{LOCAL_EXCLUDE}")
+    data = path.read_bytes() if kind is not None else b""
+    lines = data.splitlines(keepends=True)
+    begin, end = [i for i, line in enumerate(lines) if line == LOCAL_BEGIN], [i for i, line in enumerate(lines) if line == LOCAL_END]
+    if (begin or end) and (len(begin) != 1 or len(end) != 1 or begin[0] >= end[0]):
+        raise ProjectError(f"{LOCAL_EXCLUDE} 的 JStack 标记不完整，保留原文件")
+    before, after = (b"".join(lines[:begin[0]]), b"".join(lines[end[0]+1:])) if begin else (data, b"")
+    patterns = ["/" + re.sub(r"([\\*?\[\] ])", r"\\\1", p) + ("/" if p == VENDOR else "") for p in sorted(paths)]
+    block = LOCAL_BEGIN + os.fsencode("\n".join(patterns) + "\n") + LOCAL_END if paths else b""
+    desired = before + (b"\n" if before and not before.endswith(b"\n") and block else b"") + block + after
+    return None if desired == data else desired
+
+def check_local_only_ignored(repo, paths):
+    local_only_paths(repo, paths)
+    data = b"".join(os.fsencode(p) + b"\0" for p in sorted(paths))
+    ignored = _git(repo, "check-ignore", "--stdin", "-z", input_bytes=data)
+    if ignored.returncode or set(ignored.stdout.split(b"\0")) != set(data.split(b"\0")):
+        raise ProjectError("部分 local-only 路径未被 Git 忽略；请检查 .gitignore 的反向规则，未保留本次安装改动")
 
 def ensure_vendor_excluded(repo: Path) -> Path | None:
     excl = git_common_exclude_path(repo)
@@ -738,7 +774,7 @@ def copy_payload(source, destination):
     elif source.is_dir(): shutil.copytree(source, destination, symlinks=True)
     else: shutil.copy2(source, destination)
 
-def apply_changes(repo, changes, dry, *, old_paths=(), unsupported=()):
+def apply_changes(repo, changes, dry, *, old_paths=(), unsupported=(), check_applied=None):
     if dry:
         for rel, source in changes.items():
             tag = "移除" if source is None else ("更新" if rel in old_paths else "新增")
@@ -765,6 +801,7 @@ def apply_changes(repo, changes, dry, *, old_paths=(), unsupported=()):
             applied.append((target, temp, existed))
             if existed: os.replace(target, temp / "old")
             if mode(temp / "new") is not None: os.replace(temp / "new", target)
+        if check_applied is not None: check_applied()
     except (OSError, ProjectError, KeyboardInterrupt, TerminatedError):
         for target, temp, existed in reversed(applied):
             try:
@@ -847,7 +884,7 @@ def _stage_hook_json(stage: Path, path: str) -> None:
         doc = {"hooks": {"UserPromptSubmit": [{"hooks": [handler]}]}}
     dst.write_bytes(encoded(doc))
 
-def stage_project(source_root: Path, stage: Path, entry_mode: str, vendor_mode: str, harnesses: list[str], *, repo: Path | None = None) -> dict[str, object]:
+def stage_project(source_root: Path, stage: Path, entry_mode: str, vendor_mode: str, harnesses: list[str], *, repo: Path | None = None, local_only: bool = False) -> dict[str, object]:
     vendor, linked_dirs = stage / VENDOR, set()
     _stage_vendor_from_source(source_root, vendor)
     caps = _repo_capabilities(repo, source_root) if repo is not None else {k: [] for k in ("skills", "agents", "mcp", "settings")}
@@ -881,12 +918,15 @@ def stage_project(source_root: Path, stage: Path, entry_mode: str, vendor_mode: 
     top = _git(source_root, "rev-parse", "--show-toplevel")
     if top.returncode == 0 and Path(top.stdout.decode().strip()).resolve() == source_root.resolve():
         sha = _git(source_root, "rev-parse", "--verify", "HEAD^{commit}").stdout.decode().strip()
-        if sha:
-            jstack_meta["commit"] = sha
-            origin = _git(source_root, "config", "--get", "remote.origin.url").stdout.decode().strip()
-            tag_sha = _git(source_root, "rev-parse", "--verify", f"refs/tags/v{ver}^{{commit}}").stdout.decode().strip()
-            dirty = _git(source_root, "status", "--porcelain").stdout.decode().strip()
-            if origin in JSTACK_ORIGINS and tag_sha == sha and not dirty: jstack_meta["tag"] = f"v{ver}"
+        origin = _git(source_root, "config", "--get", "remote.origin.url").stdout.decode().strip()
+        tag_sha = _git(source_root, "rev-parse", "--verify", f"refs/tags/v{ver}^{{commit}}").stdout.decode().strip()
+        clean = not _git(source_root, "status", "--porcelain").stdout.strip()
+        # 远端功能分支即使已 push，squash 合并后也不会进入主历史。只钉官方稳定来源。
+        if sha and clean and origin in JSTACK_ORIGINS:
+            if tag_sha == sha:
+                jstack_meta.update(commit=sha, tag=f"v{ver}")
+            elif _git(source_root, "merge-base", "--is-ancestor", sha, "refs/remotes/origin/main").returncode == 0:
+                jstack_meta["commit"] = sha
     upstream, upstream_repos = {}, {}
     for p in ("pstack", "spec"):
         lp = source_root / f"upstream/{p}.lock.json"
@@ -894,6 +934,10 @@ def stage_project(source_root: Path, stage: Path, entry_mode: str, vendor_mode: 
             ldata = json_object(lp); upstream[p] = ldata.get("sha") or ""
             if isinstance(ldata.get("repo"), str): upstream_repos[p] = ldata["repo"]
     h_map = {h: {"scope": "project", "records": harness_records(h, entry_mode) + sorted(plan["extra"][h])} for h in harnesses}  # type: ignore[index]
+    if local_only and repo is not None and _git(repo, "ls-files", "-z", "--", AGENT_INSTRUCTIONS).stdout:
+        for record in h_map.values():
+            record["records"] = [p for p in record["records"] if p != AGENT_INSTRUCTIONS]
+        print("! 已保留团队的 AGENTS.md；可从已安装的 route 技能进入 JStack。", file=sys.stderr)
     v_snap = vendor_snapshot(vendor)
     lock_doc: dict[str, object] = {
         "version": 2, "entry_mode": entry_mode, "vendor_mode": vendor_mode, "jstack": jstack_meta,
@@ -901,6 +945,7 @@ def stage_project(source_root: Path, stage: Path, entry_mode: str, vendor_mode: 
         "plugins": {p: {"version": json_object(source_root / f"plugins/{p}/.claude-plugin/plugin.json")["version"]} for p in PLUGINS},
         "harnesses": h_map,
     }
+    if local_only: lock_doc["local_only"] = True
     if plan["records"]: lock_doc["capabilities"] = plan["records"]
     (stage / LOCK).parent.mkdir(parents=True, exist_ok=True); (stage / LOCK).write_bytes(encoded(lock_doc))
     plan["vendor_snap"] = v_snap
@@ -916,6 +961,10 @@ def install(repo, stage, dry, recommendation, locked, inventory, *, plan=None):
     if HOOKS & proposed: check_hook_targets(stage)
     managed, changes = {}, {}
     vendor_mode, old_vendor_mode = desired.get("vendor_mode") or "cas", (old.get("vendor_mode", "committed") if old else None)
+    local_only = desired.get("local_only")
+    if local_only:
+        if vendor_mode != "cas": raise ProjectError("--local-only 只支持 cas；不会改动当前安装")
+        local_only_paths(repo, {LOCK, VENDOR, *proposed, *old_proofs})
     vendor_target = checked_path(repo, VENDOR)
     old_vendor, _, _ = vendor_snapshot(vendor_target)
     new_vendor, new_files, new_tree = plan.get("vendor_snap") or vendor_snapshot(stage / VENDOR)
@@ -986,11 +1035,18 @@ def install(repo, stage, dry, recommendation, locked, inventory, *, plan=None):
     desired["vendor"]["integrity"], desired["managed"] = new_vendor, managed
     check_paths = {LOCK, *managed} if vendor_mode == "cas" else {LOCK, *managed, *(f"{VENDOR}/{p}" for p in new_files)}
     if desired["recommended"]: check_paths.add(PI_SETTINGS)
-    git_ignored(repo, check_paths, vendor_mode=vendor_mode, ignore_vendor_exclude=(vendor_mode == "committed" and old_vendor_mode == "cas"))
+    if local_only:
+        check_paths.add(VENDOR)
+        local_only_paths(repo, {*check_paths, *changes})
+        data = local_only_exclude(repo, check_paths)
+        if data is not None: changes[LOCAL_EXCLUDE] = data
+    else:
+        git_ignored(repo, check_paths, vendor_mode=vendor_mode, ignore_vendor_exclude=(vendor_mode == "committed" and old_vendor_mode == "cas"))
     lock_data = encoded(desired)
     if not old or (repo / LOCK).read_bytes() != lock_data: changes[LOCK] = lock_data
-    apply_changes(repo, changes, dry, old_paths=set(old_proofs), unsupported=plan["unsupported"])
-    if not dry:
+    apply_changes(repo, changes, dry, old_paths=set(old_proofs), unsupported=plan["unsupported"],
+                  check_applied=(lambda: check_local_only_ignored(repo, check_paths)) if local_only else None)
+    if not dry and not local_only:
         if vendor_mode == "cas": ensure_vendor_excluded(repo)
         elif old_vendor_mode == "cas":
             remove_vendor_exclude_if_unused(repo); git_ignored(repo, check_paths, vendor_mode="committed")
@@ -1026,9 +1082,14 @@ def uninstall(repo, dry, csv, inventory):
         if integrity is not None and integrity == old["vendor"].get("integrity"): changes[VENDOR] = None
         elif integrity is not None: print("! vendor 内容已改动，保留现有 vendor。", file=sys.stderr)
         changes[LOCK] = None
+    if old.get("local_only"):
+        local_only_paths(repo, {LOCK, VENDOR, *old["managed"]})
+        paths = {LOCK, VENDOR, *record_paths(remaining)} if remaining["harnesses"] else set()
+        data = local_only_exclude(repo, paths)
+        if data is not None: changes[LOCAL_EXCLUDE] = data
     apply_changes(repo, changes, dry, old_paths=set(old["managed"]))
     if not dry:
-        if not remaining["harnesses"] and old.get("vendor_mode") == "cas": remove_vendor_exclude_if_unused(repo)
+        if not remaining["harnesses"] and not old.get("local_only") and old.get("vendor_mode") == "cas": remove_vendor_exclude_if_unused(repo)
         print("✓ 已退役项目投影：" + ", ".join(name for name in HARNESSES if name in retiring))
 
 def hydrate(repo: Path, source_root: Path, dry: bool, inventory) -> None:
@@ -1050,7 +1111,7 @@ def hydrate(repo: Path, source_root: Path, dry: bool, inventory) -> None:
     cur_integrity, _, cur_tree = vendor_snapshot(vendor_target)
     if cur_tree == expected_tree and not has_writable_files(vendor_target):
         if cur_integrity != lock.get("vendor", {}).get("integrity"): raise ProjectError("vendor 完整性指纹与 lock 不一致")
-        if not dry and vendor_mode == "cas": ensure_vendor_excluded(repo)
+        if not dry and vendor_mode == "cas" and not lock.get("local_only"): ensure_vendor_excluded(repo)
         print(f"✓ .jstack/vendor 已是最新只读水合状态（{expected_tree[:12]}）"); return
     if cur_tree is not None and cur_tree != expected_tree:
         prior_cas = cas_root() / cur_tree
@@ -1058,7 +1119,7 @@ def hydrate(repo: Path, source_root: Path, dry: bool, inventory) -> None:
             raise ProjectError("vendor 内容与 lock 及本地 CAS 均不一致，拒绝覆盖；确认无本地改动后可删除 .jstack/vendor 再运行 jstack hydrate")
     if dry:
         print(f"  水合 .jstack/vendor <- CAS {expected_tree[:12]}（{'就地构建' if not have_valid_cas else '命中缓存'}）")
-        if vendor_mode == "cas": print(f"  写入 <git-common-dir>/info/exclude：{VENDOR_EXCLUDE_ENTRY}")
+        if vendor_mode == "cas" and not lock.get("local_only"): print(f"  写入 <git-common-dir>/info/exclude：{VENDOR_EXCLUDE_ENTRY}")
         print("（--dry-run，项目目录未改动）"); return
     vendor_target.parent.mkdir(parents=True, exist_ok=True)
     temp = Path(tempfile.mkdtemp(prefix=".jstack-hydrate-", dir=vendor_target.parent))
@@ -1072,7 +1133,7 @@ def hydrate(repo: Path, source_root: Path, dry: bool, inventory) -> None:
         if mode(vendor_target) is None and old_saved is not None and mode(old_saved) is not None: os.replace(old_saved, vendor_target)
         raise
     finally: rmtree_force(temp)
-    if vendor_mode == "cas": ensure_vendor_excluded(repo)
+    if vendor_mode == "cas" and not lock.get("local_only"): ensure_vendor_excluded(repo)
     print(f"✓ 已水合只读 .jstack/vendor（{link_kind}，{expected_tree[:12]}）")
 
 def migrate_cas(repo: Path, dry: bool, inventory) -> None:
@@ -1089,7 +1150,7 @@ def migrate_cas(repo: Path, dry: bool, inventory) -> None:
             raise ProjectError(".jstack/vendor 在 Git 中有未提交改动，请先提交或还原后再 migrate-cas")
         tracked_vendor = bool(_git(repo, "ls-files", "-z", "--", VENDOR, check=True).stdout)
     if lock.get("vendor_mode") == "cas" and not tracked_vendor and not has_writable_files(vendor_target):
-        if not dry: ensure_vendor_excluded(repo)
+        if not dry and not lock.get("local_only"): ensure_vendor_excluded(repo)
         print(f"✓ 仓库已处于 cas 模式（{expected_tree[:12]}），无需迁移"); return
     updated = copy.deepcopy(lock); updated["vendor_mode"] = "cas"
     updated.setdefault("entry_mode", "full" if any(NON_ROUTE_SKILL_RE.fullmatch(p) for p in record_paths(updated)) else "minimal")
@@ -1150,7 +1211,7 @@ def doctor(repo, source, inventory):
         if not cas_dir.is_dir() or vendor_snapshot(cas_dir)[2] != expected_tree or has_writable_files(cas_dir):
             problems.append(f"CAS 缓存缺失或损坏：{cas_dir}（请运行 jstack hydrate --repo {repo}）")
         excl = git_common_exclude_path(repo)
-        if excl is not None:
+        if excl is not None and not lock.get("local_only"):
             lines = [ln.strip() for ln in excl.read_text(encoding="utf-8").splitlines()] if excl.is_file() else []
             if VENDOR_EXCLUDE_ENTRY not in lines or _git(repo, "check-ignore", "-q", VENDOR).returncode != 0:
                 problems.append(f"cas 模式下 {VENDOR} 未被 <git-common-dir>/info/exclude 忽略（请运行 jstack hydrate --repo {repo}）")
@@ -1177,7 +1238,11 @@ def doctor(repo, source, inventory):
         except ProjectError as exc: problems.append(str(exc))
     check_paths = {LOCK, *(record_paths(lock) - {PI_SETTINGS})} | (set() if vendor_mode == "cas" else {f"{VENDOR}/{p}" for p in files})
     if recommended.get("source") or PI_SETTINGS in lock.get("managed", {}): check_paths.add(PI_SETTINGS)
-    git_ignored(repo, check_paths, vendor_mode=vendor_mode)
+    if lock.get("local_only"):
+        try: check_local_only_ignored(repo, {VENDOR, *check_paths})
+        except ProjectError as exc: problems.append(f"{exc}；可用 jstack refresh 重新建立个人排除")
+    else:
+        git_ignored(repo, check_paths, vendor_mode=vendor_mode)
     try: check_source_commit(lock, source)
     except ProjectError as exc: problems.append(str(exc))
     if problems: raise ProjectError("\n! ".join(problems))
@@ -1299,19 +1364,30 @@ def main() -> int:
         fcntl.flock(fd, fcntl.LOCK_EX)
         if action == "project-install":
             source_root, dry_s, csv, rec, locked_s, emode, vmode = Path(args[0]), args[1], args[2], args[3], args[4], args[5], args[6]
+            local_only_s = args[7] if len(args) > 7 else "auto"
             lock = read_lock(repo, inventory)
             if emode == "auto": emode = lock.get("entry_mode") or "minimal" if lock else "minimal"
             if vmode == "auto": vmode = (lock.get("vendor_mode") or "committed") if lock else "cas"
+            local_only = bool(lock.get("local_only")) if local_only_s == "auto" and lock else local_only_s == "1"
+            if local_only:
+                local_only_paths(repo, set())
+                worktrees = _git(repo, "worktree", "list", "--porcelain")
+                if worktrees.returncode or sum(ln.startswith(b"worktree ") for ln in worktrees.stdout.splitlines()) != 1:
+                    raise ProjectError("--local-only 需要无其他 worktree 的独立克隆，以免排除规则影响其他工作树")
+                if vmode != "cas": raise ProjectError("--local-only 只支持 cas；不会改动当前安装")
             names = set(lock.get("harnesses", {}))
             if locked_s == "1":
                 if not names: raise ProjectError("没有可刷新的项目安装，请先运行 jstack install --scope project")
             else: names |= selection(csv)
             selected = [h for h in HARNESSES if h in names]
             with tempfile.TemporaryDirectory(prefix="jstack-project-stage-") as st_dir:
-                plan = stage_project(source_root, Path(st_dir), emode, vmode, selected, repo=repo)
+                plan = stage_project(source_root, Path(st_dir), emode, vmode, selected, repo=repo, local_only=local_only)
                 install(repo, Path(st_dir), dry_s == "1", rec, locked_s == "1", inventory, plan=plan)
             if dry_s != "1":
                 h_str = " ".join(selected)
+                if local_only:
+                    print(f"✓ 个人项目级安装完成（{h_str}，入口模式 {emode}）；请勿提交这些本地入口。")
+                    return 0
                 print(f"✓ 项目级安装完成（{h_str}，入口模式 {emode}，vendor 模式 cas），提交 .jstack/lock.json 和项目入口（.jstack/vendor 已只读水合并排除跟踪）。" if vmode == "cas"
                       else f"✓ 项目级安装完成（{h_str}，入口模式 {emode}，vendor 模式 committed），提交 vendor、lock 和项目入口。")
         elif action == "uninstall": uninstall(repo, args[0] == "1", args[1], inventory)
