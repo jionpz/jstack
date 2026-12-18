@@ -110,7 +110,7 @@ cmd_install() {
 	case $vendor_mode in auto | cas | committed) ;; *) die "未知 vendor 模式：${vendor_mode}（cas 或 committed）" ;; esac
 	if [ "$scope" = project ]; then
 		[ -n "$repo" ] || repo=$(git rev-parse --show-toplevel 2>/dev/null) || repo=$PWD
-		if [ "$all" -eq 1 ]; then [ "$harnesses_set" -eq 0 ] || die "--all 与 --harnesses 不能一起使用"; harnesses=claude-code,pi,omp,cursor,codex; elif [ "$harnesses_set" -eq 0 ]; then harnesses=claude-code; fi
+		if [ "$all" -eq 1 ]; then [ "$harnesses_set" -eq 0 ] || die "--all 与 --harnesses 不能一起使用"; harnesses=claude-code,pi,omp,cursor,codex,opencode; elif [ "$harnesses_set" -eq 0 ]; then harnesses=claude-code; fi
 		install_project "$repo" "$dry" "$harnesses" "$recommended" 0 "$entry_mode" "$vendor_mode" "$local_only"; return
 	fi
 	[ "$dry" -eq 0 ] || die "--dry-run 只用于 --scope project"; [ "$harnesses_set" -eq 0 ] || die "--harnesses 只用于 --scope project"

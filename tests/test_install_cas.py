@@ -84,6 +84,23 @@ class InstallAndCasTests(unittest.TestCase):
     def _run_js(self, *args: str, cli: Path = JSTACK, cwd: Path | None = None, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
         return run_cmd([str(cli), *args], cwd=cwd, env=env or self.env)
 
+    def test_opencode_project_entry_shares_route_and_preserves_host_config(self) -> None:
+        app = self.iso.base / "opencode-project"; init_git_repo(app)
+        config = app / "opencode.json"
+        config.write_text('{"permissions":[{"action":"*","resource":"*","effect":"deny"}]}')
+        original = config.read_bytes()
+        for cmd in (("install", "--scope", "project", "--harnesses", "opencode,codex"), ("refresh",)):
+            result = self._run_js(*cmd, "--repo", str(app))
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertTrue((app / ".agents/skills/route/SKILL.md").is_file())
+            self.assertEqual(config.read_bytes(), original)
+        lock = json.loads((app / ".jstack/lock.json").read_text())
+        self.assertEqual(set(lock["harnesses"]["opencode"]["records"]), {"AGENTS.md", ".agents/skills/route"})
+        result = self._run_js("uninstall", "--scope", "project", "--harnesses", "opencode", "--repo", str(app))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertTrue((app / ".agents/skills/route/SKILL.md").is_file())  # still owned by Codex
+        self.assertEqual(config.read_bytes(), original)
+
     def test_cas_hydration_worktree_and_migrate(self) -> None:
         src_a, src_b = self.iso.base / "js-a", self.iso.base / "js-b"
         _copy_checkout(src_a)
@@ -250,7 +267,7 @@ class InstallAndCasTests(unittest.TestCase):
         self.assertFalse((r / ".pi/settings.json").exists()); self.assertFalse((r / ".cursor/skills").exists())
         lock = json.loads((r / ".jstack/lock.json").read_text())
         self.assertEqual((lock["entry_mode"], lock["vendor_mode"]), ("minimal", "cas"))
-        self.assertEqual(sorted(lock["harnesses"].keys()), ["claude-code", "codex", "cursor", "omp", "pi"])
+        self.assertEqual(sorted(lock["harnesses"].keys()), ["claude-code", "codex", "cursor", "omp", "opencode", "pi"])
         self.assertEqual(lock["vendor"]["tree"], _tree_hash(r / ".jstack/vendor"))
         for p in PLUGINS:
             pv = json.loads((REPO / f"plugins/{p}/.claude-plugin/plugin.json").read_text())["version"]

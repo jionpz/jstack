@@ -6,8 +6,8 @@
     "version": "3.1.1"
   },
   "vendor": {
-    "tree": "6ec190131b9ba2ca4ea45f827a7025287d941501dd28508d5fab8ef238756d5b",
-    "integrity": "1dcacf9f62a656285bee5d1a111236b7404270b2f33610c00c1dfef39bbd7164"
+    "tree": "4c36b56c4b31b41d6614b8d285e1b9837468f00ab5d142e4291f3210dd4e69d5",
+    "integrity": "8d1e4675c46063d9eb925482df5e0e5efe4f24a12124312fcab78525b47b2267"
   },
   "upstream": {
     "pstack": "517abfc0311ccf5c1270b638da08229cf3bf140b",
@@ -25,7 +25,7 @@
       "version": "1.3.2+jstack.fb83440"
     },
     "flow": {
-      "version": "3.1.1+jstack.6683517"
+      "version": "3.1.1+jstack.064c135"
     }
   },
   "harnesses": {
