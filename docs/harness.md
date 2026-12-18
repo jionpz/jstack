@@ -2,18 +2,18 @@
 
 flow 通过提示 Hook 或扩展提供阶段上下文。宿主负责权限、审批和回合结束。项目验证由显式命令运行，详见 [ADR-0016](adr/0016-harness-boundary.md)。
 
-## 五端统一对照矩阵
+## 宿主能力对照矩阵
 
-| 维度 | Claude Code | Pi | OMP | Cursor | Codex |
-|---|---|---|---|---|---|
-| **发布分级** | 一等 | 一等 | 尽力而为 | 尽力而为 | 尽力而为 |
-| **用户级入口** | marketplace (`/flow:route`) | package (`install-pi`, `/skill:route`) | plugin (`omp`, `/skill:route`) | 本地副本 (`install-cursor`, `/route`) | plugin cache (`$flow:route`) |
-| **项目级入口** | `.claude/skills` (`/route`) + `.claude/rules/jstack-route.md` | `.agents/skills` + `.pi/extensions/jstack-flow-gates.ts` + `AGENTS.md` | `.agents/skills` + `.omp/extensions/jstack-flow-gates.ts` + `AGENTS.md` | `.agents/skills` + `.cursor/hooks.json` + `AGENTS.md` | `.agents/skills` + `.codex/agents/*.toml` + `AGENTS.md` |
-| **Prompt 门禁** | 原生 `UserPromptSubmit` | `before_agent_start` 隐藏消息 | `before_agent_start` 隐藏消息 | `beforeSubmitPrompt` -> `additional_context` | 原生 `UserPromptSubmit` -> `additionalContext` |
-| **结束回合** | 宿主决定 | 宿主决定 | 宿主决定 | 宿主决定 | 宿主决定 |
-| **work 模型绑定** | 子 agent `model` 别名或会话模型 | `--model provider/model` 或子 agent | 会话或 task 模型 | 原生模型 slug | `--model` 或 `~/.codex/config.toml` |
-| **gate 模型绑定** | 主会话模型或审查子 agent | 同左，可为审查会话单配 | 同左 | 同左 | 同左 |
-| **命令权限边界** | `.claude/settings.json` (`allow`/`ask`/`deny`) + 沙箱 | 无内置层；靠容器/OS 与子代理边界 | 无内置层（`--auto-approve` 跳过确认） | Command allowlist / denylist + 沙箱 | `approval_policy` / `sandbox_mode` |
+| 维度 | Claude Code | Pi | OMP | Cursor | Codex | OpenCode 2 |
+|---|---|---|---|---|---| --- |
+| **发布分级** | 一等 | 一等 | 尽力而为 | 尽力而为 | 尽力而为 | 项目级技能入口 |
+| **用户级入口** | marketplace (`/flow:route`) | package (`install-pi`, `/skill:route`) | plugin (`omp`, `/skill:route`) | 本地副本 (`install-cursor`, `/route`) | plugin cache (`$flow:route`) | 无，使用项目安装 |
+| **项目级入口** | `.claude/skills` (`/route`) + `.claude/rules/jstack-route.md` | `.agents/skills` + `.pi/extensions/jstack-flow-gates.ts` + `AGENTS.md` | `.agents/skills` + `.omp/extensions/jstack-flow-gates.ts` + `AGENTS.md` | `.agents/skills` + `.cursor/hooks.json` + `AGENTS.md` | `.agents/skills` + `.codex/agents/*.toml` + `AGENTS.md` | .agents/skills/route 与 AGENTS.md（V2 skill 工具） |
+| **Prompt 门禁** | 原生 `UserPromptSubmit` | `before_agent_start` 隐藏消息 | `before_agent_start` 隐藏消息 | `beforeSubmitPrompt` -> `additional_context` | 原生 `UserPromptSubmit` -> `additionalContext` | 无自动 Hook，显式加载 route |
+| **结束回合** | 宿主决定 | 宿主决定 | 宿主决定 | 宿主决定 | 宿主决定 | 由宿主决定 |
+| **work 模型绑定** | 子 agent `model` 别名或会话模型 | `--model provider/model` 或子 agent | 会话或 task 模型 | 原生模型 slug | `--model` 或 `~/.codex/config.toml` | 沿用宿主已选模型 |
+| **gate 模型绑定** | 主会话模型或审查子 agent | 同左，可为审查会话单配 | 同左 | 同左 | 同左 | 遵循阶段要求；不自动配置原生子代理 |
+| **命令权限边界** | `.claude/settings.json` (`allow`/`ask`/`deny`) + 沙箱 | 无内置层；靠容器/OS 与子代理边界 | 无内置层（`--auto-approve` 跳过确认） | Command allowlist / denylist + 沙箱 | `approval_policy` / `sandbox_mode` | OpenCode 本身执行权限；JStack 不放宽 |
 
 ## 门禁运行机制、会话 id 与已知降级
 

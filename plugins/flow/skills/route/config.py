@@ -77,7 +77,7 @@ CAP_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
 ENV_REF_RE = re.compile(r"^[A-Z_][A-Z0-9_]*$")
 SECRET_RE = re.compile(r"(?:api[_-]?key|token|secret|password|authorization)", re.IGNORECASE)
 FORBIDDEN_SETTING_KEYS = {"permissions", "hooks", "packages", "models", "providers", "env", "apiKey", "api_key", "token", "secret", "password", "sandbox", "sandbox_mode", "approval_policy", "mcpServers"}
-CAP_HARNESSES = ("claude-code", "pi", "omp", "cursor", "codex")
+CAP_HARNESSES = ("claude-code", "pi", "omp", "cursor", "codex", "opencode")
 def capabilities_settings(repo: Path) -> dict[str, list[dict[str, object]]]:
     raw = (load_json_object(repo / ".jstack/config.json", "仓库级配置") or {}).get("capabilities")
     out: dict[str, list[dict[str, object]]] = {k: [] for k in ("skills", "agents", "mcp", "settings")}
