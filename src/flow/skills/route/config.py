@@ -211,7 +211,7 @@ def worktree_root(directory: Path | str) -> Path | None:
 
 def atomic_write(path: Path, text: str, mode: int | None = None) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, prefix=".tmp-", delete=False) as fh:
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", newline="", dir=path.parent, prefix=".tmp-", delete=False) as fh:
         tmp = Path(fh.name)
         try:
             if mode is not None: os.fchmod(fh.fileno(), mode)

@@ -200,7 +200,8 @@ def cmd_check(repo: Path | None, stdin_lines: Iterable[str] | None = None) -> in
 
 
 def _resolve_hook_path(wroot: Path) -> Path:
-    hp = _run_git(wroot, "config", "--show-origin", "--get", "core.hooksPath", check=False)
+    common = _git_common_dir(wroot)
+    hp = _run_git(wroot, "config", "--show-origin", "--path", "--get", "core.hooksPath", check=False)
     if hp.returncode == 0 and hp.stdout.strip():
         origin, _, raw = os.fsdecode(hp.stdout.strip()).partition("\t")
         if origin and not origin.startswith("file:"):
@@ -208,11 +209,17 @@ def _resolve_hook_path(wroot: Path) -> Path:
         if origin.startswith("file:"):
             raw_cfg = Path(origin[5:])
             cfg_p = (raw_cfg if raw_cfg.is_absolute() else (wroot / raw_cfg)).resolve()
-            if cfg_p != (_git_common_dir(wroot) / "config").resolve() and not cfg_p.is_relative_to(wroot):
+            if cfg_p != (common / "config").resolve() and not cfg_p.is_relative_to(wroot):
                 raise VerifyError(f"core.hooksPath 来自仓库外配置（{cfg_p}），请手动配置 pre-push")
         target = Path(raw) if Path(raw).is_absolute() else (wroot / raw)
-        return target.resolve() / "pre-push"
-    return _git_common_dir(wroot) / "hooks/pre-push"
+        resolved = target.resolve()
+        if not (resolved.is_relative_to(wroot) or resolved.is_relative_to(common)):
+            raise VerifyError(f"core.hooksPath 目标目录越出仓库边界（{resolved}），请手动配置 pre-push")
+        hpath = resolved / "pre-push"
+        if hpath.is_symlink() or not hpath.resolve().is_relative_to(resolved):
+            raise VerifyError(f"pre-push 钩子路径越界或为符号链接（{hpath}），拒绝修改")
+        return hpath
+    return common / "hooks/pre-push"
 
 
 def _hook_snippet(*, standalone: bool) -> str:
@@ -245,7 +252,7 @@ def cmd_pre_push(action: str, repo: Path | None) -> int:
     if action == "check":
         return cmd_check(wroot)
     hpath = _resolve_hook_path(wroot)
-    text = hpath.read_text(encoding="utf-8") if hpath.is_file() else ""
+    text = hpath.open("r", encoding="utf-8", newline="").read() if hpath.is_file() else ""
     has_block = BEGIN_MARKER in text and END_MARKER in text
     if action == "status":
         print(f"{'installed' if has_block else 'not installed'}\t{hpath}")

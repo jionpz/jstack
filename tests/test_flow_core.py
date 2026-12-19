@@ -102,7 +102,25 @@ class FlowCoreTests(unittest.TestCase):
         self.assertEqual(loc_ins.returncode, 0, loc_ins.stderr)
         self.assertTrue((repo / ".githooks/pre-push").is_file())
         self.assertEqual(run_cmd([str(JSTACK), "pre-push", "uninstall", "--repo", str(repo)], cwd=self.iso.base, env=self.env).returncode, 0)
+
+        # Out-of-repo core.hooksPath targets (absolute, relative .., symlink escape, ~/) are rejected
+        outside = self.iso.base / "outside-hooks"; outside.mkdir()
+        (repo / ".githooks-link").symlink_to(outside)
+        for bad_hp in (str(outside), "../outside-hooks", ".githooks-link", "~/my-hooks"):
+            run_cmd(["git", "-C", str(repo), "config", "core.hooksPath", bad_hp], env=self.env)
+            res_out = run_cmd([str(JSTACK), "pre-push", "install", "--repo", str(repo)], cwd=self.iso.base, env=self.env)
+            self.assertNotEqual(res_out.returncode, 0, f"should reject core.hooksPath={bad_hp}")
+            self.assertIn("越出仓库边界", res_out.stderr)
+        (repo / ".githooks-link").unlink()
         run_cmd(["git", "-C", str(repo), "config", "--unset", "core.hooksPath"], env=self.env)
+
+        # CRLF user POSIX hook restores exact original bytes on uninstall
+        crlf_hook = b"#!/bin/sh\r\necho crlf-user\r\nexit 0\r\n"
+        hook_p.write_bytes(crlf_hook)
+        hook_p.chmod(0o755)
+        self.assertEqual(run_cmd([str(JSTACK), "pre-push", "install", "--repo", str(repo)], env=self.env).returncode, 0)
+        self.assertEqual(run_cmd([str(JSTACK), "pre-push", "uninstall", "--repo", str(repo)], env=self.env).returncode, 0)
+        self.assertEqual(hook_p.read_bytes(), crlf_hook)
 
         hook_p.write_text("#!/usr/bin/env python3\nprint('hi')\n", encoding="utf-8")
         bad_non_posix = run_cmd([str(JSTACK), "pre-push", "install", "--repo", str(repo)], env=self.env)
