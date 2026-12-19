@@ -14,20 +14,22 @@ def last_stop: (assistant_messages | map(.stopReason | select(type == "string"))
 def auto_error: first(.[] | select(.type == "auto_retry_end" and .success == false)
   | (.finalError // "未知错误" | tostring | .[0:200])) // null;
 def arg_path($t): ($t.args.path // $t.args.file_path // $t.args.filePath // "" | tostring);
-def skill_read($name): (.toolName | tostring | test("^read$"; "i"))
-  and ((arg_path(.) | test("(^|/)" + $name + "/SKILL\\.md$")));
-def protocol_read: (.toolName | tostring | test("^read$"; "i"))
-  and ((arg_path(.) | (
-    test("(^|/)protocols/[a-z0-9-]+\\.md$")
-    or (test("(^|/)skills/.+/(SKILL|stages|reference)\\.md$") and (test("(^|/)route/SKILL\\.md$") | not))
-  )));
-def skill_call($name): (.toolName | tostring | test("^(Skill|skill)$"))
-  and ((.args.skill // .args.name // "" | tostring) == $name);
-def skill_bash($name): (.toolName | tostring | test("^bash$"; "i"))
-  and ((.args.command // "" | tostring) | test("(^|/)" + $name + "/SKILL.md"));
-# 兼容历史运行的续跑消息，也用于发现旧扩展残留。
-def stop_blocks: [ .[][] | .. | objects | select(.customType? == "jstack-gates")
-  | .content // empty | strings | select(test("jstack verify(/review/land)? 门禁")) ] | length;
+def skill_target:
+  if (.toolName | tostring | test("^(Skill|skill)$")) then
+    ((.args.skill // .args.name // "" | tostring) | split(":") | last | select(length > 0))
+  elif (.toolName | tostring | test("^read$"; "i")) then
+    (arg_path(.) as $p
+      | if ($p | test("(^|/)playbooks/[a-z0-9-]+\\.md$")) then
+          "playbooks/" + ($p | capture("(^|/)playbooks/(?<n>[a-z0-9-]+)\\.md$").n)
+        elif ($p | test("(^|/)[a-z0-9-]+/SKILL\\.md$")) then
+          ($p | capture("(^|/)(?<n>[a-z0-9-]+)/SKILL\\.md$").n)
+        else empty end)
+  elif (.toolName | tostring | test("^bash$"; "i")) then
+    ((.args.command // "" | tostring) as $c
+      | if ($c | test("(^|/)[a-z0-9-]+/SKILL\\.md")) then
+          ($c | capture("(^|/)(?<n>[a-z0-9-]+)/SKILL\\.md").n)
+        else empty end)
+  else empty end;
 def round_error($i; $r):
   ($rcs[$i] // 0) as $rc
   | $r as $e
@@ -49,6 +51,8 @@ def round_error($i; $r):
      | select((.model // "" | tostring) | test($premium)) | usage_total(.usage) ]) as $premium_usage
 | ([ $usage[] | usage_cost(.) | select(. != null) ]) as $costs
 | ([ $rounds[] | .[] | select(.type == "tool_execution_start") ]) as $tools
+| ([ $tools[] | skill_target ]) as $loaded
+| ([ $loaded[] | select(. != "route") ]) as $non_route
 | {
     run_id: $run_id, date: $date, commit: $commit,
     harness: $harness,
@@ -64,12 +68,12 @@ def round_error($i; $r):
     tokens: (if ($usage | length) == 0 then null else ($usage | map(usage_total(.)) | add) end),
     premium_tokens: (if ($usage | length) == 0 then null else ($premium_usage | add // 0) end),
     cost_usd: (if ($costs | length) == 0 then null else ($costs | add) end),
-    route: any($tools[]; (. | skill_read("route")) or (. | skill_call("route")) or (. | skill_bash("route"))),
-    protocol_reads: ([$tools[] | select(protocol_read)] | length),
-    guide_reads: 0,
-    poteto: any($tools[]; (. | skill_read("poteto-mode")) or (. | skill_call("poteto-mode")) or (. | skill_bash("poteto-mode"))),
+    route: any($loaded[]; . == "route"),
+    verify: any($loaded[]; . == "verify"),
+    poteto: any($loaded[]; . == "poteto-mode" or startswith("playbooks/")),
+    skill_loads: ($non_route | length),
+    skills_used: ($non_route | unique | sort),
     subagents: ([ $tools[] | select((.toolName | tostring) | test("^(Agent|Task|subagent)$"; "i")) ] | length),
-    stop_blocks: stop_blocks,
     error: (if $timed_out == 1 then null else
       first(range(0; $rounds | length) as $i | round_error($i; $rounds[$i])) // null end)
   }

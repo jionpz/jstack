@@ -24,7 +24,7 @@ JStack 不再安装任何每轮运行期 Hook 或 Pi/OMP 扩展（[ADR-0019](adr
 ## 五端注意事项
 
 1. **Cursor**：`pstack` 经 `patches/pstack-cursor/rules.tsv` 转换为 Cursor 原生树（`plugins/pstack-cursor`，`is_background: true`、去除非 Cursor adapter 提示）；`./jstack install-cursor` 采用普通目录复制以兼容 Cursor 本地加载器。
-2. **Codex**：若仓库存在 `AGENTS.override.md`，Codex 会优先读取它；安装器和 `doctor` 会提示人工核对入口指令。
+2. **Codex**：若仓库存在 `AGENTS.override.md`，Codex 会优先读取它；安装器和 `doctor` 会提示人工核对入口指令。`spec` 中 6 个带 `allow_implicit_invocation: false` 的技能（`grill-with-docs`、`to-spec`、`to-tickets`、`wayfinder`、`handoff`、`setup-matt-pocock-skills`）不会出现在 Codex 自动目录中，但软链和正文仍位于 `.agents/skills/` 与 `.jstack/vendor/`，由 `route` 指引按路径直接读取。
 3. **OMP**：发布分级为尽力而为（未通过完整模型烟测），保留插件安装、项目投影与 `doctor` 检查。
 4. **OpenCode 2**：仅提供项目级技能与 `AGENTS.md` 入口，不改动 `opencode.json`，也不自动注册子代理或放宽权限。
 5. **独立验收降级**：在缺少原生子代理委派能力（或未装 Pi subagents）的环境中，`flow:verify` 允许直接执行真实表面验收并标注 `direct`（绝不计作独立验证）。

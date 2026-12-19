@@ -154,11 +154,24 @@ smoke_codex() {
 	_smoke_check_project_skills Codex "$dir" ".agents/skills" || return 1
 	smoke_run "Codex skill catalog" "$dir/catalog.json" env -i PATH="$PATH" HOME="$home" CODEX_HOME="$home/.codex" \
 		bash -c 'cd "$1" && exec codex debug prompt-input' _ "$dir" || return 1
-	jq -er '.[] | select(.role=="developer") | .content[]?.text // empty' "$dir/catalog.json" |
-		awk -F'`' -v path="$dir/.agents/skills" '$4 == path {root=$2} root && /^- (flow:)?route: / && index($0, "(file: " root "/route/SKILL.md)") {ok=1} END {exit !ok}' ||
-		{ say "✗ Codex 未发现项目 route"; return 1; }
+	local missing
+	missing=$(jq -er '.[] | select(.role=="developer") | .content[]?.text // empty' "$dir/catalog.json" |
+		awk -F'`' -v path="$dir/.agents/skills" -v want="route verify archive poteto-mode interrogate tdd blast-radius why how figure-it-out grilling domain-modeling" '
+			BEGIN { n = split(want, w, " ") }
+			$4 == path { root = $2 }
+			root {
+				for (i = 1; i <= n; i++) {
+					s = w[i]
+					if (index($0, "(file: " root "/" s "/SKILL.md)") && ($0 ~ ("^- ([a-z-]+:)?" s ":"))) seen[s] = 1
+				}
+			}
+			END {
+				for (i = 1; i <= n; i++) if (!seen[w[i]]) out = (out ? out " " : "") w[i]
+				if (out) { print out; exit 1 }
+			}') ||
+		{ say "✗ Codex 未发现项目精选技能：${missing:-route}"; return 1; }
 	grep -qxF 'name = "poteto-agent"' "$dir/.codex/agents/poteto-agent.toml" || { say "✗ Codex 缺少 poteto-agent 定义"; return 1; }
-	say "✓ Codex: 已发现项目精选技能，poteto-agent 定义存在"
+	say "✓ Codex: 已发现 12 个隐式可见项目精选技能（另 6 个显式调用 spec 技能已链入磁盘），poteto-agent 定义存在"
 }
 
 smoke_claude_code() {

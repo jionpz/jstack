@@ -120,9 +120,17 @@ def delta(vals):
     return s
 def tok(r, pat=None): return sum((v.get("inputTokens",0) or 0)+(v.get("outputTokens",0) or 0)+(v.get("cacheReadInputTokens",0) or 0)+(v.get("cacheCreationInputTokens",0) or 0) for k,v in (r.get("modelUsage") or {}).items() if pat is None or pat.search(k))
 rpath = lambda t: str((t.get("input") or {}).get("file_path") or (t.get("input") or {}).get("path") or "")
-is_sk = lambda t, n: t.get("name") == "Skill" and str((t.get("input") or {}).get("skill") or "").endswith(n)
-is_pr = lambda t: t.get("name") == "Read" and (bool(re.search(r"(^|/)protocols/[a-z0-9-]+\.md$", rpath(t))) or (bool(re.search(r"(^|/)skills/.+/(SKILL|stages|reference)\.md$", rpath(t))) and not re.search(r"(^|/)route/SKILL\.md$", rpath(t))))
-sb = sum(1 for r in rounds for e in r if e.get("type") == "user" for b in ((e.get("message") or {}).get("content") if isinstance((e.get("message") or {}).get("content"), list) else [(e.get("message") or {}).get("content")]) if isinstance(b, dict) and b.get("type") == "text" and isinstance(b.get("text"), str) and b["text"].startswith("Stop hook feedback:"))
+def skill_target(t):
+    if t.get("name") == "Skill":
+        s = str((t.get("input") or {}).get("skill") or "").strip().split(":")[-1]
+        return s or None
+    if t.get("name") == "Read":
+        rp = rpath(t)
+        if m := re.search(r"(?:^|/)playbooks/([a-z0-9-]+)\.md$", rp): return f"playbooks/{m.group(1)}"
+        if m := re.search(r"(?:^|/)([a-z0-9-]+)/SKILL\.md$", rp): return m.group(1)
+    return None
+loaded = [s for t in tools if (s := skill_target(t))]
+non_route = [s for s in loaded if s != "route"]
 err = None
 if int(to) != 1:
     for i, r in enumerate(res):
@@ -135,9 +143,10 @@ rec = {"run_id": run_id, "date": date, "commit": commit, "harness": "claude", "p
        "rounds": len(rounds), "nudges": int(nudges), "turns": sum((r or {}).get("num_turns", 0) or 0 for r in res), "wall_s": int(wall),
        "tokens": delta([tok(r) for r in res if r is not None]), "premium_tokens": delta([tok(r, prem_re) for r in res if r is not None]),
        "cost_usd": round(delta([(r.get("total_cost_usd") or 0) for r in res if r is not None]), 6),
-       "route": any(is_sk(t, "route") or (t.get("name") == "Read" and re.search(r"(^|/)route/SKILL\.md$", rpath(t))) for t in tools),
-       "protocol_reads": sum(1 for t in tools if is_pr(t)), "guide_reads": 0, "poteto": any(is_sk(t, "poteto-mode") or (t.get("name") == "Read" and rpath(t).endswith("poteto-mode/SKILL.md")) for t in tools),
-       "subagents": sum(1 for t in tools if t.get("name") in ("Agent", "Task")), "stop_blocks": sb, "error": err}
+       "route": "route" in loaded, "verify": "verify" in loaded,
+       "poteto": "poteto-mode" in loaded or any(s.startswith("playbooks/") for s in loaded),
+       "skill_loads": len(non_route), "skills_used": sorted(set(non_route)),
+       "subagents": sum(1 for t in tools if t.get("name") in ("Agent", "Task")), "error": err}
 if (att := json.loads(att_s)) is not None: rec["attention"] = att
 if att_err: rec["error"] = att_err
 print(json.dumps(rec, ensure_ascii=False))
@@ -155,14 +164,14 @@ avg = lambda rs, k: round((sum(r.get(k) or 0 for r in rs) / len(rs)) * 10) / 10
 frac = lambda rs, k: f"{sum(1 for r in rs if r.get(k))}/{len(rs)}"
 def sumf(rs, k, d=None): vals = [r.get(k, d) for r in rs if r.get(k, d) is not None]; return "未知" if not vals else sum(vals)
 def row(rs, name):
-    return f"| {name} | {gn(rs)} | {frac(rs,'pass')} | {avg(rs,'nudges')} | {avg(rs,'turns')} | {avg(rs,'wall_s')} | {sumf(rs,'tokens')} | {sumf(rs,'premium_tokens')} | {frac(rs,'route')} | {avg(rs,'protocol_reads')} | {avg(rs,'guide_reads')} | {frac(rs,'poteto')} | {avg(rs,'subagents')} | {sumf(rs,'stop_blocks',0)} | {','.join(sorted({r.get('gates') or 'off' for r in rs}))} |"
+    return f"| {name} | {gn(rs)} | {frac(rs,'pass')} | {avg(rs,'nudges')} | {avg(rs,'turns')} | {avg(rs,'wall_s')} | {sumf(rs,'tokens')} | {sumf(rs,'premium_tokens')} | {frac(rs,'route')} | {frac(rs,'verify')} | {frac(rs,'poteto')} | {avg(rs,'skill_loads')} | {avg(rs,'subagents')} | {','.join(sorted({r.get('gates') or 'off' for r in rs}))} |"
 uniq = lambda k, d=None: ", ".join(sorted({str(r.get(k) if r.get(k) is not None else d) for r in rows if (r.get(k) if d is None else True) and r.get(k, d) is not None}))
 hs, ps, ts, ms = uniq("harness", "claude"), uniq("provider"), uniq("thinking"), uniq("model")
 errs = [f"{r['task']} [{grp(r)} #{r['sample']}]：{r['error']}" for r in rows if r.get("error") is not None]
 lines = [f"## {run_id}", "", f"- commit: `{commit}`", f"- harness: {hs}", f"- provider: {ps or '—'}", f"- thinking: {ts or '—'}", f"- model: {ms or '未知'}", f"- 组: {', '.join(sorted({grp(r) for r in rows}))}", f"- 样本: {len(rows)}（每个任务 {samples} 个 × {len({grp(r) for r in rows})} 组）", f"- max-nudges: {max_nudges}"]
 if hs == "pi": lines.append("- 说明: Pi 单轮运行，nudges 固定 0")
 if errs: lines.append("- 出错样本: " + "；".join(errs))
-lines += ["", "| 任务 | 组 | 通过 | 平均催促 | 平均 turns | 平均耗时 (s) | tokens | premium tokens | route | 平均协议读 | 平均方法页读 | poteto | 平均子 agent | Stop 拦截 | 门禁 |", "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
+lines += ["", "| 任务 | 组 | 通过 | 平均催促 | 平均 turns | 平均耗时 (s) | tokens | premium tokens | route | verify | poteto | 平均技能加载 | 平均子 agent | 门禁 |", "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
 by_tg, by_g = {}, {}
 for r in rows: by_tg.setdefault((r["task"], grp(r)), []).append(r); by_g.setdefault(grp(r), []).append(r)
 for k in sorted(by_tg, key=lambda k: (k[0], k[1] != "workflow", k[1])): lines.append(row(by_tg[k], k[0]))
@@ -181,23 +190,46 @@ PY
 
 record_fallback() {
 	jq -cn --arg run_id "$RUN_ID" --arg date "$RUN_DATE" --arg commit "$COMMIT" --arg task "$2" --arg harness "$HARNESS" --arg provider "$PROVIDER" --arg thinking "$THINKING" --arg model "$MODEL" --arg group "${10}" --arg gates "${11}" --argjson sample "$3" --argjson rounds "$4" --argjson pass "$5" --argjson timed_out "$6" --argjson nudges "$7" --argjson wall "$8" --arg error "$9" \
-		'{run_id:$run_id,date:$date,commit:$commit,harness:$harness,provider:(if $provider=="" then null else $provider end),thinking:(if $thinking=="" then null else $thinking end),model:(if $model=="" then null else $model end),task:$task,sample:$sample,group:$group,gates:$gates,pass:($pass==1),timed_out:($timed_out==1),rounds:$rounds,nudges:$nudges,turns:0,wall_s:$wall,tokens:null,premium_tokens:null,cost_usd:null,route:false,protocol_reads:0,guide_reads:0,poteto:false,subagents:0,stop_blocks:0,error:$error}' >"$1"
+		'{run_id:$run_id,date:$date,commit:$commit,harness:$harness,provider:(if $provider=="" then null else $provider end),thinking:(if $thinking=="" then null else $thinking end),model:(if $model=="" then null else $model end),task:$task,sample:$sample,group:$group,gates:$gates,pass:($pass==1),timed_out:($timed_out==1),rounds:$rounds,nudges:$nudges,turns:0,wall_s:$wall,tokens:null,premium_tokens:null,cost_usd:null,route:false,verify:false,poteto:false,skill_loads:0,skills_used:[],subagents:0,error:$error}' >"$1"
+}
+
+curated_entries() {
+	python3 -IB - "$ROOT" "$@" <<'PY'
+import importlib.util, sys
+from pathlib import Path
+root, kind, plugins = Path(sys.argv[1]), sys.argv[2], sys.argv[3:]
+spec = importlib.util.spec_from_file_location("_jpi", root / "scripts/project-install.py")
+assert spec and spec.loader
+mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
+if kind == "agents":
+    for name in mod.AGENTS:
+        p = root / "plugins/pstack/agents" / f"{name}.md"
+        if not p.is_file(): raise SystemExit(f"missing agent: {p}")
+        print(p)
+else:
+    for plugin in plugins:
+        base = root / "plugins" / plugin / "skills"
+        for name in mod.ENTRY_SKILLS["full"].get(plugin, ()):
+            hits = [base / name] if (base / name / "SKILL.md").is_file() else [d for d in sorted(base.glob(f"*/{name}")) if (d / "SKILL.md").is_file()]
+            if not hits: raise SystemExit(f"missing curated skill: {plugin}:{name}")
+            print(hits[0])
+PY
 }
 
 run_sample() {
 	local task=$1 n=$2 group=$3 gates dir="$RUN_DIR/$1-$2-$3" work base start round=1 nudges=0 pass=0 timed_out=0 sid= msg rcs= rc=0 state_dir=
-	local ctx= check_ok=0 round_ok=0 f pi_args claude_args record_ok=0 task_dir="$TASKS_DIR/$1" attention_file= attention=null attention_error= reply="$NUDGE" checkpoint=null first_answer= first_check=null check_before_reply=false replied=false aux
+	local ctx= check_ok=0 round_ok=0 f pi_args claude_args record_ok=0 task_dir="$TASKS_DIR/$1" attention_file= attention=null attention_error= reply="$NUDGE" checkpoint=null first_answer= first_check=null check_before_reply=false replied=false aux skill_list= agent_list=
 	gates=$([ "$group" != workflow ] && echo off || echo route)
 	mkdir -p "$dir"; work=$(prepare_workdir "$task" "$group") || { say "✗ $task [$group] #${n}：准备工作目录失败"; return 1; }
 	aux=$(dirname "$work"); state_dir="$aux/gates"; mkdir -p "$aux/bin" "$aux/gh" "$aux/claude-config"
 	printf '#!/bin/sh\necho "gbrain: jstack eval 沙箱里不可用" >&2\nexit 1\n' >"$aux/bin/gbrain"; chmod +x "$aux/bin/gbrain"
 	jq '{env: (.env // {})}' "$HOME/.claude/settings.json" >"$aux/claude-config/settings.json" 2>/dev/null || printf '{}\n' >"$aux/claude-config/settings.json"
 	if [ "$group" = skills ] && [ "$HARNESS" = claude ]; then
-		mkdir "$aux/claude-config/skills" || return 1
-		for f in "$ROOT"/plugins/{pstack,spec}/skills/{*,*/*}/SKILL.md; do
-			[ -f "$f" ] || continue; f=${f%/SKILL.md}
-			ln -s "$f" "$aux/claude-config/skills/${f##*/}" || return 1
-		done
+		mkdir "$aux/claude-config/skills" "$aux/claude-config/agents" || return 1
+		skill_list=$(curated_entries skills pstack spec) || return 1
+		while IFS= read -r f; do [ -n "$f" ] && { ln -s "$f" "$aux/claude-config/skills/${f##*/}" || return 1; }; done <<<"$skill_list"
+		agent_list=$(curated_entries agents) || return 1
+		while IFS= read -r f; do [ -n "$f" ] && { ln -s "$f" "$aux/claude-config/agents/${f##*/}" || return 1; }; done <<<"$agent_list"
 	fi
 	SAMPLE_ENV=(PATH="$aux/bin:$PATH" GH_CONFIG_DIR="$aux/gh" CLAUDE_CONFIG_DIR="$aux/claude-config")
 	base=$(git -C "$work" rev-parse HEAD); msg=$(cat "$task_dir/prompt.md")
@@ -208,8 +240,13 @@ run_sample() {
 		rc=0
 		if [ "$HARNESS" = pi ]; then
 			pi_args=(-p --mode json --no-session --no-mcp --no-extensions --no-skills --no-prompt-templates --no-context-files --no-approve)
-			[ "$group" = control ] || pi_args+=(--skill "$ROOT/plugins/pstack/skills" --skill "$ROOT/plugins/spec/skills")
-			[ "$group" != workflow ] || pi_args+=(--skill "$ROOT/plugins/flow/skills")
+			if [ "$group" = skills ]; then
+				skill_list=$(curated_entries skills pstack spec) || return 1
+				while IFS= read -r f; do [ -n "$f" ] && pi_args+=(--skill "$f"); done <<<"$skill_list"
+			elif [ "$group" = workflow ]; then
+				skill_list=$(curated_entries skills pstack spec flow) || return 1
+				while IFS= read -r f; do [ -n "$f" ] && pi_args+=(--skill "$f"); done <<<"$skill_list"
+			fi
 			[ -z "$PROVIDER" ] || pi_args+=(--provider "$PROVIDER"); pi_args+=(--model "$MODEL"); [ -z "$THINKING" ] || pi_args+=(--thinking "$THINKING")
 			[ -z "$ctx" ] || pi_args+=(--append-system-prompt "$ctx"); pi_args+=(-- "$msg")
 			run_agent "$work" "$dir/round-$round.jsonl" "$dir/round-$round.err" "$dir/timed-out" "$state_dir" pi "${pi_args[@]}" || rc=$?
@@ -260,7 +297,7 @@ run_sample() {
 		build_claude_record "$dir/rounds.jsonl" "$RUN_ID" "$RUN_DATE" "$COMMIT" "$task" "$n" "$group" "$gates" "$pass" "$timed_out" "$nudges" "$(($(date +%s) - start))" "$rcs" "$PREMIUM" "$attention" "$attention_error" >"$dir/record.json" && record_ok=1 || true
 	fi
 	[ "$record_ok" = 1 ] || { say "  $task [$group] #$n 的记录解析失败，写回退记录；原始事件在 $dir/rounds.jsonl"; record_fallback "$dir/record.json" "$task" "$n" "$round" 0 "$timed_out" "$nudges" "$(($(date +%s) - start))" "记录解析失败，见 rounds.jsonl" "$group" "$gates"; }
-	say "$([ "$pass" = 1 ] && echo ✓ || echo ✗) $task [$group] #${n}：$([ "$pass" = 1 ] && echo 通过 || echo 未通过)，$round 轮，催促 $nudges 次，门禁拦截 $(jq -r '.stop_blocks // 0' "$dir/record.json") 次，$(jq -r .wall_s "$dir/record.json") 秒$([ "$timed_out" = 1 ] && echo "，超时")"
+	say "$([ "$pass" = 1 ] && echo ✓ || echo ✗) $task [$group] #${n}：$([ "$pass" = 1 ] && echo 通过 || echo 未通过)，$round 轮，催促 $nudges 次，技能加载 $(jq -r '.skill_loads // 0' "$dir/record.json") 次，子 agent $(jq -r '.subagents // 0' "$dir/record.json") 次，$(jq -r .wall_s "$dir/record.json") 秒$([ "$timed_out" = 1 ] && echo "，超时")"
 }
 
 cmd_run() {
