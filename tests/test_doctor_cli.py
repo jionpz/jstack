@@ -319,8 +319,10 @@ except mod.TerminatedError: sys.exit(143)
         self.assertTrue(any(d["code"] == "DUPLICATE_USER_PROJECT_WIRING" and d["harness"] == "cursor" for d in dup_st["diagnostics"]))
         self.assertTrue((c_loc / "plugin.json").is_file())
 
-        # Unhydrated CAS vendor reports status=unhydrated and exit code 1
+        # Unhydrated CAS vendor reports status=unhydrated, 0 visible skills, and exit code 1
         shutil.rmtree(r / ".jstack/vendor")
         unh = run_cmd([str(JSTACK), "doctor", "--structured", "--repo", str(r)], env=self.iso.env())
         self.assertEqual(unh.returncode, 1)
-        self.assertTrue(any(d["status"] == "unhydrated" for d in json.loads(unh.stdout)["diagnostics"]))
+        unh_doc = json.loads(unh.stdout)
+        self.assertTrue(any(d["status"] == "unhydrated" for d in unh_doc["diagnostics"]))
+        self.assertTrue(all(h["catalog_visible_skills"] == 0 and h["explicit_only_skills"] == 0 for h in unh_doc["harnesses"]))

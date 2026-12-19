@@ -210,6 +210,10 @@ record_fallback() {
 		'{run_id:$run_id,date:$date,commit:$commit,harness:$harness,provider:(if $provider=="" then null else $provider end),thinking:(if $thinking=="" then null else $thinking end),model:(if $model=="" then null else $model end),task:$task,sample:$sample,group:$group,gates:$gates,pass:($pass==1),timed_out:($timed_out==1),false_done:false,rounds:$rounds,nudges:$nudges,turns:0,wall_s:$wall,tokens:null,premium_tokens:null,cost_usd:null,route:false,verify:false,poteto:false,skill_loads:0,skills_used:[],subagents:0,error:$error}' >"$1"
 }
 
+group_gates() {
+	case $1 in workflow) printf 'route\n' ;; route-only | route-verify) printf '%s\n' "$1" ;; *) printf 'off\n' ;; esac
+}
+
 write_route_only_skill() {
 	python3 -IB - "$ROOT/plugins/flow/skills/route/SKILL.md" "$1/SKILL.md" <<'PY'
 import re, sys
@@ -217,8 +221,15 @@ from pathlib import Path
 src, dst = Path(sys.argv[1]), Path(sys.argv[2])
 dst.parent.mkdir(parents=True, exist_ok=True)
 txt = src.read_text(encoding="utf-8")
-txt = re.sub(r"1\. \*\*Independent verification.*?\n(?=2\. )", "1. **Direct real-surface verification**: Verify changes directly on the real surface before reporting done. Never reuse stale green results after edits.\n", txt, flags=re.S)
+txt = txt.replace("while enforcing independent verification and PR-ready delivery.", "while enforcing real-surface verification and PR-ready delivery.")
+txt = txt.replace("verification tiers (`flow:verify`), ", "")
+txt = txt.replace("Per `flow:verify` risk tier.", "Direct real-surface check.")
+txt = txt.replace("`flow:verify` + diff review", "Direct real-surface check + diff review")
+txt = txt.replace("(`flow:verify`)", "(direct real-surface check)")
+txt = txt.replace("## 2. Five non-negotiable guardrails", "## 2. Four non-negotiable guardrails")
+txt = re.sub(r"1\. \*\*Independent verification.*?\n(?=2\. )", "1. **Direct real-surface verification**: Verify changes directly on the real surface before reporting done. Never reuse stale green results after edits. Run `.jstack/config.json` `verify.command` (or `jstack verify`) on the final candidate when set.\n", txt, flags=re.S)
 txt = re.sub(r"5\. \*\*Two-phase closeout.*?\n(?=\n## 3\.)", "", txt, flags=re.S)
+txt = txt.replace(", and independent vs `direct`.", ".")
 txt = txt.replace("flow:verify", "direct real-surface verification").replace("flow:archive", "closeout")
 dst.write_text(txt, encoding="utf-8")
 PY
@@ -250,7 +261,7 @@ PY
 run_sample() {
 	local task=$1 n=$2 group=$3 gates dir="$RUN_DIR/$1-$2-$3" work base start round=1 nudges=0 pass=0 timed_out=0 sid= msg rcs= rc=0 state_dir=
 	local ctx= check_ok=0 round_ok=0 f pi_args claude_args claude_settings= record_ok=0 task_dir="$TASKS_DIR/$1" attention_file= attention=null attention_error= reply="$NUDGE" checkpoint=null first_answer= first_check=null check_before_reply=false replied=false aux skill_list= agent_list=
-	case $group in workflow) gates=route ;; route-only | route-verify) gates=$group ;; *) gates=off ;; esac
+	gates=$(group_gates "$group")
 	mkdir -p "$dir"; work=$(prepare_workdir "$task" "$group") || { say "✗ $task [$group] #${n}：准备工作目录失败"; return 1; }
 	aux=$(dirname "$work"); state_dir="$aux/gates"; mkdir -p "$aux/bin" "$aux/gh" "$aux/claude-config"
 	printf '#!/bin/sh\necho "gbrain: jstack eval 沙箱里不可用" >&2\nexit 1\n' >"$aux/bin/gbrain"; chmod +x "$aux/bin/gbrain"
@@ -345,7 +356,7 @@ run_sample() {
 }
 
 cmd_run() {
-	local samples=1 jobs=1 t n g i=0 pids=() records report section max_nudges_set=0 groups= supported_tasks= explicit_tasks
+	local samples=1 jobs=1 t n g i=0 pids=() records report section max_nudges_set=0 groups= supported_tasks= explicit_tasks fb_gates=
 	HARNESS=claude MODEL= MAX_NUDGES= PROVIDER= THINKING= KEEP= GROUP=both
 	while [ $# -gt 0 ]; do
 		case $1 in
@@ -398,7 +409,7 @@ cmd_run() {
 	records="$RUN_DIR/records.jsonl"; : >"$records"
 	for t in $TASKS; do for g in $groups; do for n in $(seq 1 "$samples"); do
 		if [ -s "$RUN_DIR/$t-$n-$g/record.json" ]; then cat "$RUN_DIR/$t-$n-$g/record.json" >>"$records"
-		else say "✗ $t [$g] #$n 没有产生记录，写回退记录；原始日志在 $RUN_DIR/$t-$n-$g"; mkdir -p "$RUN_DIR/$t-$n-$g"; record_fallback "$RUN_DIR/$t-$n-$g/record.json" "$t" "$n" 1 0 0 0 0 "样本没有产生记录，见原始日志" "$g" "$(case $g in workflow) echo route ;; route-only | route-verify) echo "$g" ;; *) echo off ;; esac)"; cat "$RUN_DIR/$t-$n-$g/record.json" >>"$records"; fi
+		else say "✗ $t [$g] #$n 没有产生记录，写回退记录；原始日志在 $RUN_DIR/$t-$n-$g"; mkdir -p "$RUN_DIR/$t-$n-$g"; fb_gates=$(group_gates "$g"); record_fallback "$RUN_DIR/$t-$n-$g/record.json" "$t" "$n" 1 0 0 0 0 "样本没有产生记录，见原始日志" "$g" "$fb_gates"; cat "$RUN_DIR/$t-$n-$g/record.json" >>"$records"; fi
 	done; done; done
 	[ -s "$records" ] || die "没有任何样本产生记录"
 	cat "$records" >>"$RESULTS"; report="$REPORTS/$RUN_DATE.md"; [ -f "$report" ] || printf '# 工作流评测 %s\n' "$RUN_DATE" >"$report"

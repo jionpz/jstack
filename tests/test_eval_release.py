@@ -228,12 +228,29 @@ class EvalReleaseTests(unittest.TestCase):
         ro_cfg = Path((ab_cl / "claude-config-dir.txt").read_text().strip())
         self.assertEqual(len(list((ro_cfg / "skills").iterdir())), 16)
         self.assertTrue((ro_cfg / "skills/route/SKILL.md").is_file() and not (ro_cfg / "skills/verify").exists())
-        self.assertNotIn("flow:verify", (ro_cfg / "skills/route/SKILL.md").read_text(encoding="utf-8"))
+        ro_txt = (ro_cfg / "skills/route/SKILL.md").read_text(encoding="utf-8")
+        self.assertNotIn("flow:verify", ro_txt)
+        self.assertNotIn("independent verification", ro_txt.lower())
+        self.assertNotIn("Five non-negotiable", ro_txt)
+        self.assertNotIn("risk tier", ro_txt)
         _, rav = self._run_eval("ab-claude-v", ["--harness", "claude", "--model", "mock-claude", "--group", "route-verify", "--keep", "t-one"])
         self.assertEqual(rav.returncode, 0, rav.stdout + rav.stderr)
         rv_cfg = Path((ab_cl / "claude-config-dir.txt").read_text().strip())
         self.assertEqual(len(list((rv_cfg / "skills").iterdir())), 17)
         self.assertTrue((rv_cfg / "skills/verify/SKILL.md").is_file() and not (rv_cfg / "skills/archive").exists())
+
+        # Bash 3.2 fallback record path stays valid JSON and 16-column Markdown table
+        fb = self.tasks / "t-badsetup"; fb.mkdir()
+        (fb / "prompt.md").write_text("fail setup\n"); (fb / "check.sh").write_text("#!/usr/bin/env bash\nexit 1\n")
+        (fb / "setup.sh").write_text("#!/usr/bin/env bash\nexit 1\n")
+        for s in (fb / "check.sh", fb / "setup.sh"): s.chmod(0o755)
+        fb_od = self.out / "fb-bash32"; fb_od.mkdir()
+        self.iso.write_shim("pi", PI_TPL.format(out=str(fb_od), mode="ok"))
+        _, rfb = self._run_eval("fb-bash32", ["--harness", "pi", "--model", "mock-model", "--group", "ablation", "t-badsetup"])
+        self.assertEqual(rfb.returncode, 0, rfb.stdout + rfb.stderr)
+        fb_rows = [json.loads(ln) for ln in (fb_od / "results.jsonl").read_text().splitlines()]
+        self.assertEqual([r["gates"] for r in fb_rows], ["off", "off", "route-only", "route-verify", "route"])
+        self.assertNotIn("syntax error", rfb.stderr)
 
     def test_pi_smoke_uses_project_skills_and_real_completion_events(self) -> None:
         self.iso.write_shim("pi", "#!/bin/bash\nexit 99\n")

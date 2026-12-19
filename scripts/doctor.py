@@ -134,8 +134,9 @@ def _harness_capabilities(repo: Path, lock_doc: dict[str, object], pi_mod, home:
         skill_recs = [p for p in (recs or []) if isinstance(p, str) and p.startswith(sdir)]
         cli_ok = bool(shutil.which(cli_map[h]) or (h == "cursor" and Path("/Applications/Cursor.app").is_dir()))
         sub_ok = False if h == "opencode" else (_pi_has_subagents(repo, home) if h == "pi" else True)
-        exp_n = sum(1 for rel in skill_recs if _skill_explicit_only(repo / rel, h))
-        vis_n = max(0, len(skill_recs) - exp_n)
+        existing_skills = [rel for rel in skill_recs if (repo / rel / "SKILL.md").is_file()]
+        exp_n = sum(1 for rel in existing_skills if _skill_explicit_only(repo / rel, h))
+        vis_n = max(0, len(existing_skills) - exp_n)
         caps.append({"harness": h, "cli_present": cli_ok, "native_subagents": sub_ok, "linked_skills": len(skill_recs), "catalog_visible_skills": vis_n, "explicit_only_skills": exp_n})
         if not cli_ok:
             diags.append({"code": "HARNESS_CLI_MISSING", "severity": "warning", "harness": h, "capability_id": None, "path": None, "status": "missing", "configured": True, "runtime_verified": False, "message": f"{h} 已登记项目入口，但本机 PATH 未检测到 {cli_map[h]} CLI", "remediation": f"安装 {cli_map[h]} 或用 uninstall 卸载不需要的宿主入口"})
