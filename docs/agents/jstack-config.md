@@ -18,7 +18,7 @@
 | 仓库级 | `domain_docs.adr` / `adr_max` | `docs/adr` / 正整数 (`50`) | `flow:archive`、`jstack doctor` 活跃 ADR 水位检查 |
 | 仓库级 | `verify.command` / `timeout_s` | string \| null / 正数 (`600`) | 配合 `jstack verify` 与可选 `jstack pre-push` 执行 |
 | 仓库级 | `memory.gbrain` | boolean (`false`) | 覆盖用户级；显式为 `true` 时在归档期写回 gbrain |
-| 仓库级 | `capabilities.{skills,agents,mcp,settings}` | object / 数组 | 项目级自定义能力投影（由 `project-install.py` 与 `doctor` 校验） |
+| 仓库级 | `capabilities.{skills,agents,mcp,settings}` | object / 数组 | 项目级自定义能力投影（由 `project-install.py` 与 `doctor` 校验；`mcp`/`settings` 冻结为仅维护兼容，不新增扩展） |
 
 禁用键（出现即报错）：`models`、`providers`、`api_key`、`install`、`scope`。
 

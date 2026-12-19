@@ -39,7 +39,7 @@ Decide from the request and a quick code check; do not ask the user to size it. 
 | **Session resume / PR follow-up** | Resume prior trail → `playbooks/session-pickup.md`. Clear PR conflicts/threads/CI → `playbooks/babysit.md` (never auto-merge). | Re-verify inherited/updated candidate on real surface. |
 | **Contested / High-risk design** | Challenge diff against intent; `pstack:interrogate` for proof-by-run adversarial review (`pstack:swarm` only when requested). | Every finding fixed or disproved with run evidence. |
 
-Never use Matt's `implement`, `implement-spec`, or `ask-matt`. Prefer applicable project-local skills. If a skill is absent from the harness catalog (e.g. `--entry-mode minimal` or `allow_implicit_invocation: false`), non-invocable, or native skill loading is unavailable, read its `SKILL.md`/playbook directly under `.jstack/vendor/plugins/<plugin>/skills/` (for `spec`, under `engineering/` or `productivity/`).
+Never use Matt's `implement`, `implement-spec`, or `ask-matt`. Prefer applicable project-local skills. If a skill is absent from the harness catalog (e.g. `--entry-mode minimal`, `disable-model-invocation: true`, or `allow_implicit_invocation: false`), non-invocable, or native skill loading is unavailable, read its `SKILL.md`/playbook directly under `.jstack/vendor/plugins/<plugin>/skills/` (for `spec`, under `engineering/` or `productivity/`).
 
 ## 2. Five non-negotiable guardrails
 

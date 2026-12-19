@@ -21,7 +21,7 @@ JStack 是一套面向五端宿主（Claude Code、Pi、OMP、Cursor、Codex）�
 ## 3. 项目级 CAS 只读水合（`--vendor-mode cas`）
 
 - 业务仓仅提交 `.jstack/lock.json` 与最小入口链接，插件正文按内容树哈希缓存于 `~/.cache/jstack/cas/`，水合到 `.jstack/vendor/` 时优先以 `0444`/`0555` 只读硬链落盘，并写入 `<git-common-dir>/info/exclude` 排除 Git 跟踪（兼容 `git worktree`，[ADR-0012](adr/0012-cas-hydration-replaces-committed-vendor.md)）。
-- 协作者冷克隆后运行 `./jstack hydrate` 恢复完整本地环境；支持受管自定义 `capabilities`（项目级 skill/agent/MCP/非敏感 settings）投影与 `./jstack doctor --structured` 离线诊断。
+- 协作者冷克隆后运行 `./jstack hydrate` 恢复完整本地环境；支持受管自定义 `capabilities`（项目级 skill/agent/MCP/非敏感 settings）投影与 `./jstack doctor --structured` 离线宿主能力诊断。其中 `capabilities.mcp` 与 `capabilities.settings` 冻结为仅维护现有兼容，不继续扩张为通用 harness 配置管理器。
 
 ## 4. 轻量可选验证与 `pre-push` 防线
 

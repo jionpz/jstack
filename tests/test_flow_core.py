@@ -206,9 +206,10 @@ class FlowCoreTests(unittest.TestCase):
         verify_txt = (FLOW_BUILT / "skills/verify/SKILL.md").read_text(encoding="utf-8")
         archive_txt = (FLOW_BUILT / "skills/archive/SKILL.md").read_text(encoding="utf-8")
         self.assertNotIn("XS / Clear S", route_txt)
-        for token in ("Precedence", "flow:verify", "pstack:architect", "playbooks/perf-issue.md", "allow_implicit_invocation"):
+        for token in ("Precedence", "flow:verify", "pstack:architect", "playbooks/perf-issue.md", "disable-model-invocation", "allow_implicit_invocation"):
             self.assertIn(token, route_txt)
         self.assertIn("single source of truth", verify_txt)
+        self.assertIn("distinct proof duties", verify_txt)
         self.assertIn("before final verification", archive_txt)
         self.assertIn("without explicit user approval", archive_txt)
 

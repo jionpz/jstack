@@ -11,8 +11,8 @@ Verify the actual candidate against the acceptance criteria on its real surface 
 1. **Pin the exact candidate**: Record `base`, `HEAD`, and any working-tree edits so the full change is checked, not just the last commit.
 2. **Choose independence by risk**:
    - **XS** (1 module, `<= 3` files, no boundary changes): verify directly on the real surface.
-   - **S / M** (any non-XS change, any boundary-touching change, or a clear local XS/S sub-ticket in an epic): 1 fresh-context independent verifier.
-   - **L / XL** (or high-risk contract, interface, schema, migration, or auth/permission change): 2 independent fresh-context verifiers blinded to author results and to each other.
+   - **S / M** (ordinary feature, bug fix, boundary-touching change, or a clear local XS/S sub-ticket in an epic): 1 fresh-context independent verifier; for cross-module changes, include combined/integration verification across shared interfaces.
+   - **L / XL** (or high-risk contract, interface, schema, data migration, or auth/permission change): 2 independent fresh-context verifiers blinded to author results and to each other, assigned **distinct proof duties** (e.g., primary acceptance & regression vs contract/boundary/failure-mode falsification) instead of duplicating the exact same pass.
    - **Boundary paths** (always at least 1 independent verifier): `.jstack/`, `.github/`, `openapi.*`, `api`, `public`, `schema(s)`, `hooks`, or `permissions`.
 3. **Blind the brief**: Give each verifier ONLY the original task/ticket, acceptance criteria, `base..HEAD` diff or worktree path, commands to run it, and repo constraints. Omit author reasoning, author test results, expected verdict, and any other verifier's report.
 4. **Falsify on the real surface**: Drive the real CLI/API/UI to try to break each criterion. Leave the candidate unchanged. Return candidate SHA, context/model used, exact commands/actions, observed output, and verdict (`pass`, `fail`, or `blocked`).
