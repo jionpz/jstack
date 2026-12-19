@@ -1,6 +1,6 @@
 ---
 name: archive
-description: "Two-phase closeout for jstack tasks. Before merge: update GLOSSARY.md and ADRs, optionally write back to gbrain, and route durable lessons. After merge: close tickets with evidence and prune clean merged worktrees using Git and forge state."
+description: "Two-phase closeout for jstack tasks. Before verification/PR-ready: check domain doc omissions; non-mutating pre-merge: optional gbrain write-back and lesson routing; after merge: close tickets with evidence and prune clean merged worktrees."
 disable-model-invocation: true
 ---
 
@@ -8,29 +8,32 @@ disable-model-invocation: true
 
 Close out work in two parts split by merge. Check merge state directly from the forge (`gh pr view <n> --json state,mergedAt`) or Git—never from memory or a local pending ledger. A repository with no remote runs both parts together.
 
-- **Before merge** (sections 1, 2, 3): run once the change is PR-ready.
+- **Before final verification / PR-ready** (section 1): check for domain-doc or convention omissions *before* final verification so any tracked doc edits are covered by the verified candidate and CI (never mutate a verified PR-ready head without re-verifying).
+- **Pre-merge, non-mutating** (sections 2, 3): optional `gbrain` write-back and durable lesson drafting once the candidate is ready.
 - **After merge** (sections 4, 5): run only after confirming the PR is merged. Never merge a PR just to run this part.
 
 Skip sections that do not apply and note why in one line.
 
-## 1. Keep domain docs current (before merge)
+## 1. Check domain doc omissions (during work / before final verification)
 
-- New or changed domain term: update `domain_docs.glossary` (`GLOSSARY.md` by default), following `spec:domain-modeling`.
+Maintain domain docs inline as decisions settle (per `spec:domain-modeling`), then run a quick omission check before final verification:
+- New or changed domain term: update `domain_docs.glossary` (`GLOSSARY.md` by default).
 - Decision with lasting consequences: add the next-numbered ADR under `domain_docs.adr` (`docs/adr/NNNN-slug.md`). Keep individual files conflict-free across branches—never maintain a centralized `docs/adr/INDEX.md`. Archive superseded ADRs into `archive/` when `jstack doctor` flags the active watermark.
+- Project-specific durable convention: append to `<domain_docs.conventions>/<topic>.md` (`docs/agents/conventions/` by default) if that directory exists.
 - Record only what this task settled. Do not restate code or ticket prose.
 
-## 2. Optional gbrain write-back (before merge, opt-in)
+## 2. Optional gbrain write-back (pre-merge, opt-in)
 
 `memory.gbrain` defaults to `false` (`.jstack/config.json` overrides `~/.jstack/config.json`). Check status with `python3 -IB <archive_dir>/gbrain_sink.py status`.
 
 - **`false` or unset**: skip silently without calling gbrain MCP or dumping fallback pages.
 - **`true`**: overwrite `project/<id>/state` with current project cognition; write decisions to `project/<id>/decisions/<topic>`, project lessons to `project/<id>/lessons/<topic>`, and cross-project knowledge to `knowledge/<domain>/<topic>`. Keep task lists out of gbrain (they belong in the tracker). Use gbrain MCP tools or `python3 -IB <archive_dir>/gbrain_sink.py write --slug <slug> --stdin`. If the write fails when enabled, print the exact page text in the report instead of dropping it silently.
 
-## 3. Route durable lessons (before merge)
+## 3. Draft workflow-level lessons (pre-merge, non-mutating)
 
-For each durable correction, trap, or process improvement:
-- **Project-specific**: append to `<domain_docs.conventions>/<topic>.md` (`docs/agents/conventions/` by default) if that directory exists.
-- **Workflow-level** (`jstack` itself): search `gh issue list --repo jionpz/jstack --state open --search "<keywords>"` first; open a new issue only if uncovered (at most 3 per task). If `gh` is unavailable, print the issue text instead.
+For durable `jstack` workflow improvements discovered during the task:
+- **Default**: print a concise, sanitized issue draft in the finish report—**never auto-publish to `jionpz/jstack` from another repository** without explicit user approval (prevents leaking internal repo context).
+- **When explicitly authorized by the user**: search `gh issue list --repo jionpz/jstack --state open --search "<keywords>"` first and open a new issue only if uncovered (at most 3 per task).
 
 ## 4. Close tickets with evidence (after merge)
 

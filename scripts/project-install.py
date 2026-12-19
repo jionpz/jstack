@@ -41,7 +41,8 @@ ROUTE_INSTRUCTIONS = (
     "## JStack workflow\n\nFor code changes, reviews, debugging, or questions about this repository, "
     f"load its `route` skill first (or read `{ROUTE_SKILL}`), then use the installed `spec` and `pstack` skills directly. "
     "If `.jstack/vendor/` is missing, run `jstack hydrate`; without `jstack`, reproduce/inspect tests, make the minimal change, verify checks, and stop at PR-ready.\n\n"
-    "Skip routing for ordinary conversation or an explicit other workflow entry.\n"
+    "Skip routing for ordinary conversation or an explicit other workflow entry, while always keeping the repo delivery boundary: "
+    "verify on the real surface and never merge, enable auto-merge, or push to the default branch unless explicitly named in the current message.\n"
 ).encode("utf-8")
 ROUTE_BLOCK_START, ROUTE_BLOCK_END = b"<!-- BEGIN jstack:route -->", b"<!-- END jstack:route -->"
 ROUTE_MARKERS = re.compile(rb"^(?:\A\xef\xbb\xbf)?(?P<marker>" + ROUTE_BLOCK_START + rb"|" + ROUTE_BLOCK_END + rb")(?=\r?$)", re.MULTILINE)
