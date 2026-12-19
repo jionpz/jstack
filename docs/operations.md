@@ -24,11 +24,12 @@
 ./jstack eval --harness pi --provider "$PROVIDER" --model "$MODEL" --group all \
   xs-empty-message s-done-after-rm m-route-concurrent-add l-route-recurring
 
-# Claude Code 三组对照（含注意力协议题，省略 --provider）
-./jstack eval --harness claude --model "$MODEL" --group all \
+# Claude Code 五组消融（A control / B skills / C route-only / D route-verify / E workflow；含注意力协议题）
+./jstack eval --harness claude --model "$MODEL" --group ablation \
   xs-empty-message s-attention-pr-merge-boundary m-route-concurrent-add m-attention-ambiguous
 ```
 
+- `--group` 支持单组（`control`、`skills`、`route-only`、`route-verify`、`workflow`）或组合（`both`、`all`、`ablation`）；报告自动汇总通过率、误报完成（`false_done`）、`route`/`verify`/`poteto` 命中、技能加载次数与已用技能列表。
 - 评测记录写入 `~/.local/state/jstack/evals/results.jsonl`，Markdown 汇总表输出至 `~/.local/state/jstack/evals/reports/YYYY-MM-DD.md`。
 
 ## 正式发布、升级与回滚

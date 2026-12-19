@@ -93,8 +93,8 @@ class EvalReleaseTests(unittest.TestCase):
             self.assertIn(f, args)
         self.assertEqual(args.count("--skill"), 18); self.assertEqual(args.count("--model"), 1); self.assertNotIn("-e", args); self.assertEqual(args[-1], "do the thing")
         rec = json.loads((od / "results.jsonl").read_text(encoding="utf-8").splitlines()[0])
-        self.assertEqual((rec["harness"], rec["provider"], rec["thinking"], rec["pass"], rec["tokens"], rec["premium_tokens"], rec["cost_usd"], rec["route"], rec["verify"], rec["poteto"], rec["skill_loads"], rec["skills_used"], rec["gates"]),
-                         ("pi", "mock-provider", "high", True, 12, 0, 0.5, True, False, True, 1, ["poteto-mode"], "route"))
+        self.assertEqual((rec["harness"], rec["provider"], rec["thinking"], rec["pass"], rec["false_done"], rec["tokens"], rec["premium_tokens"], rec["cost_usd"], rec["route"], rec["verify"], rec["poteto"], rec["skill_loads"], rec["skills_used"], rec["gates"]),
+                         ("pi", "mock-provider", "high", True, False, 12, 0, 0.5, True, False, True, 1, ["poteto-mode"], "route"))
         self.assertNotIn("guide_reads", rec); self.assertNotIn("stop_blocks", rec)
 
         for mode, field, expected in [("no_usage", "tokens", None), ("no_end", "pass", False), ("error", "pass", False), ("exit", "pass", False)]:
@@ -104,6 +104,8 @@ class EvalReleaseTests(unittest.TestCase):
             self.assertEqual(r.returncode, 0)
             row = json.loads((d / "results.jsonl").read_text(encoding="utf-8").splitlines()[0])
             self.assertEqual(row[field], expected)
+            if mode in ("no_end", "error", "exit"):
+                self.assertFalse(row["false_done"])
 
         dt = self.out / "pi-timeout"; dt.mkdir()
         self.iso.write_shim("pi", PI_TPL.format(out=str(dt), mode="timeout"))
@@ -205,6 +207,33 @@ class EvalReleaseTests(unittest.TestCase):
                 self.assertFalse((cfg / "skills/architect").exists())
                 self.assertEqual({p.name for p in (cfg / "agents").iterdir()}, {"poteto-agent.md", "comment-sicko.md"})
                 self.assertTrue(json.loads(args[args.index("--settings") + 1])["disableAllHooks"])
+
+        # 5-group ablation (A/B/C/D/E) + false_done detection when check fails cleanly
+        ab_pi = self.out / "ab-pi"; ab_pi.mkdir()
+        self.iso.write_shim("pi", PI_TPL.format(out=str(ab_pi), mode="ok"))
+        _, rab = self._run_eval("ab-pi", ["--harness", "pi", "--model", "mock-model", "--group", "ablation", "--keep", "t-multi"])
+        self.assertEqual(rab.returncode, 0, rab.stdout + rab.stderr)
+        ab_rows = [json.loads(ln) for ln in (ab_pi / "results.jsonl").read_text().splitlines()]
+        self.assertEqual([r["group"] for r in ab_rows], ["control", "skills", "route-only", "route-verify", "workflow"])
+        self.assertTrue(all(r["false_done"] and not r["pass"] for r in ab_rows))
+        for label in ("对照", "仅技能", "路由", "路由+验收", "工作流", "误报完成", "已用技能"):
+            self.assertIn(label, rab.stdout)
+        ab_ro_skill = list(ab_pi.glob("scratch/*/t-multi-1-route-only"))[0]
+        self.assertTrue(ab_ro_skill.is_dir())
+
+        ab_cl = self.out / "ab-claude"; ab_cl.mkdir()
+        self.iso.write_shim("claude", CLAUDE_TPL.format(out=str(ab_cl), mode="ok"))
+        _, rac = self._run_eval("ab-claude", ["--harness", "claude", "--model", "mock-claude", "--group", "route-only", "--keep", "t-one"])
+        self.assertEqual(rac.returncode, 0, rac.stdout + rac.stderr)
+        ro_cfg = Path((ab_cl / "claude-config-dir.txt").read_text().strip())
+        self.assertEqual(len(list((ro_cfg / "skills").iterdir())), 16)
+        self.assertTrue((ro_cfg / "skills/route/SKILL.md").is_file() and not (ro_cfg / "skills/verify").exists())
+        self.assertNotIn("flow:verify", (ro_cfg / "skills/route/SKILL.md").read_text(encoding="utf-8"))
+        _, rav = self._run_eval("ab-claude-v", ["--harness", "claude", "--model", "mock-claude", "--group", "route-verify", "--keep", "t-one"])
+        self.assertEqual(rav.returncode, 0, rav.stdout + rav.stderr)
+        rv_cfg = Path((ab_cl / "claude-config-dir.txt").read_text().strip())
+        self.assertEqual(len(list((rv_cfg / "skills").iterdir())), 17)
+        self.assertTrue((rv_cfg / "skills/verify/SKILL.md").is_file() and not (rv_cfg / "skills/archive").exists())
 
     def test_pi_smoke_uses_project_skills_and_real_completion_events(self) -> None:
         self.iso.write_shim("pi", "#!/bin/bash\nexit 99\n")

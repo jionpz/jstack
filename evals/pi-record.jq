@@ -53,6 +53,8 @@ def round_error($i; $r):
 | ([ $rounds[] | .[] | select(.type == "tool_execution_start") ]) as $tools
 | ([ $tools[] | skill_target ]) as $loaded
 | ([ $loaded[] | select(. != "route") ]) as $non_route
+| (if $timed_out == 1 then null else
+    first(range(0; $rounds | length) as $i | round_error($i; $rounds[$i])) // null end) as $err
 | {
     run_id: $run_id, date: $date, commit: $commit,
     harness: $harness,
@@ -61,6 +63,7 @@ def round_error($i; $r):
     model: ($rounds[-1] | last_model),
     task: $task, sample: $sample, group: $group, gates: $gates,
     pass: ($pass == 1), timed_out: ($timed_out == 1),
+    false_done: (($pass != 1) and ($timed_out != 1) and ($err == null)),
     rounds: ($rounds | length), nudges: $nudges,
     turns: (([ $rounds[] | [ .[] | select(.type == "turn_end") ] | length ] | add // 0) as $t
       | if $t == 0 then ([ $rounds[][] | select(.type == "message_end" and (.message.role // "") == "assistant") ] | length) else $t end),
@@ -74,6 +77,5 @@ def round_error($i; $r):
     skill_loads: ($non_route | length),
     skills_used: ($non_route | unique | sort),
     subagents: ([ $tools[] | select((.toolName | tostring) | test("^(Agent|Task|subagent)$"; "i")) ] | length),
-    error: (if $timed_out == 1 then null else
-      first(range(0; $rounds | length) as $i | round_error($i; $rounds[$i])) // null end)
+    error: $err
   }
