@@ -95,7 +95,11 @@ class InstallAndCasTests(unittest.TestCase):
             self.assertTrue((app / ".agents/skills/route/SKILL.md").is_file())
             self.assertEqual(config.read_bytes(), original)
         lock = json.loads((app / ".jstack/lock.json").read_text())
-        self.assertEqual(set(lock["harnesses"]["opencode"]["records"]), {"AGENTS.md", ".agents/skills/route"})
+        op_recs = set(lock["harnesses"]["opencode"]["records"])
+        self.assertEqual(lock["entry_mode"], "full")
+        self.assertEqual(len(op_recs), 19)
+        self.assertTrue({"AGENTS.md", ".agents/skills/route", ".agents/skills/poteto-mode"} <= op_recs)
+        self.assertTrue(all(p == "AGENTS.md" or p.startswith(".agents/skills/") for p in op_recs))
         result = self._run_js("uninstall", "--scope", "project", "--harnesses", "opencode", "--repo", str(app))
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertTrue((app / ".agents/skills/route/SKILL.md").is_file())  # still owned by Codex
@@ -109,7 +113,7 @@ class InstallAndCasTests(unittest.TestCase):
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr); self.assertIn("vendor 模式 cas", res.stdout)
         lock = json.loads((app / ".jstack/lock.json").read_text())
         self.assertEqual(lock["vendor_mode"], "cas"); tree = lock["vendor"]["tree"]
-        sk, hk = "plugins/flow/skills/route/SKILL.md", "plugins/flow/hooks/prompt.sh"
+        sk, hk = "plugins/flow/skills/route/SKILL.md", "plugins/pstack/skills/poteto-mode/scripts/worktree-audit.sh"
         v_sk, c_sk = app / ".jstack/vendor" / sk, self.iso.cas_dir / tree / sk
         self.assertEqual(v_sk.stat().st_ino, c_sk.stat().st_ino)
         self.assertEqual(stat.S_IMODE(v_sk.stat().st_mode), 0o444)
@@ -121,12 +125,12 @@ class InstallAndCasTests(unittest.TestCase):
         run_cmd(["git", "-C", str(app), "commit", "-qm", "cas"], env=self.env)
 
         _copy_checkout(src_b)
-        (src_b / "plugins/flow/protocols/note.txt").write_text("v2\n")
+        (src_b / "plugins/flow/skills/route/note.txt").write_text("v2\n")
         mf = src_b / "plugins/flow/.claude-plugin/plugin.json"
         md = json.loads(mf.read_text()); md["version"] = "0.1.2+jstack.upgrade"; mf.write_text(json.dumps(md) + "\n")
         self.assertEqual(self._run_js("refresh", "--repo", str(app), cli=src_b / "jstack").returncode, 0)
         self.assertEqual([l.strip() for l in run_cmd(["git", "-C", str(app), "status", "--short"], env=self.env).stdout.splitlines()], ["M .jstack/lock.json"])
-        self.assertTrue((app / ".jstack/vendor/plugins/flow/protocols/note.txt").is_file())
+        self.assertTrue((app / ".jstack/vendor/plugins/flow/skills/route/note.txt").is_file())
         self.assertEqual(self._run_js("doctor", "--repo", str(app), cli=src_b / "jstack").returncode, 0)
 
         # committed <-> cas switch + worktree cross-mount fallback + doctor corruption detection
@@ -214,10 +218,8 @@ class InstallAndCasTests(unittest.TestCase):
         self.assertEqual(self._run_js("hydrate", "--repo", str(clone)).returncode, 0)
         self.assertEqual(self._run_js("doctor", "--repo", str(clone)).returncode, 0)
         self.assertEqual(run_cmd(["git", "-C", str(clone), "status", "--porcelain"], env=self.env).stdout.strip(), "")
-        self.assertEqual({p.name for p in (clone / ".agents/skills").iterdir()}, {"route"})
-        loc = run_cmd([bash_exe(), str(clone / ".agents/skills/route/locate.sh")], cwd=clone, env=self.env)
-        self.assertEqual(loc.returncode, 0, loc.stderr)
-        self.assertTrue(all(Path(l.split("\t", 1)[1]).resolve().is_relative_to(clone) for l in loc.stdout.splitlines() if "\t" in l))
+        self.assertTrue({"route", "verify", "archive", "poteto-mode", "interrogate", "grill-with-docs"} <= {p.name for p in (clone / ".agents/skills").iterdir()})
+        self.assertTrue((clone / ".agents/skills/poteto-mode/playbooks/bug-fix.md").resolve().is_relative_to(clone))
 
         agents = clone / "AGENTS.md"; rule = clone / ".claude/rules/jstack-route.md"
         ab, rb = agents.read_bytes(), rule.read_bytes()
@@ -229,9 +231,7 @@ class InstallAndCasTests(unittest.TestCase):
         pi_s = clone / ".pi/settings.json"
         self.assertNotIn("npm:@tintinweb/pi-subagents", pi_s.read_text() if pi_s.is_file() else "")
         for h in ("pi", "omp"):
-            ext = clone / f".{h}/extensions/jstack-flow-gates.ts"
-            tgt = next(l.split('"', 2)[1] for l in ext.read_text().splitlines() if l.startswith("export { default } from "))
-            self.assertTrue((ext.parent / tgt).resolve().is_relative_to(clone / ".jstack/vendor"))
+            self.assertFalse((clone / f".{h}/extensions/jstack-flow-gates.ts").exists())
 
         # AGENTS.md preservation (CRLF, modified-block rejection, BOM+frontmatter, EOF ---/..., preface/suffix)
         user_txt = b"# Repo\r\n\r\nKeep."
@@ -266,14 +266,14 @@ class InstallAndCasTests(unittest.TestCase):
         self.assertEqual(self._run_js("install", "--all", "--scope", "project", "--repo", str(r)).returncode, 0)
         self.assertFalse((r / ".pi/settings.json").exists()); self.assertFalse((r / ".cursor/skills").exists())
         lock = json.loads((r / ".jstack/lock.json").read_text())
-        self.assertEqual((lock["entry_mode"], lock["vendor_mode"]), ("minimal", "cas"))
+        self.assertEqual((lock["entry_mode"], lock["vendor_mode"]), ("full", "cas"))
         self.assertEqual(sorted(lock["harnesses"].keys()), ["claude-code", "codex", "cursor", "omp", "opencode", "pi"])
         self.assertEqual(lock["vendor"]["tree"], _tree_hash(r / ".jstack/vendor"))
         for p in PLUGINS:
             pv = json.loads((REPO / f"plugins/{p}/.claude-plugin/plugin.json").read_text())["version"]
             self.assertEqual(lock["plugins"][p]["version"], pv)
         for d in (".claude/skills", ".agents/skills"):
-            self.assertEqual([e.name for e in (r / d).iterdir()], ["route"]); self.assertTrue((r / d / "route").is_symlink())
+            self.assertEqual(len(list((r / d).iterdir())), 18); self.assertTrue((r / d / "route").is_symlink())
         # Stale .cursor/skills cleanup + user symlink preserved
         (r / ".cursor/skills").mkdir(parents=True)
         (r / ".cursor/skills/route").symlink_to("../../.jstack/vendor/plugins/flow/skills/route")
@@ -283,7 +283,7 @@ class InstallAndCasTests(unittest.TestCase):
         self.assertTrue((r / ".cursor/skills/keep").is_symlink()); self.assertIn(".cursor/skills", cleanup.stdout + cleanup.stderr)
         (r / ".cursor/skills/keep").unlink(); (r / ".cursor/skills").rmdir()
 
-        snap = lambda: (_tree_hash(r / ".pi"), _tree_hash(r / ".omp"), _tree_hash(r / ".agents/agents"), (r / ".claude/settings.json").read_text(), (r / ".cursor/hooks.json").read_text(), (r / ".codex/hooks.json").read_text(), (r / ".jstack/lock.json").read_text())
+        snap = lambda: (_tree_hash(r / ".agents/agents"), _tree_hash(r / ".codex/agents"), (r / ".claude/rules/jstack-route.md").read_text(), (r / "AGENTS.md").read_text(), (r / ".jstack/lock.json").read_text())
         before = snap(); self._run_js("install", "--all", "--scope", "project", "--repo", str(r)); self.assertEqual(snap(), before)
 
         doc_json = json.loads(self._run_js("doctor", "--repo", str(r), "--json").stdout)
@@ -291,19 +291,17 @@ class InstallAndCasTests(unittest.TestCase):
         self.assertTrue(len(v_rows) == 3 and all(row["lock"] == "ok" for row in v_rows))
 
         # Tampering / missing / user collisions + gitignore remediation
-        for p_str in (".agents/skills/route", ".cursor/hooks.json", ".codex/hooks.json", ".pi/extensions/jstack-flow-gates.ts", ".claude/settings.json"):
+        for p_str in (".agents/skills/route", ".claude/rules/jstack-route.md", ".agents/agents/poteto-agent.md", ".codex/agents/poteto-agent.toml"):
             tgt = r / p_str; tgt.unlink()
             self.assertNotEqual(self._run_js("doctor", "--repo", str(r)).returncode, 0)
             self.assertEqual(self._run_js("install", "--all", "--scope", "project", "--repo", str(r)).returncode, 0)
-        ext = r / ".pi/extensions/jstack-flow-gates.ts"; saved = ext.read_text()
-        ext.write_text(saved.replace("../../.jstack", "/wrong/.jstack"))
+        rule_f = r / ".claude/rules/jstack-route.md"; saved = rule_f.read_text()
+        rule_f.write_text("user owned\n")
         self.assertNotEqual(self._run_js("doctor", "--repo", str(r)).returncode, 0)
         self.assertNotEqual(self._run_js("install", "--all", "--scope", "project", "--repo", str(r)).returncode, 0)
-        ext.write_text("user owned\n")
-        self.assertNotEqual(self._run_js("install", "--all", "--scope", "project", "--repo", str(r)).returncode, 0)
-        self.assertEqual(ext.read_text(), "user owned\n"); ext.write_text(saved)
+        self.assertEqual(rule_f.read_text(), "user owned\n"); rule_f.write_text(saved)
 
-        (r / ".gitignore").write_text("research/\n/.jstack/\n/.pi/\n.omp/\n/.claude/*\n")
+        (r / ".gitignore").write_text("research/\n/.jstack/\n/.omp/\n/.claude/*\n")
         d_gi = self._run_js("doctor", "--repo", str(r), "--json")
         self.assertNotEqual(d_gi.returncode, 0); self.assertIn("被 Git 忽略", d_gi.stderr); self.assertIn("!/.jstack/lock.json", d_gi.stderr)
         json.loads(d_gi.stdout)
@@ -311,10 +309,10 @@ class InstallAndCasTests(unittest.TestCase):
         with (r / ".gitignore").open("a") as fh: fh.write("\n" + "\n".join(fixes) + "\n")
         self.assertEqual(self._run_js("doctor", "--repo", str(r)).returncode, 0)
 
-        # Entry modes: full (9 skills), refresh preserves full, protected downgrade -> minimal
+        # Entry modes: full (18 curated skills), refresh preserves full, protected downgrade -> minimal
         em = self.iso.base / "entry-modes"; init_git_repo(em)
         self.assertEqual(self._run_js("install", "--all", "--scope", "project", "--entry-mode", "full", "--repo", str(em)).returncode, 0)
-        self.assertEqual(len(list((em / ".claude/skills").iterdir())), 9)
+        self.assertEqual(len(list((em / ".claude/skills").iterdir())), 18)
         self._run_js("refresh", "--repo", str(em))
         self.assertEqual(json.loads((em / ".jstack/lock.json").read_text())["entry_mode"], "full")
         (em / ".claude/skills/archive").unlink(); (em / ".claude/skills/archive").mkdir(); (em / ".claude/skills/archive/SKILL.md").write_text("user\n")
@@ -324,14 +322,11 @@ class InstallAndCasTests(unittest.TestCase):
         self.assertEqual(self._run_js("install", "--all", "--scope", "project", "--entry-mode", "minimal", "--repo", str(em)).returncode, 0)
         self.assertEqual([p.name for p in (em / ".claude/skills").iterdir()], ["route"])
 
-        # Lifecycle edge cases: symlink target dir, dup JSON keys, subdir rejected, v1/commit tamper, multi-repo atomic refresh
+        # Lifecycle edge cases: symlink target dir, subdir rejected, v1/commit tamper, multi-repo atomic refresh
         lf = self.iso.base / "lifecycle"; lf.mkdir(); ext_d = self.iso.base / "ext-d"; ext_d.mkdir()
         (lf / ".agents").mkdir(); (lf / ".agents/skills").symlink_to(ext_d)
         self.assertNotEqual(self._run_js("install", "--scope", "project", "--harnesses", "codex", "--repo", str(lf)).returncode, 0)
         (lf / ".agents/skills").unlink(); (lf / ".codex").mkdir()
-        (lf / ".codex/hooks.json").write_text('{"user":true,"user":false}\n')
-        self.assertNotEqual(self._run_js("install", "--scope", "project", "--harnesses", "codex", "--repo", str(lf), "--dry-run").returncode, 0)
-        (lf / ".codex/hooks.json").write_text('{"hooks":{"UserPromptSubmit":[],"Stop":[]},"user":true}\n')
         init_git_repo(lf)
         self.assertNotEqual(self._run_js("install", "--scope", "project", "--harnesses", "codex", "--repo", str(lf / ".codex"), "--dry-run").returncode, 0)
         self.assertEqual(self._run_js("install", "--scope", "project", "--harnesses", "codex", "--repo", str(lf)).returncode, 0)
@@ -346,11 +341,34 @@ class InstallAndCasTests(unittest.TestCase):
         ra, rb = self.iso.base / "ref a", self.iso.base / "ref b"; init_git_repo(ra); rb.mkdir()
         self._run_js("install", "--scope", "project", "--repo", str(ra), "--harnesses", "cursor")
         self._run_js("install", "--scope", "project", "--repo", str(rb), "--harnesses", "pi")
-        (ra / ".cursor/hooks.json").unlink()
+        (ra / ".cursor/agents/poteto-agent.md").unlink()
         self.assertNotEqual(self._run_js("refresh", "--repo", str(ra), "--repo", str(self.iso.base)).returncode, 0)
-        self.assertFalse((ra / ".cursor/hooks.json").exists())
+        self.assertFalse((ra / ".cursor/agents/poteto-agent.md").exists())
         self.assertEqual(self._run_js("refresh", "--repo", str(ra), "--repo", str(rb)).returncode, 0)
-        self.assertTrue((ra / ".cursor/hooks.json").is_file())
+        self.assertTrue((ra / ".cursor/agents/poteto-agent.md").is_file())
+
+        # Legacy v3 hook + extension retirement on refresh (preserving user hooks/settings)
+        leg = self.iso.base / "legacy-retire"; init_git_repo(leg)
+        self.assertEqual(self._run_js("install", "--scope", "project", "--harnesses", "claude-code,pi", "--repo", str(leg)).returncode, 0)
+        leg_lock = json.loads((leg / ".jstack/lock.json").read_text())
+        h_cmd = 'JSTACK_CURSOR_HOOK_SOURCE=claude-project exec "${CLAUDE_PROJECT_DIR}/.jstack/vendor/plugins/flow/hooks/prompt.sh"'
+        frag = ["UserPromptSubmit", {}, {"type": "command", "command": h_cmd, "timeout": 10}]
+        (leg / ".claude/settings.json").write_text(json.dumps({"userSetting": "keep", "hooks": {"UserPromptSubmit": [{"hooks": [frag[2]]}]}}))
+        ext_f = leg / ".pi/extensions/jstack-flow-gates.ts"; ext_f.parent.mkdir(parents=True)
+        ext_f.write_text('// generated by jstack install --scope project\nexport { default } from "../../.jstack/vendor/plugins/flow/extensions/pi.ts";\n')
+        leg_lock["harnesses"]["claude-code"]["records"].append(".claude/settings.json")
+        leg_lock["harnesses"]["pi"]["records"].append(".pi/extensions/jstack-flow-gates.ts")
+        leg_lock["managed"][".claude/settings.json"] = {
+            "kind": "hooks", "sha256": hashlib.sha256(json.dumps([frag], sort_keys=True, ensure_ascii=True, separators=(",", ":")).encode()).hexdigest(),
+            "fragments": [frag], "created_file": False, "created_hooks": True, "created_events": ["UserPromptSubmit"],
+        }
+        leg_lock["managed"][".pi/extensions/jstack-flow-gates.ts"] = {"kind": "file", "sha256": hashlib.sha256(ext_f.read_bytes()).hexdigest(), "executable": False}
+        (leg / ".jstack/lock.json").write_text(json.dumps(leg_lock))
+        self.assertNotEqual(self._run_js("doctor", "--repo", str(leg)).returncode, 0)
+        self.assertEqual(self._run_js("refresh", "--repo", str(leg)).returncode, 0)
+        self.assertFalse(ext_f.exists())
+        self.assertEqual(json.loads((leg / ".claude/settings.json").read_text()), {"userSetting": "keep"})
+        self.assertEqual(self._run_js("doctor", "--repo", str(leg)).returncode, 0)
 
     def test_local_only_project_install(self) -> None:
         app = self.iso.base / "app-local-only"; init_git_repo(app)
@@ -390,12 +408,12 @@ class InstallAndCasTests(unittest.TestCase):
         init_git_repo(app)
         ignored = app / ".git/info/exclude"; initial_excludes = ignored.read_bytes()
         self.assertIn("只支持 cas", refused("--vendor-mode", "committed").stderr)
-        config = app / ".claude/settings.json"; config.parent.mkdir(); config.write_text('{"team":true}\n')
+        config = app / ".claude/rules/jstack-route.md"; config.parent.mkdir(parents=True); config.write_text("# team rule\n")
         run_cmd(["git", "-C", str(app), "add", "-A"], env=self.env)
         run_cmd(["git", "-C", str(app), "commit", "-qm", "team"], env=self.env)
-        self.assertIn(".claude/settings.json", refused().stderr)
-        self.assertEqual(config.read_text(), '{"team":true}\n')
-        run_cmd(["git", "-C", str(app), "rm", ".claude/settings.json"], env=self.env)
+        self.assertIn(".claude/rules/jstack-route.md", refused().stderr)
+        self.assertEqual(config.read_text(), "# team rule\n")
+        run_cmd(["git", "-C", str(app), "rm", ".claude/rules/jstack-route.md"], env=self.env)
         (app / ".gitignore").write_text("!/.jstack/lock.json\n")
         self.assertIn("未被 Git 忽略", refused().stderr)
         self.assertEqual(ignored.read_bytes(), initial_excludes)
@@ -470,10 +488,8 @@ class InstallAndCasTests(unittest.TestCase):
 
     def test_omp_user_install(self) -> None:
         gate = self.iso.home / ".omp/agent/extensions/jstack-flow-gates.ts"
-        cache = self.iso.home / ".omp/plugins/cache/plugins/jstack flow"
-        native = self.iso.home / ".omp/plugins/node_modules/flow"
-        (cache / "extensions").mkdir(parents=True); (cache / "extensions/omp.ts").write_text("export default {};\n")
-        native.parent.mkdir(parents=True); native.symlink_to(cache)
+        gate.parent.mkdir(parents=True)
+        gate.write_text('// generated by jstack install\nexport { default } from "/old/omp.ts";\n')
         self.iso.write_shim("omp", '''#!/usr/bin/env bash
 set -eu
 printf '%s\\n' "$*" >>"$HOME/omp-calls"
@@ -486,31 +502,24 @@ case "$1 $2" in
   *) exit 19 ;;
 esac
 ''')
-        fn = extract_shell_func([USER_INSTALL_SH], "install_omp_extension") + "\n" + extract_shell_func([USER_INSTALL_SH], "install_omp_user")
-        def run_omp(extra: dict[str, str] | None = None, dir_var: str = "") -> subprocess.CompletedProcess[str]:
-            pre = f"dir={dir_var!r}" if dir_var else "unset dir"
-            scr = f'set -eu\n{pre}\nROOT={str(REPO)!r}\nPLUGINS="pstack spec flow"\nMARKETPLACE=jstack\nsay() {{ :; }}\ndie() {{ echo "$*" >&2; exit 1; }}\n{fn}\ninstall_omp_user\n'
+        fn = extract_shell_func([USER_INSTALL_SH], "cleanup_legacy_omp_extension") + "\n" + extract_shell_func([USER_INSTALL_SH], "install_omp_user")
+        def run_omp(extra: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+            scr = f'set -eu\nROOT={str(REPO)!r}\nPLUGINS="pstack spec flow"\nMARKETPLACE=jstack\nsay() {{ :; }}\ndie() {{ echo "$*" >&2; exit 1; }}\n{fn}\ninstall_omp_user\n'
             return run_cmd([bash_exe(), "-c", scr], env=self.iso.env(extra))
 
         self.assertEqual(run_omp().returncode, 0)
-        self.assertIn(f'export {{ default }} from "{native}/extensions/omp.ts";', gate.read_text())
+        self.assertFalse(gate.exists())
         calls = (self.iso.home / "omp-calls").read_text().splitlines()
         self.assertEqual((sum(c.startswith("plugin install ") for c in calls), sum(c.startswith("plugin upgrade ") for c in calls)), (3, 0))
-        gate.unlink(); native.unlink()
-        self.assertEqual(run_omp().returncode, 0)
-        self.assertIn(f'export {{ default }} from "{cache}/extensions/omp.ts";', gate.read_text())
-        self.assertEqual(run_omp(dir_var=str(self.iso.home / "wrong")).returncode, 0)
-        self.assertFalse((self.iso.home / "wrong").exists())
         (self.iso.home / "ins").write_text("pstack@jstack\nflow@jstack\n")
         self.assertEqual(run_omp().returncode, 0)
         for fail in ("list", "upgrade", "install"):
             if fail == "install": (self.iso.home / "ins").write_text("pstack@jstack\nspec@jstack\n")
-            gate.unlink(missing_ok=True)
             self.assertNotEqual(run_omp({"JSTACK_OMP_TEST_FAIL": fail}).returncode, 0)
-            self.assertFalse(gate.exists())
-        gate.write_text("user owned\n"); self.assertNotEqual(run_omp().returncode, 0); self.assertEqual(gate.read_text(), "user owned\n")
+        # User-owned extension file or symlink is preserved
+        gate.write_text("user owned\n"); self.assertEqual(run_omp().returncode, 0); self.assertEqual(gate.read_text(), "user owned\n")
         gate.unlink(); (self.iso.home / "lt").write_text("keep\n"); gate.symlink_to(self.iso.home / "lt")
-        self.assertNotEqual(run_omp().returncode, 0); self.assertEqual((self.iso.home / "lt").read_text(), "keep\n")
+        self.assertEqual(run_omp().returncode, 0); self.assertEqual((self.iso.home / "lt").read_text(), "keep\n")
 
     def test_managed_capabilities_projection_coexistence_and_rollback(self) -> None:
         r = self.iso.base / "cap-proj"; init_git_repo(r)

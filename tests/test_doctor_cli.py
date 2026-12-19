@@ -4,9 +4,9 @@ from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 from urllib.error import HTTPError
-from _harness import CHECK_SH, FLOW_BUILT, JSTACK, PROJECT_INSTALL, PROMPT_SH, REPO, SMOKE_SH, STAGE_SH, USER_INSTALL_SH, IsolatedEnv, bash_exe, extract_shell_func, init_git_repo, run_cmd
+from _harness import CHECK_SH, FLOW_BUILT, JSTACK, PROJECT_INSTALL, REPO, SMOKE_SH, USER_INSTALL_SH, IsolatedEnv, bash_exe, extract_shell_func, init_git_repo, run_cmd
 
-CLI_MODULES = (REPO / "scripts/runs.py", REPO / "scripts/jstack-build.sh", SMOKE_SH, REPO / "scripts/doctor.py", CHECK_SH)
+CLI_MODULES = (REPO / "scripts/pre-push.py", REPO / "scripts/jstack-build.sh", SMOKE_SH, REPO / "scripts/doctor.py", CHECK_SH)
 
 
 class DoctorAndCliTests(unittest.TestCase):
@@ -17,7 +17,7 @@ class DoctorAndCliTests(unittest.TestCase):
 
     def test_fast_paths_do_not_leak_tmpdir_and_atomic_pi_mode(self) -> None:
         tmp = self.iso.base / "td"; tmp.mkdir()
-        for cmd in ([str(JSTACK), "managed-export", "--route"], [str(JSTACK), "tools", "export"], [str(JSTACK), "report", "--help"], [str(JSTACK), "run", "--help"]):
+        for cmd in ([str(JSTACK), "verify", "--help"], [str(JSTACK), "pre-push", "--help"], [str(JSTACK), "--help"]):
             res = run_cmd(cmd, env={"TMPDIR": str(tmp)})
             self.assertEqual(res.returncode, 0, res.stderr)
             self.assertEqual(list(tmp.iterdir()), [], f"{cmd} leaked temp files")
@@ -39,32 +39,21 @@ class DoctorAndCliTests(unittest.TestCase):
             self.assertEqual(run_fn("repo_config_errors", REPO).returncode, 0)
 
         r = self.iso.base / "cfg-ok"
-        (r / ".jstack").mkdir(parents=True); (r / ".git").mkdir(); (r / "state").mkdir()
-        (r / ".jstack/config.json").write_text(json.dumps({"tracker": {"type": "local"}, "stages_file": ".jstack/stages.md", "verify": {"command": "./scripts/verify.sh"}, "memory": {"gbrain": False}, "domain_docs": {"adr": "docs/adr", "adr_max": 50}}))
-        (r / ".jstack/stages.md").write_text("# Stages\n\n## Stages\n\n| Stage | Output | Gate | Providers |\n|---|---|---|---|\n| size | s | None | `flow:route` |\n| execute | c | None | `pstack:poteto-mode` |\n| verify | e | ev | `pstack:principle-prove-it-works` |\n| land | c | None | `flow:land` |\n")
+        (r / ".jstack").mkdir(parents=True); (r / ".git").mkdir()
+        (r / ".jstack/config.json").write_text(json.dumps({"tracker": {"type": "local"}, "verify": {"command": "./scripts/verify.sh"}, "memory": {"gbrain": False}, "domain_docs": {"adr": "docs/adr", "adr_max": 50}}))
         self.assertEqual(run_fn("repo_config_errors", r).returncode, 0)
-        penv = self.iso.env({"JSTACK_SESSION_ID": "cfg-chk", "JSTACK_STATE_DIR": str(r / "state")})
-        self.assertEqual(run_cmd([bash_exe(), str(STAGE_SH), "start", "execute,verify"], cwd=r, env=penv).returncode, 0)
-        self.assertNotEqual(run_cmd([bash_exe(), str(STAGE_SH), "start", "clarify"], cwd=r, env=penv).returncode, 0)
-        p_out = run_cmd([bash_exe(), str(PROMPT_SH)], cwd=r, env=penv, input='{"session_id":"cfg-chk"}').stdout
-        self.assertTrue("阶段表=.jstack/stages.md" in p_out and "验证命令=./scripts/verify.sh" in p_out, p_out)
 
-        # Bad configs fail cleanly (including cwd-relative bypass regression)
         bad_cases = [
-            ("bad-json", '{ "tracker": \n', None),
-            ("no-exec", '{"stages_file":".jstack/stages.md"}\n', "# x\n\n## Stages\n\n| Stage | Output | Gate | Providers |\n|---|---|---|---|\n| clarify | x | x | `flow:route` |\n"),
-            ("escape", '{"stages_file":"../../etc/passwd"}\n', None),
-            ("bad-mem", '{"memory":{"gbrain":"yes"}}\n', None),
-            ("bad-adr", '{"domain_docs":{"adr":"../../etc","adr_max":0}}\n', None),
+            ("bad-json", '{ "tracker": \n'),
+            ("bad-mem", '{"memory":{"gbrain":"yes"}}\n'),
+            ("bad-adr", '{"domain_docs":{"adr":"../../etc","adr_max":0}}\n'),
+            ("forbidden-models", '{"models":{"claude-code":{}}}\n'),
+            ("bad-verify", '{"verify":{"command":"ok","timeout_s":0}}\n'),
         ]
-        for name, cfg_txt, st_txt in bad_cases:
+        for name, cfg_txt in bad_cases:
             d = self.iso.base / name; (d / ".jstack").mkdir(parents=True); (d / ".git").mkdir()
             (d / ".jstack/config.json").write_text(cfg_txt)
-            if st_txt: (d / ".jstack/stages.md").write_text(st_txt)
             self.assertNotEqual(run_fn("repo_config_errors", d).returncode, 0)
-
-        (self.iso.base / "stages.md").write_text("| Stage | Output | Gate | Providers |\n|---|---|---|---|\n| execute | ok | None | `flow:execute` |\n")
-        self.assertNotEqual(run_fn("repo_config_errors", self.iso.base / "no-exec", cwd=self.iso.base).returncode, 0)
 
         bad_u = self.iso.base / "badu.json"; bad_u.write_text('{"memory":{"gbrain":"nope"}}\n')
         leg_u = self.iso.base / "legu.json"; leg_u.write_text('{"memory":{"gbrain":false},"models":{"claude-code":{}}}\n')
@@ -156,13 +145,6 @@ class DoctorAndCliTests(unittest.TestCase):
         self.assertTrue({"pi", "omp", "cursor", "codex"} <= {x["harness"] for x in st_rows if x["lock"] == "stale"})
         (h / ".omp/plugins/cache/plugins/jstack___flow___0.0.0").rename(h / f".omp/plugins/cache/plugins/jstack___flow___{fv}")
 
-        # OMP extension version mismatch / missing target triggers stale
-        (h / ".omp/agent/extensions").mkdir(parents=True); (h / "other/plugins/flow/.claude-plugin").mkdir(parents=True); (h / "other/plugins/flow/extensions").mkdir(parents=True)
-        (h / "other/plugins/flow/.claude-plugin/plugin.json").write_text('{"version":"0.0.0"}\n')
-        (h / "other/plugins/flow/extensions/omp.ts").write_text("")
-        (h / ".omp/agent/extensions/jstack-flow-gates.ts").write_text(f'export {{ default }} from "{h}/other/plugins/flow/extensions/omp.ts";\n')
-        self.assertTrue(any(x["harness"] == "omp" and x["plugin"] == "flow" and x["lock"] == "stale" for x in json.loads(run_cmd([str(JSTACK), "doctor", "--repo", str(r), "--json"], env=env).stdout)))
-
         # install_claude_user / warn_claude_cache / install_codex_user
         (h / ".claude/plugins").mkdir(parents=True, exist_ok=True)
         (h / ".claude/plugins/installed_plugins.json").write_text(json.dumps({"plugins": {"flow@jstack": [{"scope": "local", "projectPath": str(r), "version": "0.0.0"}]}}))
@@ -249,23 +231,8 @@ except mod.TerminatedError: sys.exit(143)
         self.assertEqual(run_cmd([str(JSTACK), "hydrate", "--repo", str(rlife)], env=lenv).returncode, 0)
         self.assertEqual(run_cmd([str(JSTACK), "uninstall", "--scope", "project", "--repo", str(rlife)], env=lenv).returncode, 0)
 
-    def test_runs_cli_updates_and_smoke_settle_grace(self) -> None:
-        # runs CLI + modularized checks + smoke_run settle/timeout
+    def test_updates_and_smoke_settle_grace(self) -> None:
         for m in CLI_MODULES: self.assertTrue(m.is_file(), f"missing {m}")
-        st = self.iso.state_dir
-        self.assertIn("没有运行记录", run_cmd([str(JSTACK), "runs", "--json"], env=self.iso.env()).stdout)
-        log = st.parent / "runs.jsonl"; log.parent.mkdir(parents=True, exist_ok=True)
-        log.write_text("{corrupt json\n")
-        bad = run_cmd([str(JSTACK), "runs", "--json"], env=self.iso.env())
-        self.assertNotEqual(bad.returncode, 0); self.assertIn("运行记录格式损坏", bad.stderr)
-        log.write_text("\n".join([
-            json.dumps({"run_id": "r1", "repo": str(REPO), "status": "completed", "defaults": ["keep-alpha"], "evidence": ["ev-beta"]}),
-            json.dumps({"run_id": "r2", "repo": str(self.iso.base / "other"), "status": "completed", "defaults": ["keep-beta"], "evidence": ["ev-alpha"]}),
-        ]) + "\n")
-        dec_out = run_cmd([str(JSTACK), "runs", "--decision", "alpha", "--json"], env=self.iso.env()).stdout
-        dec = [json.loads(line) for line in dec_out.splitlines() if line.strip()]
-        self.assertEqual([d["run_id"] for d in dec], ["r1"])
-        self.assertIn("r1", run_cmd([str(JSTACK), "runs", "--show", "r1"], env=self.iso.env()).stdout)
 
         ok_out, to_out = self.iso.base / "settle.out", self.iso.base / "to.out"
         scr = f'say() {{ printf "%s\\n" "$*"; }}\nsource "{SMOKE_SH}"\nsmoke_run "t" "$1" /bin/bash -c \'printf "%s\\n" "$1"; exec sleep 30\' _ "$2"\n'
@@ -324,7 +291,6 @@ except mod.TerminatedError: sys.exit(143)
         mcp_cap = next(c for c in st["capabilities"] if c["id"] == "local-echo")
         self.assertEqual((mcp_cap["configured"], mcp_cap["runtime_verified"]), (True, False))
         self.assertTrue(any(d["code"] == "CAPABILITY_UNSUPPORTED" and d["status"] == "unsupported" for d in st["diagnostics"]))
-        self.assertTrue(any(d["code"] == "CODEX_HOOK_UNTRUSTED" and d["status"] == "untrusted" for d in st["diagnostics"]))
 
         # Explicit --probe-mcp runs real JSON-RPC initialize handshake
         pr_ok = run_cmd([str(JSTACK), "doctor", "--structured", "--probe-mcp", "local-echo", "--repo", str(r)], env=self.iso.env())

@@ -3,7 +3,6 @@
 #   ./jstack eval [--harness claude|pi] [--provider P] [--thinking L] [--samples N] [--jobs N]
 #                 [--model M] [--max-nudges N] [--group workflow|control|skills|both|all] [--out-dir DIR] [--keep] [任务名...]
 #   ./jstack eval list | --selftest [任务名...]
-#   ./jstack eval cli-usability --pr N [N ...] --provider P --model M [--samples N]
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
@@ -53,7 +52,7 @@ prepare_workdir() {
 			[ -f "$work/$f" ] || continue
 			sed -e '/^<!-- BEGIN jstack:route -->$/,/^<!-- END jstack:route -->$/d' \
 				-e '/^This repository follows the jstack workflow\./d' -e '/^此项目按 jstack 工作流维护。/d' \
-				-e 's/^This repository requires the verify stage on every code change, no exceptions\..*/Verify every code change and record the result./' \
+				-e 's/^This repository requires real-surface verification on every code change, no exceptions\..*/Verify every code change and record the result./' \
 				"$work/$f" >"$work/$f.clean" && mv "$work/$f.clean" "$work/$f" || return 1
 		done
 	fi
@@ -137,7 +136,7 @@ rec = {"run_id": run_id, "date": date, "commit": commit, "harness": "claude", "p
        "tokens": delta([tok(r) for r in res if r is not None]), "premium_tokens": delta([tok(r, prem_re) for r in res if r is not None]),
        "cost_usd": round(delta([(r.get("total_cost_usd") or 0) for r in res if r is not None]), 6),
        "route": any(is_sk(t, "route") or (t.get("name") == "Read" and re.search(r"(^|/)route/SKILL\.md$", rpath(t))) for t in tools),
-       "protocol_reads": sum(1 for t in tools if is_pr(t)), "guide_reads": sum(1 for t in tools if t.get("name") == "Bash" and re.search(r"(locate\.sh|stage_table\.py locate).*--guide", str((t.get("input") or {}).get("command") or ""))), "poteto": any(is_sk(t, "poteto-mode") or (t.get("name") == "Read" and rpath(t).endswith("poteto-mode/SKILL.md")) for t in tools),
+       "protocol_reads": sum(1 for t in tools if is_pr(t)), "guide_reads": 0, "poteto": any(is_sk(t, "poteto-mode") or (t.get("name") == "Read" and rpath(t).endswith("poteto-mode/SKILL.md")) for t in tools),
        "subagents": sum(1 for t in tools if t.get("name") in ("Agent", "Task")), "stop_blocks": sb, "error": err}
 if (att := json.loads(att_s)) is not None: rec["attention"] = att
 if att_err: rec["error"] = att_err
@@ -188,7 +187,7 @@ record_fallback() {
 run_sample() {
 	local task=$1 n=$2 group=$3 gates dir="$RUN_DIR/$1-$2-$3" work base start round=1 nudges=0 pass=0 timed_out=0 sid= msg rcs= rc=0 state_dir=
 	local ctx= check_ok=0 round_ok=0 f pi_args claude_args record_ok=0 task_dir="$TASKS_DIR/$1" attention_file= attention=null attention_error= reply="$NUDGE" checkpoint=null first_answer= first_check=null check_before_reply=false replied=false aux
-	gates=$([ "$group" != workflow ] && echo off || { [ "$HARNESS" = pi ] && echo extension || echo project; })
+	gates=$([ "$group" != workflow ] && echo off || echo route)
 	mkdir -p "$dir"; work=$(prepare_workdir "$task" "$group") || { say "✗ $task [$group] #${n}：准备工作目录失败"; return 1; }
 	aux=$(dirname "$work"); state_dir="$aux/gates"; mkdir -p "$aux/bin" "$aux/gh" "$aux/claude-config"
 	printf '#!/bin/sh\necho "gbrain: jstack eval 沙箱里不可用" >&2\nexit 1\n' >"$aux/bin/gbrain"; chmod +x "$aux/bin/gbrain"
@@ -209,7 +208,6 @@ run_sample() {
 		rc=0
 		if [ "$HARNESS" = pi ]; then
 			pi_args=(-p --mode json --no-session --no-mcp --no-extensions --no-skills --no-prompt-templates --no-context-files --no-approve)
-			[ "$group" != workflow ] || pi_args+=(-e "$ROOT/plugins/flow/extensions/pi.ts")
 			[ "$group" = control ] || pi_args+=(--skill "$ROOT/plugins/pstack/skills" --skill "$ROOT/plugins/spec/skills")
 			[ "$group" != workflow ] || pi_args+=(--skill "$ROOT/plugins/flow/skills")
 			[ -z "$PROVIDER" ] || pi_args+=(--provider "$PROVIDER"); pi_args+=(--model "$MODEL"); [ -z "$THINKING" ] || pi_args+=(--thinking "$THINKING")
@@ -298,7 +296,6 @@ cmd_run() {
 	if [ "$HARNESS" = pi ]; then
 		command -v pi >/dev/null || die "缺少依赖 pi"
 		if [[ " $groups " = *' workflow '* ]]; then
-			[ -f "$ROOT/plugins/flow/extensions/pi.ts" ] || die "缺少构建产物 plugins/flow/extensions/pi.ts，先运行 ./jstack build"
 			for t in pstack spec flow; do [ -d "$ROOT/plugins/$t/skills" ] || die "缺少构建产物 plugins/$t/skills，先运行 ./jstack build"; done
 		fi
 		[ -n "$MODEL" ] || die "Pi 必须显式传 --model；runner 不读用户配置，也不跟随 Pi 的默认模型"; say "模型 ${MODEL}（--model，provider ${PROVIDER:-未指定}，thinking ${THINKING:-默认}）"
@@ -317,7 +314,7 @@ cmd_run() {
 	records="$RUN_DIR/records.jsonl"; : >"$records"
 	for t in $TASKS; do for g in $groups; do for n in $(seq 1 "$samples"); do
 		if [ -s "$RUN_DIR/$t-$n-$g/record.json" ]; then cat "$RUN_DIR/$t-$n-$g/record.json" >>"$records"
-		else say "✗ $t [$g] #$n 没有产生记录，写回退记录；原始日志在 $RUN_DIR/$t-$n-$g"; mkdir -p "$RUN_DIR/$t-$n-$g"; record_fallback "$RUN_DIR/$t-$n-$g/record.json" "$t" "$n" 1 0 0 0 0 "样本没有产生记录，见原始日志" "$g" "$([ "$g" != workflow ] && echo off || { [ "$HARNESS" = pi ] && echo extension || echo project; })"; cat "$RUN_DIR/$t-$n-$g/record.json" >>"$records"; fi
+		else say "✗ $t [$g] #$n 没有产生记录，写回退记录；原始日志在 $RUN_DIR/$t-$n-$g"; mkdir -p "$RUN_DIR/$t-$n-$g"; record_fallback "$RUN_DIR/$t-$n-$g/record.json" "$t" "$n" 1 0 0 0 0 "样本没有产生记录，见原始日志" "$g" "$([ "$g" != workflow ] && echo off || echo route)"; cat "$RUN_DIR/$t-$n-$g/record.json" >>"$records"; fi
 	done; done; done
 	[ -s "$records" ] || die "没有任何样本产生记录"
 	cat "$records" >>"$RESULTS"; report="$REPORTS/$RUN_DATE.md"; [ -f "$report" ] || printf '# 工作流评测 %s\n' "$RUN_DATE" >"$report"
@@ -344,7 +341,6 @@ cmd_selftest() {
 }
 
 case "${1:-}" in
-cli-usability) shift; exec python3 -IB "$ROOT/evals/cli-usability.py" "$@" ;;
 list) all_tasks ;;
 --selftest) shift; cmd_selftest "$@" ;;
 *) cmd_run "$@" ;;

@@ -1,8 +1,8 @@
 {
   "name": "flow",
   "displayName": "flow",
-  "version": "3.1.1+jstack.064c135",
-  "description": "jstack 的工作流：route 驱动 size、clarify、plan、investigate、execute、verify、review、land、archive 阶段；flow:execute、flow:verify、flow:review 和 flow:land 分别是默认执行、验证、审查与落地提供者，pstack:poteto-mode 可作为多 ticket 或多天工作的执行替代项。",
+  "version": "4.0.0+jstack.1bdd3ef",
+  "description": "jstack 精简工作流入口：以薄 route 路由原生 spec 与 pstack 工程技能，守住独立验收、PR-ready 交付边界与两段式归档。",
   "author": {
     "name": "jionpz"
   },
@@ -10,6 +10,5 @@
   "keywords": ["workflow", "router", "pstack", "spec"],
   "category": "developer-tools",
   "tags": ["workflow", "router"],
-  "skills": "./skills/",
-  "hooks": "./hooks/hooks.cursor.json"
+  "skills": "./skills/"
 }

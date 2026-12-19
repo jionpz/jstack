@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# macOS 系统 /bin/bash (Bash 3.2) 兼容性回归：覆盖 thin shell 入口与 hook 包装器。
+# macOS 系统 /bin/bash (Bash 3.2) 兼容性回归：覆盖 jstack 主入口与轻量 verify/pre-push。
 set -eu
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd -P)
@@ -15,17 +15,11 @@ printf 'init\n' >"$T/repo/README.md"
 git -C "$T/repo" add README.md
 git -C "$T/repo" commit -qm init
 
-# 1. ./jstack help & locate.sh under Bash 3.2
 "$ROOT/jstack" --help >/dev/null
-loc=$(bash "$ROOT/plugins/flow/skills/route/locate.sh")
-[ -n "$loc" ]
-
-# 2. stage.sh start/enter/evidence + prompt.sh under /bin/bash
-SID="bash32-sid"
-export JSTACK_SESSION_ID="$SID"
-(cd "$T/repo" && bash "$ROOT/plugins/flow/skills/route/stage.sh" start --size S execute,verify,land,archive >/dev/null)
-prompt_out=$(printf '{"session_id":"%s","cwd":"%s","prompt":"hi"}' "$SID" "$T/repo" | bash "$ROOT/plugins/flow/hooks/prompt.sh")
-printf '%s' "$prompt_out" | grep -qF "session=$SID"
-printf '%s' "$prompt_out" | grep -qF '当前阶段 execute'
-(cd "$T/repo" && bash "$ROOT/plugins/flow/skills/route/stage.sh" status --json) | grep -q 'VERIFY_EVIDENCE_MISSING'
-printf '✓ bash32-compat: thin entry scripts and hooks pass on %s\n' "${BASH_VERSION:-bash}"
+"$ROOT/jstack" verify --repo "$T/repo" -- true >/dev/null
+"$ROOT/jstack" pre-push install --repo "$T/repo" >/dev/null
+"$ROOT/jstack" pre-push status --repo "$T/repo" | grep -q '^installed'
+"$ROOT/jstack" pre-push check --repo "$T/repo" </dev/null >/dev/null
+"$ROOT/jstack" pre-push uninstall --repo "$T/repo" >/dev/null
+"$ROOT/jstack" pre-push status --repo "$T/repo" | grep -q '^not installed'
+printf '✓ bash32-compat: jstack CLI and pre-push pass on %s\n' "${BASH_VERSION:-bash}"
