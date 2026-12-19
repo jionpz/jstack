@@ -1,47 +1,43 @@
 ---
 name: route
-description: Entry point for repository engineering tasks (features, bug fixes, 1-line copy/config edits, refactors, investigations). Sizes work and dispatches jstack fast-path protocols. Skip for ordinary chat or when another pstack/spec skill was explicitly invoked.
+description: Entry point for repository engineering tasks (features, bug fixes, refactors, reviews, investigations). Routes directly to native spec and pstack skills while enforcing independent verification and PR-ready delivery. Skip for ordinary chat or when another workflow skill was explicitly invoked.
 argument-hint: "<task description>"
 ---
 
 # Route
 
-Choose the smallest path that meets repo rules. Hand off methods to existing skills. Keep decisions, evidence and completion with this run. Follow harness permissions. No extra approvals or second task ledger.
+Choose the smallest path that meets repo rules. Use native `spec` and `pstack` skills directly for engineering methods—never wrap routine work in extra status commands or a second task ledger. Git (`git status`, `git diff`, `HEAD`), the issue tracker / PR, and CI are the single source of truth. Follow harness permissions and let the harness own model choice and turn completion.
 
-## 1. Fast-path dispatch (single hop)
+## 1. Size and dispatch directly to native skills
 
-Read one protocol under `.jstack/vendor/plugins/flow/protocols/` or `../../protocols/` relative to this file. Set `STAGE` to the absolute `stage.sh` beside this file and work from the repo root.
-- Question → `investigate.md`. XS → `patch.md`.
-- S/M → `feature.md` for features and fixes, `refactor.md` to preserve behavior.
-- L/XL → `epic.md`. The one-verifier exception applies only to a low-risk local XS/S Epic sub-ticket under its exact conditions.
+Decide from the request and a quick code check; do not ask the user to size it. State the chosen approach in one sentence and begin.
 
-For custom `stages_file`, provider inspection or `stage.sh resume` use [reference.md](reference.md), the effective stages table and `locate.sh`. Honor configured replacements, required capabilities and gates. Resume from recorded evidence, recheck changed candidates.
-
-## 2. Size the task and pick the stage path
-
-Decide from the request and a quick repo check; do not ask the user to size it.
-
-| Size | Signals | Stage path |
+| Task shape | Default method (native skills) | Verification & review |
 |---|---|---|
-| XS / S | One file or a few lines, a known bug, copy or config change | execute, verify, land, archive |
-| M, clear | One module, behavior and boundaries are clear | execute, verify, review, land, archive |
-| M, ambiguous | Two or more reasonable readings that change what gets built | clarify, execute, verify, review, land, archive |
-| L | A new module, cross-module change, or several features | clarify, plan, then execute, verify, review, land for each ticket, then archive |
-| XL | More than one session can hold, or many decisions are still unknown | plan with wayfinder, then L for each cleared area; handoff when the session must end |
-| Question | An investigation, a "why" or "how does" question, or a PR-status request, at any size | investigate only. The cited answer or the PR state is the output |
+| **Question / Investigation** | Read-only. Use `pstack:poteto-mode` (`playbooks/investigation.md`), `pstack:why` (rationale), or `pstack:how` (trace). Cite exact `path:line` or commits. | No tracked edits, commits, or PR changes. |
+| **XS / Clear S** (1 module, `<= 3` files, no API/schema/hooks/CI changes) | Make the smallest clean change on a task branch, inspect diff, run targeted real tests. | Direct real-surface check. |
+| **Bug fix** | Follow `pstack:poteto-mode` (`playbooks/bug-fix.md`): reproduce on real surface first, binary-search root cause with runtime evidence, add failing regression test (`pstack:tdd` when cheap) before fix. | Independent verification (`flow:verify`) if S/M+ or boundary-touching. |
+| **Refactor** | Follow `pstack:poteto-mode` (`playbooks/refactoring.md`): pin observable behavior first, subtract before adding, prove equivalence. | Independent verification (`flow:verify`) + diff review against behavior contract. |
+| **Feature / Ambiguous M** | If requirements fork materially, clarify with `spec:grill-with-docs`; check unclear impact with `pstack:blast-radius`; build in small verified units (`pstack:poteto-mode` `playbooks/feature.md`). | Independent verification (`flow:verify`) + full diff review against intent. |
+| **L / XL / Multi-ticket** | Clarify with `spec:grill-with-docs`, plan with `spec:to-spec` → `spec:to-tickets` (`spec:wayfinder` for XL sequencing, `spec:handoff` between sessions, `spec:setup-matt-pocock-skills` only if tracker docs are missing). For unscripted migrations use `pstack:figure-it-out`. Execute unblocked tickets and test combined behavior across shared interfaces. | 2 blinded verifiers (`flow:verify`, or 1 for a clear local XS/S sub-ticket) + diff review. |
+| **Contested / High-risk design** | Challenge diff against intent; run `pstack:interrogate` for proof-by-run adversarial review (`pstack:swarm` only when requested). | Every finding fixed or dismissed with a concrete run-backed reason. |
 
-State size and path once, start immediately. Use `--recheck-size` for Git XS/S. Skip spec work for clear small changes. Start only unblocked tickets, integrate independent work before acceptance.
+Never use Matt's `implement`, `implement-spec`, or `ask-matt`. Prefer an applicable project-local skill when present. If a skill is not linked in the harness catalog (e.g. `--entry-mode minimal`), read it directly under `.jstack/vendor/plugins/<plugin>/skills/`.
 
-## 3. Bring in one method when needed
+## 2. Five non-negotiable guardrails
 
-Use the protocol directly when the next action and proof are clear. Prefer an applicable project skill. If evidence is missing or attempts repeat without progress, identify the gap, consult only the matching method and return its result to the current stage. No nested workflow or new permissions.
+1. **Independent verification (no self-certification)**: Apply `flow:verify` for S/M/L work and any change that spans modules, edits `> 3` paths, or touches `.jstack/`, `.github/`, `openapi.*`, `api`, `public`, `schema(s)`, `hooks`, or `permissions`. Brief a fresh context with only the criteria, `base..HEAD` diff, worktree path, and commands—never author reasoning or test summaries. If native delegation is unavailable, run real-surface verification directly and label it `direct` (never count `direct` as independent). Never reuse old green results after code edits or criteria changes. When `.jstack/config.json` sets `verify.command`, run it (or `jstack verify` if installed) on the final candidate.
+2. **Stop guessing after 2 consecutive failures**: If the same verification or test fails twice in a row, stop editing blindly. Switch to root-cause investigation (`pstack:poteto-mode` `playbooks/investigation.md` or `bug-fix.md`) and gather runtime evidence before modifying code again.
+3. **PR-ready delivery boundary (overrides `pstack` Shipping auto-merge)**: Commit verified small units on a task branch (Conventional Commits). With a remote, open or update one ready (non-draft) PR following `pstack:poteto-mode` `playbooks/opening-a-pr.md` (with **What changed**, **Verification**, **Decisions**, and **Risk**) and check required CI once on the exact verified `HEAD`. Red or unfinished CI returns to fixing—never report PR-ready until CI is green on that head. **Never merge, enable auto-merge, or push to the default branch unless the user's current message explicitly names that PR or action.**
+4. **Attention protocol**: Inspect code before asking. Adopt reversible defaults and list them with reasons in the finish summary. Interrupt once—with a clear recommendation—only for unresolved irreversible, product-facing, or public API/schema forks that evidence cannot settle. Mark blocked tickets `needs-human` and keep advancing independent work.
+5. **Two-phase closeout (`flow:archive`)**: Before merge, keep `GLOSSARY.md` and conflict-free ADRs (`docs/adr/NNNN-slug.md`) current, skip `gbrain` unless `memory.gbrain=true`, and route durable lessons. After merge (verified via forge/Git, never from memory), post verification evidence before closing tickets and safely prune clean merged worktrees.
 
-- Unsettled requirements → `spec:grill-with-docs`. For L, reuse `spec:to-spec` and `spec:to-tickets` for missing artifacts. XL sequencing → `spec:wayfinder`. Handoff → `spec:handoff`. Setup only if tracker instructions are missing.
-- Design rationale → `pstack:why`. Trace behavior → `pstack:how`. Cheap regression case → `pstack:tdd`. Unclear scope → `pstack:blast-radius`. Contested review → `pstack:interrogate`, swarm only on request.
-- Respect each skill’s invocation rules. Use an available native skill or `locate.sh --guide ID` beside this file for its instructions. `--guide local` lists enabled project IDs. For harness-specific entries pass `--harness` with the actual host. If optional guidance is missing, disclose it and test directly. Never use Matt's `implement`, `implement-spec` or `ask-matt`.
+## 3. Finish summary
 
-## 4. Decisions and completion
-
-Inspect code first. Record reversible choices with `stage.sh default`. Only ask once for unresolved consequential forks with recommended answers. Queue via `stage.sh ask`, mark blocked tickets `needs-human`, continue independent work.
-
-Stop at PR-ready with green CI on the exact head. Never merge or enable auto-merge unless the current user message names that PR. Record open PRs with `pending`, use `settled` after merge. Keep incomplete runs resumable. Report goal, status, changes, evidence, defaults and outstanding user decisions. Claim completion only after archive.
+End every task with a concise, mobile-readable summary:
+- **Goal**: What the task aimed to achieve.
+- **Status**: `PR-ready` (with PR URL, head SHA, CI status), `done` (merged/local complete), or `in-progress` (with exact gaps).
+- **Changes**: Concrete user-facing changes and commits.
+- **Verification**: Commands/actions run on the final candidate, observed results, and whether verified independently or `direct`.
+- **Defaults**: Reversible choices adopted on the user's behalf and how to change them.
+- **Needs human**: Outstanding decisions or explicit merge approval (omit if none).

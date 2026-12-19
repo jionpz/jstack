@@ -59,36 +59,14 @@ check_pstack_cursor() {
 	return "$rc"
 }
 
-check_fast_path_protocols() {
-	local out
-	if ! out=$(python3 -IB - "$ROOT" "$ROOT/plugins/flow/protocols" 2>&1 <<'PY'
-import importlib.util, sys
-from pathlib import Path
-root, proto_dir = Path(sys.argv[1]), Path(sys.argv[2])
-spec = importlib.util.spec_from_file_location("compile_protocols", root / "scripts/compile-protocols.py")
-mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
-if not proto_dir.is_dir(): print(f"✗ 缺少快路径协议目录：{proto_dir}"); sys.exit(1)
-found, expected = sorted(p.name for p in proto_dir.glob("*.md")), sorted(f"{n}.md" for n in mod.PROTOCOL_NAMES)
-if found != expected: print(f"✗ 快路径协议文件清单不匹配：发现 {found}，预期 {expected}"); sys.exit(1)
-counts = {n: mod.check_protocol_text(n, (proto_dir / f"{n}.md").read_text(encoding="utf-8")) for n in mod.PROTOCOL_NAMES}
-worst = max(counts, key=counts.get)
-print(f"✓ 快路径协议：5 份自包含协议体积均 <= {mod.MAX_PROTOCOL_TOKENS} Tokens（最大 {worst}={counts[worst]}：" + ", ".join(f"{k}={counts[k]}" for k in mod.PROTOCOL_NAMES) + "）且无二次 SKILL.md 跳转")
-PY
-	); then say "✗ 快路径协议校验失败："; printf '%s\n' "$out" | sed 's/^/  /'; return 1; fi
-	say "$out"
-}
-
 check_route_budget() {
-	local route="$ROOT/src/flow/skills/route" hook="$ROOT/src/flow/hooks/prompt.sh"
-	local skill="$route/SKILL.md" cmds="$route/commands.txt" stage="$route/stage.sh" bytes fm_bytes
+	local skill="$ROOT/src/flow/skills/route/SKILL.md" bytes fm_bytes
 	[ -f "$skill" ] || { say "✗ 缺少 $skill"; return 1; }
 	bytes=$(wc -c <"$skill" | tr -d ' ')
-	[ "$bytes" -le 8192 ] || { say "✗ route/SKILL.md 超出上下文预算：${bytes} > 8192 字节，把细节移到 reference.md"; return 1; }
+	[ "$bytes" -le 8192 ] || { say "✗ route/SKILL.md 超出上下文预算：${bytes} > 8192 字节"; return 1; }
 	fm_bytes=$(awk 'BEGIN{in_fm=0} /^---$/{in_fm++; if(in_fm==2){print; exit}} in_fm>=1{print}' "$skill" | wc -c | tr -d ' ')
 	[ "$fm_bytes" -le 400 ] || { say "✗ route/SKILL.md YAML frontmatter 超出常驻预算：${fm_bytes} > 400 字节"; return 1; }
-	[ -f "$cmds" ] || { say "✗ 缺少子命令单一事实源：$cmds"; return 1; }
-	grep -qF 'commands.txt' "$stage" && grep -qF 'commands.txt' "$hook" || { say "✗ stage.sh 或 prompt.sh 未引用 commands.txt 单一事实源"; return 1; }
-	say "✓ route/SKILL.md 体积符合预算（正文 ${bytes} / 8192 字节，frontmatter ${fm_bytes} / 400 字节）且子命令单一来源完整"
+	say "✓ route/SKILL.md 体积符合预算（正文 ${bytes} / 8192 字节，frontmatter ${fm_bytes} / 400 字节）"
 }
 
 check_dogfood_vendor() {
@@ -175,10 +153,8 @@ check_static_artifacts() {
 			grep -qF "\"./$rel\"" "$ROOT/package.json" || hits="${hits:+$hits, }$rel 未列出"
 			[ -d "$ROOT/$rel" ] || hits="${hits:+$hits, }$rel 不存在"
 		done
-		grep -qF '"./plugins/flow/extensions/pi.ts"' "$ROOT/package.json" || hits="${hits:+$hits, }plugins/flow/extensions/pi.ts 未列出"
-		for rel in pi.ts omp.ts common.ts; do [ -f "$ROOT/plugins/flow/extensions/$rel" ] || hits="${hits:+$hits, }extensions/$rel 不存在"; done
 	fi
-	[ -z "$hits" ] && say "✓ Pi package manifest 暴露了三个插件的 skills 和 flow 的提示扩展" || { say "✗ Pi package manifest 不完整：${hits}"; rc=1; }
+	[ -z "$hits" ] && say "✓ Pi package manifest 暴露了三个插件的 skills" || { say "✗ Pi package manifest 不完整：${hits}"; rc=1; }
 	check_flow_tree_sync "$ROOT" || rc=1
 	return "$rc"
 }
@@ -198,11 +174,10 @@ from pathlib import Path
 src, dst = Path(sys.argv[1]), Path(sys.argv[2])
 walk = lambda r: {p.relative_to(r).as_posix(): p for p in sorted(r.rglob("*")) if p.is_file() or p.is_symlink()}
 sf, df = walk(src), walk(dst)
-errs = [f"protocols 下存在非 .md 文件: {k}" for k in sorted(df) if k.startswith("protocols/") and not k.endswith(".md")]
-dk = {k for k in df if not k.startswith("protocols/")}
-errs.extend(f"plugins/flow 缺失: {k}" for k in sorted(set(sf) - dk))
-errs.extend(f"plugins/flow 多出: {k}" for k in sorted(dk - set(sf)))
-for k in sorted(set(sf) & dk):
+errs = []
+errs.extend(f"plugins/flow 缺失: {k}" for k in sorted(set(sf) - set(df)))
+errs.extend(f"plugins/flow 多出: {k}" for k in sorted(set(df) - set(sf)))
+for k in sorted(set(sf) & set(df)):
     a, b = sf[k], df[k]
     if k in (".claude-plugin/plugin.json", ".cursor-plugin/plugin.json"):
         ja, jb = json.loads(a.read_text(encoding="utf-8")), json.loads(b.read_text(encoding="utf-8"))
@@ -214,7 +189,7 @@ for k in sorted(set(sf) & dk):
 if errs: print("\n".join(errs[:20])); sys.exit(1)
 PY
 	); then say "✗ src/flow 与 plugins/flow 未同步："; printf '%s\n' "$out" | sed 's/^/  /'; return 1; fi
-	say "✓ src/flow 与 plugins/flow 除构建版本戳和 protocols/ 外完全同步，且无 __pycache__"
+	say "✓ src/flow 与 plugins/flow 除构建版本戳外完全同步，且无 __pycache__"
 }
 
 check_repo_size_budget() {

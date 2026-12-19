@@ -75,18 +75,7 @@ def _collect_rows(repo: Path | None) -> list[tuple[str, str, str, str, str, str,
         parts = pdir.name.split("___")
         if not pdir.is_dir() or len(parts) < 3 or not parts[1] or not parts[-1]: continue
         plugin, version = parts[1], parts[-1]
-        stale, src, ext = int(_is_stale("omp", plugin, version)), "omp-cache", home / ".omp/agent/extensions/jstack-flow-gates.ts"
-        if plugin == "flow" and ext.is_file():
-            target = ""
-            for line in ext.read_text(encoding="utf-8", errors="ignore").splitlines():
-                if line.startswith("export { default } from "):
-                    try: target = json.loads(line[len("export { default } from "):].rstrip(";"))
-                    except ValueError: target = ""
-                    break
-            tpath = Path(target) if target and Path(target).is_absolute() else (ext.parent / target if target else None)
-            fold = _manifest_version(tpath.parent.parent) if tpath else None
-            if not tpath or not tpath.is_file() or not fold or fold != version: stale, src = 1, f"omp-cache extension:{fold or 'unknown'}"
-        rows.append(("omp", "cache", plugin, version, str(pdir), src, 0, stale))
+        rows.append(("omp", "cache", plugin, version, str(pdir), "omp-cache", 0, int(_is_stale("omp", plugin, version))))
 
     for pdir in sorted((Path(os.environ.get("CURSOR_PLUGINS_DIR") or home / ".cursor/plugins") / "local").glob("*")):
         if pdir.is_dir() and (v := _manifest_version(pdir)):
@@ -109,7 +98,7 @@ def _collect_rows(repo: Path | None) -> list[tuple[str, str, str, str, str, str,
 
 def _probe_mcp_stdio(command: str, args: list[str], cwd: Path) -> tuple[bool, float, str]:
     t0 = time.monotonic()
-    req = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "jstack-doctor", "version": "3.0.2"}}}) + "\n"
+    req = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "jstack-doctor", "version": "4.0.0"}}}) + "\n"
     try: proc = subprocess.Popen([command, *args], cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     except OSError as exc: return False, round((time.monotonic() - t0) * 1000, 2), f"无法启动 MCP 服务：{exc}"
     try: out, err = proc.communicate(input=req, timeout=5)
@@ -173,11 +162,6 @@ def main(argv: list[str] | None = None) -> int:
         user_harnesses = {r[0] for r in final_rows if r[0] != "vendor" and r[1] != "project"}
         for h in sorted(proj_harnesses & user_harnesses):
             diagnostics.append({"code": "DUPLICATE_USER_PROJECT_WIRING", "severity": "warning", "harness": h, "capability_id": None, "path": None, "status": "conflict", "configured": True, "runtime_verified": False, "message": f"{h} 同时存在用户级和项目级接线（不自动覆盖）", "remediation": "确认期望的作用域，必要时用 uninstall 退役多余一侧"})
-        if "codex" in proj_harnesses:
-            codex_cfg = Path(os.environ.get("CODEX_HOME") or home / ".codex") / "config.toml"
-            ctext = codex_cfg.read_text(encoding="utf-8", errors="ignore") if codex_cfg.is_file() else ""
-            if str(repo) not in ctext or "[hooks.state]" not in ctext:
-                diagnostics.append({"code": "CODEX_HOOK_UNTRUSTED", "severity": "warning", "harness": "codex", "capability_id": None, "path": ".codex/hooks.json", "status": "untrusted", "configured": True, "runtime_verified": False, "message": "Codex 项目 .codex/hooks.json 尚未观测到信任记录", "remediation": "在 Codex 会话中信任 .codex/hooks.json 或传 --dangerously-bypass-hook-trust"})
         try: cfg_caps = cfg_mod.capabilities_settings(repo)
         except ValueError as exc:
             cfg_caps = {k: [] for k in ("skills", "agents", "mcp", "settings")}; rc = 1

@@ -8,15 +8,27 @@ HARNESSES = ("claude-code", "pi", "omp", "cursor", "codex")
 ENTRY_MODES, VENDOR_MODES = ("minimal", "full"), ("cas", "committed")
 ENTRY_SKILLS = {
     "minimal": {"flow": ("route",)},
-    "full": {"flow": ("route", "archive"), "pstack": ("poteto-mode",), "spec": ("grill-with-docs", "to-spec", "to-tickets", "wayfinder", "handoff", "setup-matt-pocock-skills")},
+    "full": {
+        "flow": ("route", "verify", "archive"),
+        "pstack": ("poteto-mode", "interrogate", "tdd", "blast-radius", "why", "how", "figure-it-out"),
+        "spec": ("grill-with-docs", "grilling", "domain-modeling", "to-spec", "to-tickets", "wayfinder", "handoff", "setup-matt-pocock-skills"),
+    },
 }
 HARNESS_SPECS = {
-    "claude-code": {"skills_dir": ".claude/skills", "instructions": ".claude/rules/jstack-route.md", "agents_dir": ".claude/agents", "agent_ext": ".md", "hooks": ".claude/settings.json", "mcp_file": ".mcp.json", "settings_file": ".claude/settings.json", "mcp_env": "${VAR}"},
-    "pi": {"skills_dir": ".agents/skills", "instructions": "AGENTS.md", "agents_dir": ".agents/agents", "agent_ext": ".md", "ext": ".pi/extensions/jstack-flow-gates.ts", "mcp_file": None, "settings_file": ".pi/settings.json", "mcp_env": ""},
-    "omp": {"skills_dir": ".agents/skills", "instructions": "AGENTS.md", "agents_dir": ".omp/agents", "agent_ext": ".md", "ext": ".omp/extensions/jstack-flow-gates.ts", "mcp_file": None, "settings_file": None, "mcp_env": ""},
-    "cursor": {"skills_dir": ".agents/skills", "instructions": "AGENTS.md", "agents_dir": ".cursor/agents", "agent_ext": ".md", "hooks": ".cursor/hooks.json", "mcp_file": ".cursor/mcp.json", "settings_file": None, "mcp_env": "${env:VAR}"},
-    "codex": {"skills_dir": ".agents/skills", "instructions": "AGENTS.md", "agents_dir": ".codex/agents", "agent_ext": ".toml", "hooks": ".codex/hooks.json", "mcp_file": None, "settings_file": None, "mcp_env": ""},
+    "claude-code": {"skills_dir": ".claude/skills", "instructions": ".claude/rules/jstack-route.md", "agents_dir": ".claude/agents", "agent_ext": ".md", "mcp_file": ".mcp.json", "settings_file": ".claude/settings.json", "mcp_env": "${VAR}"},
+    "pi": {"skills_dir": ".agents/skills", "instructions": "AGENTS.md", "agents_dir": ".agents/agents", "agent_ext": ".md", "mcp_file": None, "settings_file": ".pi/settings.json", "mcp_env": ""},
+    "omp": {"skills_dir": ".agents/skills", "instructions": "AGENTS.md", "agents_dir": ".omp/agents", "agent_ext": ".md", "mcp_file": None, "settings_file": None, "mcp_env": ""},
+    "cursor": {"skills_dir": ".agents/skills", "instructions": "AGENTS.md", "agents_dir": ".cursor/agents", "agent_ext": ".md", "mcp_file": ".cursor/mcp.json", "settings_file": None, "mcp_env": "${env:VAR}"},
+    "codex": {"skills_dir": ".agents/skills", "instructions": "AGENTS.md", "agents_dir": ".codex/agents", "agent_ext": ".toml", "mcp_file": None, "settings_file": None, "mcp_env": ""},
 }
+LEGACY_RECORDS = {
+    "claude-code": {".claude/settings.json"},
+    "pi": {".pi/extensions/jstack-flow-gates.ts"},
+    "omp": {".omp/extensions/jstack-flow-gates.ts"},
+    "cursor": {".cursor/hooks.json"},
+    "codex": {".codex/hooks.json"},
+}
+LEGACY_EXTENSIONS = {".pi/extensions/jstack-flow-gates.ts", ".omp/extensions/jstack-flow-gates.ts"}
 MCP_FILES = {".mcp.json", ".cursor/mcp.json"}
 AGENTS = ("poteto-agent", "comment-sicko")
 NON_ROUTE_SKILL_RE = re.compile(r"\.(?:claude|agents)/skills/(?!route$)[^/]+")
@@ -25,8 +37,8 @@ LOCK, VENDOR, PI_SETTINGS, AGENT_INSTRUCTIONS = ".jstack/lock.json", ".jstack/ve
 CLAUDE_ROUTE_RULE, ROUTE_SKILL, VENDOR_EXCLUDE_ENTRY = ".claude/rules/jstack-route.md", ".jstack/vendor/plugins/flow/skills/route/SKILL.md", "/.jstack/vendor/"
 ROUTE_INSTRUCTIONS = (
     "## JStack workflow\n\nFor code changes, reviews, debugging, or questions about this repository, "
-    f"load its `route` skill first (or read `{ROUTE_SKILL}`). If `.jstack/vendor/` is missing, run `jstack hydrate`; "
-    "without `jstack`, reproduce/inspect tests, make the minimal change, verify checks, and stop at PR-ready.\n\n"
+    f"load its `route` skill first (or read `{ROUTE_SKILL}`), then use the installed `spec` and `pstack` skills directly. "
+    "If `.jstack/vendor/` is missing, run `jstack hydrate`; without `jstack`, reproduce/inspect tests, make the minimal change, verify checks, and stop at PR-ready.\n\n"
     "Skip routing for ordinary conversation or an explicit other workflow entry.\n"
 ).encode("utf-8")
 ROUTE_BLOCK_START, ROUTE_BLOCK_END = b"<!-- BEGIN jstack:route -->", b"<!-- END jstack:route -->"
@@ -127,7 +139,7 @@ def harness_records(harness: str, entry_mode: str) -> list[str]:
     return recs + [f"{spec['agents_dir']}/{a}{spec['agent_ext']}" for a in AGENTS]
 
 def full_inventory() -> dict[str, set[str]]:
-    inv = {h: set(harness_records(h, "full")) for h in HARNESSES}
+    inv = {h: set(harness_records(h, "full")) | LEGACY_RECORDS[h] for h in HARNESSES}
     inv["pi"].add(PI_SETTINGS)
     return inv
 
@@ -238,7 +250,7 @@ def read_lock(repo, inventory):
     if not isinstance(managed, dict) or set(managed) != record_paths(lock): raise ProjectError(f"{LOCK} 的入口记录与所有权证明不一致")
     for p, proof in managed.items():
         if p in MCP_FILES: expected_kinds = {"mcp"}
-        elif p in HOOKS: expected_kinds = {"hooks"}
+        elif p in HOOKS: expected_kinds = {"hooks", "settings"}
         elif p == PI_SETTINGS: expected_kinds = {"package", "settings"}
         elif p == AGENT_INSTRUCTIONS: expected_kinds = {"instructions"}
         elif "/skills/" in p: expected_kinds = {"symlink"}
@@ -414,16 +426,6 @@ def hook_entries(doc, *, cursor):
             ctx = {k: v for k, v in group.items() if k != "hooks"}
             for handler in handlers: yield event, ctx, handler, groups, group, handlers
 
-def generated_handlers(doc, path):
-    fragments = [[e, c, h] for e, c, h, *_ in hook_entries(doc, cursor=path == CURSOR_HOOKS)]
-    if not fragments: raise ProjectError(f"没有生成任何门禁：{path}")
-    return fragments
-
-def check_hook_targets(repo):
-    rel = f"{FLOW}/hooks/prompt.sh"
-    kind = mode(checked_path(repo, rel))
-    if kind is None or not stat.S_ISREG(kind) or not kind & stat.S_IXUSR: raise ProjectError(f"阶段提示需要可执行的 vendor 脚本：{rel}")
-
 def owned_hook_forms(path):
     for script, targets in OWNED_HOOK_EVENTS.items():
         cursor_cmd = f'"${{CURSOR_PROJECT_DIR}}/{FLOW}"/hooks/{script}.sh'
@@ -524,42 +526,24 @@ def _apply_managed_settings(doc: dict[str, object], path: str, desired: dict[str
         proof["settings"] = desired
         proof["settings_sha256"] = fingerprint(sorted(desired.items()))
 
-def install_hooks(repo, stage, path, prior, desired_settings=None):
+def install_settings(repo, path, desired_settings, prior):
     source = checked_path(repo, path)
     current = json_object(source, optional=True)
-    original, generated = copy.deepcopy(current), json_object(stage / path)
-    expected = generated_handlers(generated, path)
-    if path == CODEX_HOOKS and any(LEGACY_CODEX.fullmatch(command_for(h)) or ABSOLUTE_FLOW.search(command_for(h)) for _, _, h in expected):
-        raise ProjectError(f"生成的 {path} 包含暂存机上的绝对路径")
-    cursor, retired = path == CURSOR_HOOKS, set()
+    original = copy.deepcopy(current)
     if prior and mode(source) is not None:
-        verify_shared(current, path, prior); remove_hooks(current, path, prior["fragments"])
+        verify_shared(current, path, prior)
+        if prior["kind"] == "hooks":
+            remove_hooks(current, path, prior["fragments"])
+            hooks = current.get("hooks", {})
+            for event in prior.get("created_events", []):
+                if hooks.get(event) == []: del hooks[event]
+            if not hooks and prior.get("created_hooks"): current.pop("hooks", None)
         for sk in (prior.get("settings") or {}): current.pop(sk, None)
-        retired.update(prior["created_events"])
-        retired.update(f[0] for f in prior["fragments"] if legacy_guard_fragment(path, f))
-    hooks = current.setdefault("hooks", {})
-    existing_list = [list(e[:3]) for e in hook_entries(current, cursor=cursor)]
-    for f in expected:
-        if f in existing_list: raise ProjectError(f"{path} 已有相同门禁，无法证明由 jstack 生成：{f[0]}")
-    created_events = {e for e in generated["hooks"] if e not in hooks}
-    for e, groups in generated["hooks"].items(): hooks.setdefault(e, []).extend(groups)
-    for e in retired - set(generated["hooks"]):
-        if hooks.get(e) == []: del hooks[e]
-    created_version = False
-    if cursor:
-        version = generated["version"]
-        if "version" in current and current["version"] != version: raise ProjectError(f"{path} 已有不兼容的 version：{current['version']}")
-        created_version = "version" not in current or bool(prior and prior.get("created_version"))
-        current["version"] = version
-    proof = shared_config_proof(
-        "hooks", expected, created_file=mode(source) is None or bool(prior and prior.get("created_file")),
-        created_hooks="hooks" not in original or bool(prior and prior.get("created_hooks")),
-        created_events=sorted((created_events | set((prior or {}).get("created_events", []))) & set(generated["hooks"])),
-    )
-    if cursor: proof.update(version=version, created_version=created_version)
-    _apply_managed_settings(current, path, desired_settings or {}, proof)
+    for k, v in desired_settings.items():
+        if k in current: raise ProjectError(f"{path} 已有用户设置键 {k}，拒绝覆盖")
+        current[k] = v
+    proof = {"kind": "settings", "sha256": fingerprint(sorted(desired_settings.items())), "settings": desired_settings, "created_file": mode(source) is None or bool(prior and prior.get("created_file"))}
     validate_proof(path, proof)
-    if path == CODEX_HOOKS: check_codex_commands(repo, current)
     return proof, None if current == original else encoded(current)
 
 def install_mcp(repo, path, desired_servers, prior):
@@ -703,7 +687,7 @@ def warn_codex_override(repo, harnesses):
     if not override.is_file(): return
     with override.open("rb") as stream:
         if not any(chunk.strip() for chunk in iter(lambda: stream.read(8192), b"")): return
-    print(f"! Codex 优先读取 AGENTS.override.md。请核对其中的工程任务入口，可加入下列指令。\n  工程任务先读取 `{ROUTE_SKILL}` 并按其阶段表执行。", file=sys.stderr)
+    print(f"! Codex 优先读取 AGENTS.override.md。请核对其中的工程任务入口，可加入下列指令。\n  工程任务先读取 `{ROUTE_SKILL}` 并直接调用已安装的 spec / pstack 技能。", file=sys.stderr)
 
 def verify_record(repo, path, proof):
     target = checked_path(repo, path)
@@ -835,18 +819,6 @@ def _stage_agent_file(h: str, name: str, src_a: Path, dst_a: Path, *, source_lab
         lbl = source_label or (f".jstack/vendor/plugins/pstack/agents/{name}.md" if h == "claude-code" else f"pstack/agents/{name}.md")
         dst_a.write_bytes(src_a.read_bytes() + f"\n<!-- generated by jstack install --scope project; source: {lbl} -->\n".encode("utf-8"))
 
-def _stage_hook_json(stage: Path, path: str) -> None:
-    dst = stage / path; dst.parent.mkdir(parents=True, exist_ok=True)
-    if path == CURSOR_HOOKS:
-        doc = {"version": 1, "hooks": {"beforeSubmitPrompt": [{"command": f'"${{CURSOR_PROJECT_DIR}}/{FLOW}"/hooks/prompt.sh', "timeout": 10}]}}
-    else:
-        if path == CODEX_HOOKS:
-            handler = next(owned_hook_forms(path))[0][2]
-        else:
-            handler = {"type": "command", "command": f'JSTACK_CURSOR_HOOK_SOURCE=claude-project exec "${{CLAUDE_PROJECT_DIR}}/{FLOW}/hooks/prompt.sh"', "timeout": 10}
-        doc = {"hooks": {"UserPromptSubmit": [{"hooks": [handler]}]}}
-    dst.write_bytes(encoded(doc))
-
 def stage_project(source_root: Path, stage: Path, entry_mode: str, vendor_mode: str, harnesses: list[str], *, repo: Path | None = None) -> dict[str, object]:
     vendor, linked_dirs = stage / VENDOR, set()
     _stage_vendor_from_source(source_root, vendor)
@@ -861,10 +833,6 @@ def stage_project(source_root: Path, stage: Path, entry_mode: str, vendor_mode: 
                     rel = next((f".jstack/vendor/plugins/{p}/skills/{sub}" for sub in (skill, f"engineering/{skill}", f"productivity/{skill}") if (vendor / f"plugins/{p}/skills/{sub}/SKILL.md").is_file()), None)
                     if not rel: raise ProjectError(f"vendor 里缺少 {p} 的入口 skill {skill}")
                     (stage / sdir / skill).symlink_to(f"../../{rel}")
-        if "ext" in spec:
-            ep = stage / spec["ext"]; ep.parent.mkdir(parents=True, exist_ok=True)
-            ep.write_text(f'// generated by jstack install --scope project\nexport {{ default }} from "../../{FLOW}/extensions/{h}.ts";\n', encoding="utf-8")
-        if "hooks" in spec: _stage_hook_json(stage, spec["hooks"])
         adir = stage / spec["agents_dir"]; adir.mkdir(parents=True, exist_ok=True)
         for name in AGENTS:
             src_a = (source_root / f"plugins/pstack-cursor/agents/{name}.md") if h == "cursor" else (vendor / f"plugins/pstack/agents/{name}.md")
@@ -913,7 +881,6 @@ def install(repo, stage, dry, recommendation, locked, inventory, *, plan=None):
     warn_codex_override(repo, requested)
     if not previous <= requested or (locked and previous != requested): raise ProjectError("预检期间 harness 记录有变化，请重试")
     old_proofs, proposed = old.get("managed", {}), record_paths(desired)
-    if HOOKS & proposed: check_hook_targets(stage)
     managed, changes = {}, {}
     vendor_mode, old_vendor_mode = desired.get("vendor_mode") or "cas", (old.get("vendor_mode", "committed") if old else None)
     vendor_target = checked_path(repo, VENDOR)
@@ -934,7 +901,7 @@ def install(repo, stage, dry, recommendation, locked, inventory, *, plan=None):
             proof, data = install_mcp(repo, path, plan["mcp"].get(path, {}), prior)
             if data is not None: changes[path] = data
         elif path in HOOKS:
-            proof, data = install_hooks(repo, stage, path, prior, desired_settings=plan["settings"].get(path))
+            proof, data = install_settings(repo, path, plan["settings"].get(path, {}), prior)
             if data is not None: changes[path] = data
         elif path == AGENT_INSTRUCTIONS:
             proof, data = install_instructions(repo, target, prior)
@@ -977,9 +944,12 @@ def install(repo, stage, dry, recommendation, locked, inventory, *, plan=None):
     if recommendation == "no-pi-recommended": removed.discard(PI_SETTINGS)
     _, _, old_cap_paths = _lock_capability_maps(old)
     for path in sorted(list(removed)):
-        if path in old_cap_paths or path in MCP_FILES or (path == PI_SETTINGS and old_proofs.get(path, {}).get("kind") == "settings") or (desired.get("entry_mode") == "minimal" and NON_ROUTE_SKILL_RE.fullmatch(path) and old_proofs.get(path, {}).get("kind") == "symlink"):
+        pkind = old_proofs.get(path, {}).get("kind")
+        retire_legacy = pkind == "hooks" or path in LEGACY_EXTENSIONS
+        retire_skill = desired.get("entry_mode") == "minimal" and NON_ROUTE_SKILL_RE.fullmatch(path) and pkind == "symlink"
+        if path in old_cap_paths or path in MCP_FILES or (path == PI_SETTINGS and pkind == "settings") or retire_legacy or retire_skill:
             verify_record(repo, path, old_proofs[path])
-            changes[path] = remove_shared(repo, path, old_proofs[path]) if old_proofs[path]["kind"] in {"hooks", "package", "mcp", "settings"} else None
+            changes[path] = remove_shared(repo, path, old_proofs[path]) if pkind in {"hooks", "package", "mcp", "settings"} else None
             removed.discard(path)
     if removed: raise ProjectError("更新会丢失已记录的入口，先退役对应 harness")
     for h in desired["harnesses"].values(): h["records"] = [p for p in h["records"] if p in managed]
@@ -1142,8 +1112,9 @@ def doctor(repo, source, inventory):
     if tree is None: raise ProjectError(f"vendor 尚未水合（.jstack/vendor 缺失）；请运行 jstack hydrate --repo {repo}" if vendor_mode == "cas" else "vendor 树哈希与 lock 不一致")
     if tree != expected_tree: raise ProjectError("vendor 树哈希与 lock 不一致")
     if integrity != lock["vendor"].get("integrity"): raise ProjectError("vendor 完整性指纹与 lock 不一致")
-    if HOOKS & set(lock["managed"]): check_hook_targets(repo)
     problems = []
+    if any(p.get("kind") == "hooks" for p in lock["managed"].values()) or (LEGACY_EXTENSIONS & set(lock["managed"])):
+        problems.append("旧版 hook/扩展接线已停用，请运行 jstack refresh 清理")
     if vendor_mode == "cas":
         if has_writable_files(vendor_dir): problems.append(f"水合目录 {VENDOR} 存在可写文件（应为只读 0444/0555）；请运行 jstack hydrate --repo {repo}")
         cas_dir = cas_root() / str(expected_tree)
@@ -1159,7 +1130,7 @@ def doctor(repo, source, inventory):
     for path in sorted(record_paths(lock)):
         try: verify_record(repo, path, lock["managed"][path])
         except ProjectError as exc: problems.append(str(exc))
-    if "codex" in lock.get("harnesses", {}):
+    if "codex" in lock.get("harnesses", {}) and CODEX_HOOKS in lock.get("managed", {}):
         try: check_codex_commands(repo, json_object(checked_path(repo, CODEX_HOOKS), optional=True))
         except ProjectError as exc: problems.append(str(exc))
     if lock.get("entry_mode") == "full":
@@ -1283,9 +1254,6 @@ def main() -> int:
     if action == "stage-codex-agents":
         for name in AGENTS: _stage_codex_agent(name, Path(args[0]) / f"plugins/pstack/agents/{name}.md", Path(raw_repo) / f".codex/agents/{name}.toml")
         return 0
-    if action == "stage-hooks":
-        for p in HOOKS: _stage_hook_json(Path(raw_repo), p)
-        return 0
     candidate = Path(raw_repo)
     if candidate.is_symlink(): raise ProjectError(f"项目目录不能是符号链接：{candidate}")
     repo = candidate.resolve(strict=True)
@@ -1300,7 +1268,7 @@ def main() -> int:
         if action == "project-install":
             source_root, dry_s, csv, rec, locked_s, emode, vmode = Path(args[0]), args[1], args[2], args[3], args[4], args[5], args[6]
             lock = read_lock(repo, inventory)
-            if emode == "auto": emode = lock.get("entry_mode") or "minimal" if lock else "minimal"
+            if emode == "auto": emode = lock.get("entry_mode") or "full" if lock else "full"
             if vmode == "auto": vmode = (lock.get("vendor_mode") or "committed") if lock else "cas"
             names = set(lock.get("harnesses", {}))
             if locked_s == "1":

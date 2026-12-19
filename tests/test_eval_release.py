@@ -18,7 +18,7 @@ if [ "$mode" = timeout ]; then
 fi
 printf '%s\\n' '{{"type":"session","version":3,"id":"mock","cwd":"/tmp"}}' '{{"type":"agent_start"}}' '{{"type":"turn_start"}}'
 if [ "$mode" = ok ] || [ "$mode" = exit ]; then
-  printf '%s\\n' '{{"type":"tool_execution_start","toolCallId":"c1","toolName":"read","args":{{"path":"/repo/plugins/flow/skills/route/SKILL.md"}}}}' '{{"type":"tool_execution_start","toolCallId":"c2","toolName":"bash","args":{{"command":".agents/skills/route/locate.sh --guide spec:to-tickets"}}}}'
+  printf '%s\\n' '{{"type":"tool_execution_start","toolCallId":"c1","toolName":"read","args":{{"path":"/repo/plugins/flow/skills/route/SKILL.md"}}}}' '{{"type":"tool_execution_start","toolCallId":"c2","toolName":"read","args":{{"path":"/repo/plugins/pstack/skills/poteto-mode/SKILL.md"}}}}'
 fi
 if [ "$mode" = error ]; then
   printf '%s\\n' '{{"type":"message_end","message":{{"role":"assistant","content":[{{"type":"text","text":"done"}}],"usage":{{"input":1,"output":1,"cacheRead":0,"cacheWrite":0,"totalTokens":2,"cost":{{"total":0.1}}}},"stopReason":"error","errorMessage":"boom"}}}}'
@@ -41,10 +41,9 @@ printf '%s\\n' "$(command -v gbrain)" >"$out/claude-gbrain.txt"
 if [ -n "${{CLAUDE_CONFIG_DIR:-}}" ] && [ -f "$CLAUDE_CONFIG_DIR/settings.json" ]; then
   printf '%s\\n' "$(jq -r 'has("hooks")' "$CLAUDE_CONFIG_DIR/settings.json" 2>/dev/null)" >"$out/claude-user-hooks.txt"
 else printf 'missing\\n' >"$out/claude-user-hooks.txt"; fi
-[ -f .claude/settings.json ] && grep -q '\\.jstack/vendor/plugins/flow' .claude/settings.json && [ -L .claude/skills/route ] && [ -d .jstack/vendor/plugins/flow ] && printf 'project\\n' >"$out/claude-install.txt" || printf 'none\\n' >"$out/claude-install.txt"
+[ -f .claude/rules/jstack-route.md ] && [ -L .claude/skills/route ] && [ -L .claude/skills/poteto-mode ] && [ -d .jstack/vendor/plugins/flow ] && printf 'project\\n' >"$out/claude-install.txt" || printf 'none\\n' >"$out/claude-install.txt"
 printf '%s\\n' '{{"type":"system","subtype":"init","model":"mock-claude"}}'
-printf '%s\\n' '{{"type":"assistant","parent_tool_use_id":null,"message":{{"content":[{{"type":"text","text":"done"}},{{"type":"tool_use","name":"Skill","input":{{"skill":"route"}}}},{{"type":"tool_use","name":"Read","input":{{"file_path":"/repo/.jstack/vendor/plugins/flow/protocols/patch.md"}}}},{{"type":"tool_use","name":"Bash","input":{{"command":"locate.sh --guide pstack:blast-radius --page 2"}}}},{{"type":"tool_use","name":"Bash","input":{{"command":"locate.sh --json"}}}}]}}}}'
-[ -f .claude/settings.json ] && printf '%s\\n' '{{"type":"user","message":{{"content":[{{"type":"text","text":"Stop hook feedback:\\njstack verify 门禁"}}]}}}}'
+printf '%s\\n' '{{"type":"assistant","parent_tool_use_id":null,"message":{{"content":[{{"type":"text","text":"done"}},{{"type":"tool_use","name":"Skill","input":{{"skill":"route"}}}},{{"type":"tool_use","name":"Skill","input":{{"skill":"poteto-mode"}}}}]}}}}'
 if [ "$mode" = multi ]; then
   printf '%s\\n' '{{"type":"result","subtype":"success","is_error":false,"result":"first line\\nsecond line","session_id":"s","num_turns":1,"modelUsage":{{"mock-claude":{{"inputTokens":3,"outputTokens":2}}}},"total_cost_usd":0.1}}'
 elif [ "$mode" = attention ]; then
@@ -92,10 +91,10 @@ class EvalReleaseTests(unittest.TestCase):
         args = (od / "pi-args.txt").read_text(encoding="utf-8").splitlines()
         for f in ("--no-session", "--no-mcp", "--no-extensions", "--no-skills", "--no-prompt-templates", "--no-context-files", "--no-approve"):
             self.assertIn(f, args)
-        self.assertEqual(args.count("--skill"), 3); self.assertEqual(args.count("--model"), 1); self.assertEqual(args[-1], "do the thing")
+        self.assertEqual(args.count("--skill"), 3); self.assertEqual(args.count("--model"), 1); self.assertNotIn("-e", args); self.assertEqual(args[-1], "do the thing")
         rec = json.loads((od / "results.jsonl").read_text(encoding="utf-8").splitlines()[0])
-        self.assertEqual((rec["harness"], rec["provider"], rec["thinking"], rec["pass"], rec["tokens"], rec["premium_tokens"], rec["cost_usd"], rec["route"], rec["gates"], rec["guide_reads"]),
-                         ("pi", "mock-provider", "high", True, 12, 0, 0.5, True, "extension", 1))
+        self.assertEqual((rec["harness"], rec["provider"], rec["thinking"], rec["pass"], rec["tokens"], rec["premium_tokens"], rec["cost_usd"], rec["route"], rec["poteto"], rec["gates"]),
+                         ("pi", "mock-provider", "high", True, 12, 0, 0.5, True, True, "route"))
 
         for mode, field, expected in [("no_usage", "tokens", None), ("no_end", "pass", False), ("error", "pass", False), ("exit", "pass", False)]:
             d = self.out / f"pi-{mode}"; d.mkdir()
@@ -133,8 +132,8 @@ class EvalReleaseTests(unittest.TestCase):
         _, res = self._run_eval("claude-def", ["--group", "workflow", "--model", "mock-claude", "--keep", "t-one"])
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         rec = json.loads((od / "results.jsonl").read_text(encoding="utf-8").splitlines()[0])
-        self.assertEqual((rec["harness"], rec["pass"], rec["group"], rec["gates"], rec["stop_blocks"], rec["protocol_reads"], rec["guide_reads"]),
-                         ("claude", True, "workflow", "project", 1, 1, 1))
+        self.assertEqual((rec["harness"], rec["pass"], rec["group"], rec["gates"], rec["stop_blocks"], rec["route"], rec["poteto"]),
+                         ("claude", True, "workflow", "route", 0, True, True))
         self.assertEqual((od / "claude-install.txt").read_text().strip(), "project")
         self.assertEqual((od / "claude-user-hooks.txt").read_text().strip(), "false")
 
@@ -199,22 +198,19 @@ class EvalReleaseTests(unittest.TestCase):
                 self.assertFalse((cfg / "skills/route").exists())
                 self.assertTrue(json.loads(args[args.index("--settings") + 1])["disableAllHooks"])
 
-    def test_pi_smoke_uses_project_route_and_real_completion_events(self) -> None:
-        installed = self.iso.base / "smoke/pi/project with spaces"
-        init_git_repo(installed)
+    def test_pi_smoke_uses_project_skills_and_real_completion_events(self) -> None:
         self.iso.write_shim("pi", "#!/bin/bash\nexit 99\n")
         env = self.iso.env()
-        install = run_cmd([str(REPO / "jstack"), "install", "--scope", "project", "--harnesses", "pi", "--repo", str(installed)], env=env)
-        self.assertEqual(install.returncode, 0, install.stderr)
         fixture = r'''
 set -euo pipefail
 ROOT=$1 WORK=$2
+project_install_tool() { python3 -I -B "$ROOT/scripts/project-install.py" "$@"; }
+source "$ROOT/scripts/user-install.sh"
 source "$ROOT/scripts/jstack-smoke.sh"
 say() { echo "$*"; }
-smoke_project() { :; }
 smoke_run() {
   case "$1" in
-    "Pi skill catalog") echo '{"type":"message_end","message":{"role":"system","sections":{"skills":"<name>route</name><name>grilling</name><name>setup-pstack</name>"}}}' >"$2" ;;
+    "Pi skill catalog") echo '{"type":"message_end","message":{"role":"system","sections":{"skills":"<name>route</name><name>grill-with-docs</name><name>poteto-mode</name>"}}}' >"$2" ;;
     "Pi /skill:poteto-mode") echo 'poteto-mode/SKILL.md PI-SKILL-OK' >"$2" ;;
     "Pi poteto-agent") echo dispatch; cp "$WORK/${2##*/}" "$2" ;;
     *) return 1 ;;
@@ -233,7 +229,7 @@ smoke_pi
                 (self.iso.base / f"subagent-{n}.jsonl").write_text("".join(json.dumps(e) + "\n" for e in rows))
             result = run_cmd(["/bin/bash", "-c", fixture, "_", str(REPO), str(self.iso.base)], env=env)
             self.assertEqual(result.returncode == 0, ok, result.stdout + result.stderr)
-            self.assertIn("直接核对项目 route", result.stdout)
+            self.assertIn("项目精选原生技能入口与 playbooks 完整", result.stdout)
             self.assertEqual(result.stdout.count("dispatch"), attempts)
 
     def test_codex_smoke_uses_isolated_project_catalog(self) -> None:
@@ -254,7 +250,7 @@ print(json.dumps([{"role":"developer","content":[{"text":text}]}]))
             return run_cmd(["/bin/bash", str(REPO / "jstack"), "smoke", "codex"], env=env, cwd=self.fix)
         result = smoke()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("codex smoke 离线通过（模型、Hook、委派未验证）", result.stdout)
+        self.assertIn("codex smoke 离线通过（模型、委派未验证）", result.stdout)
         self.assertNotIn("codex smoke 通过", result.stdout)
         shim.write_text(shim.read_text().replace("file: r3/", "file: r0/"))
         missing = smoke()
@@ -312,7 +308,7 @@ esac
             self.assertIn(sub, calls)
 
         log.write_text("")
-        marker = "✓ codex smoke 离线通过（模型、Hook、委派未验证）"
+        marker = "✓ codex smoke 离线通过（模型、委派未验证）"
         pub = run_cmd(["bash", str(REPO / "scripts/release.sh"), str(fix), "--publish"], cwd=fix, env={**base_env, "RELEASE_CODEX": marker})
         self.assertEqual(pub.returncode, 0, pub.stderr)
         self.assertIn(marker[2:], log.read_text())
