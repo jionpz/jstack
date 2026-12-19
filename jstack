@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# JStack — 分发并维护 pstack、spec、flow（五端原生技能与轻量校验）。
-#   ./jstack install [--all] [--scope user|project] [--repo <dir>] [--dry-run] [--harnesses <a,b>] [--entry-mode full|minimal] [--vendor-mode cas|committed] [--with-pi-recommended|--no-pi-recommended]
+# JStack — 分发并维护 pstack、spec、flow（多端原生技能与轻量校验）。
+#   ./jstack install [--all] [--local-only] [--scope user|project] [--repo <dir>] [--dry-run] [--harnesses <a,b>] [--entry-mode full|minimal] [--vendor-mode cas|committed] [--with-pi-recommended|--no-pi-recommended]
 #   ./jstack refresh [--repo <dir> ...] [--user] [--dry-run] [--entry-mode full|minimal] [--vendor-mode cas|committed]
 #   ./jstack hydrate [--repo <dir>] [--dry-run]     ./jstack migrate-cas [--repo <dir>] [--dry-run]
 #   ./jstack uninstall --scope project [--repo <dir>] [--dry-run] [--harnesses <a,b>]

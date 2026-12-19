@@ -19,7 +19,7 @@ FORBIDDEN_SETTING_KEYS = {
     "permissions", "hooks", "packages", "models", "providers", "env", "apiKey", "api_key",
     "token", "secret", "password", "sandbox", "sandbox_mode", "approval_policy", "mcpServers",
 }
-CAP_HARNESSES = ("claude-code", "pi", "omp", "cursor", "codex")
+CAP_HARNESSES = ("claude-code", "pi", "omp", "cursor", "codex", "opencode")
 
 
 def find_repo_root(start: Path | str | None = None) -> Path | None:
@@ -103,7 +103,6 @@ def adr_settings(repo: Path) -> tuple[str, int]:
     adr = dd.get("adr") if isinstance(dd.get("adr"), str) and dd["adr"] else "docs/adr"
     raw = os.environ.get("JSTACK_ADR_MAX") or dd.get("adr_max") or 50
     return adr, raw if type(raw) is int and raw > 0 else (int(raw) if isinstance(raw, str) and raw.isdigit() and int(raw) > 0 else 50)
-
 
 def capabilities_settings(repo: Path) -> dict[str, list[dict[str, object]]]:
     raw = (load_json_object(repo / ".jstack/config.json", "仓库级配置") or {}).get("capabilities")

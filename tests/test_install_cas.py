@@ -84,6 +84,27 @@ class InstallAndCasTests(unittest.TestCase):
     def _run_js(self, *args: str, cli: Path = JSTACK, cwd: Path | None = None, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
         return run_cmd([str(cli), *args], cwd=cwd, env=env or self.env)
 
+    def test_opencode_project_entry_shares_route_and_preserves_host_config(self) -> None:
+        app = self.iso.base / "opencode-project"; init_git_repo(app)
+        config = app / "opencode.json"
+        config.write_text('{"permissions":[{"action":"*","resource":"*","effect":"deny"}]}')
+        original = config.read_bytes()
+        for cmd in (("install", "--scope", "project", "--harnesses", "opencode,codex"), ("refresh",)):
+            result = self._run_js(*cmd, "--repo", str(app))
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertTrue((app / ".agents/skills/route/SKILL.md").is_file())
+            self.assertEqual(config.read_bytes(), original)
+        lock = json.loads((app / ".jstack/lock.json").read_text())
+        op_recs = set(lock["harnesses"]["opencode"]["records"])
+        self.assertEqual(lock["entry_mode"], "full")
+        self.assertEqual(len(op_recs), 19)
+        self.assertTrue({"AGENTS.md", ".agents/skills/route", ".agents/skills/poteto-mode"} <= op_recs)
+        self.assertTrue(all(p == "AGENTS.md" or p.startswith(".agents/skills/") for p in op_recs))
+        result = self._run_js("uninstall", "--scope", "project", "--harnesses", "opencode", "--repo", str(app))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertTrue((app / ".agents/skills/route/SKILL.md").is_file())  # still owned by Codex
+        self.assertEqual(config.read_bytes(), original)
+
     def test_cas_hydration_worktree_and_migrate(self) -> None:
         src_a, src_b = self.iso.base / "js-a", self.iso.base / "js-b"
         _copy_checkout(src_a)
@@ -246,7 +267,7 @@ class InstallAndCasTests(unittest.TestCase):
         self.assertFalse((r / ".pi/settings.json").exists()); self.assertFalse((r / ".cursor/skills").exists())
         lock = json.loads((r / ".jstack/lock.json").read_text())
         self.assertEqual((lock["entry_mode"], lock["vendor_mode"]), ("full", "cas"))
-        self.assertEqual(sorted(lock["harnesses"].keys()), ["claude-code", "codex", "cursor", "omp", "pi"])
+        self.assertEqual(sorted(lock["harnesses"].keys()), ["claude-code", "codex", "cursor", "omp", "opencode", "pi"])
         self.assertEqual(lock["vendor"]["tree"], _tree_hash(r / ".jstack/vendor"))
         for p in PLUGINS:
             pv = json.loads((REPO / f"plugins/{p}/.claude-plugin/plugin.json").read_text())["version"]
@@ -348,6 +369,77 @@ class InstallAndCasTests(unittest.TestCase):
         self.assertFalse(ext_f.exists())
         self.assertEqual(json.loads((leg / ".claude/settings.json").read_text()), {"userSetting": "keep"})
         self.assertEqual(self._run_js("doctor", "--repo", str(leg)).returncode, 0)
+
+    def test_local_only_project_install(self) -> None:
+        app = self.iso.base / "app-local-only"; init_git_repo(app)
+        excluded = app / ".git/info/exclude"
+        user_excludes = excluded.read_bytes() + b"/my-notes.txt\n"
+        excluded.write_bytes(user_excludes)
+        (app / "AGENTS.md").write_text("team\n")
+        run_cmd(["git", "-C", str(app), "add", "-A"], env=self.env)
+        run_cmd(["git", "-C", str(app), "commit", "-qm", "team"], env=self.env)
+        (app / "AGENTS.md").write_text("team\nmy local edit\n")
+        res = self._run_js("install", "--all", "--scope", "project", "--local-only", "--repo", str(app))
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        lock_path = app / ".jstack/lock.json"
+        self.assertTrue(json.loads(lock_path.read_text())["local_only"])
+        self.assertEqual((app / "AGENTS.md").read_text(), "team\nmy local edit\n")
+        self.assertEqual(run_cmd(["git", "-C", str(app), "status", "--porcelain"], env=self.env).stdout, " M AGENTS.md\n")
+        self.assertIn("/.jstack/lock.json", excluded.read_text())
+        self.assertTrue((app / ".agents/skills/route/SKILL.md").is_file())
+        self.assertEqual(self._run_js("doctor", "--repo", str(app)).returncode, 0)
+        self.assertEqual(self._run_js("refresh", "--repo", str(app)).returncode, 0)
+        self.assertTrue(json.loads(lock_path.read_text())["local_only"])
+        removed = self._run_js("uninstall", "--scope", "project", "--repo", str(app))
+        self.assertEqual(removed.returncode, 0, removed.stdout + removed.stderr)
+        self.assertEqual(excluded.read_bytes(), user_excludes)
+        self.assertEqual(run_cmd(["git", "-C", str(app), "ls-files", "-v", "AGENTS.md"], env=self.env).stdout, "H AGENTS.md\n")
+        self.assertEqual(run_cmd(["git", "-C", str(app), "status", "--porcelain"], env=self.env).stdout, " M AGENTS.md\n")
+
+    def test_local_only_refusals_leave_git_and_project_unmodified(self) -> None:
+        app = self.iso.base / "local-refuse"; app.mkdir()
+        args = ("install", "--harnesses", "claude-code", "--scope", "project", "--local-only", "--repo", str(app))
+        def refused(*extra):
+            res = self._run_js(*args, *extra)
+            self.assertNotEqual(res.returncode, 0, res.stdout + res.stderr)
+            return res
+        self.assertIn("独立 Git 克隆", refused().stderr)
+        self.assertFalse((app / ".jstack").exists())
+        init_git_repo(app)
+        ignored = app / ".git/info/exclude"; initial_excludes = ignored.read_bytes()
+        self.assertIn("只支持 cas", refused("--vendor-mode", "committed").stderr)
+        config = app / ".claude/rules/jstack-route.md"; config.parent.mkdir(parents=True); config.write_text("# team rule\n")
+        run_cmd(["git", "-C", str(app), "add", "-A"], env=self.env)
+        run_cmd(["git", "-C", str(app), "commit", "-qm", "team"], env=self.env)
+        self.assertIn(".claude/rules/jstack-route.md", refused().stderr)
+        self.assertEqual(config.read_text(), "# team rule\n")
+        run_cmd(["git", "-C", str(app), "rm", ".claude/rules/jstack-route.md"], env=self.env)
+        (app / ".gitignore").write_text("!/.jstack/lock.json\n")
+        self.assertIn("未被 Git 忽略", refused().stderr)
+        self.assertEqual(ignored.read_bytes(), initial_excludes)
+        self.assertFalse((app / ".jstack").exists())
+        self.assertFalse(config.exists())
+
+    def test_install_lock_rejects_ephemeral_source_branch(self) -> None:
+        src = self.iso.base / "source"; _copy_checkout(src); init_git_repo(src)
+        def git(*args):
+            return run_cmd(["git", "-C", str(src), *args], env=self.env)
+        git("add", "-A"); git("commit", "-qm", "release tree")
+        git("remote", "add", "origin", "https://github.com/jionpz/jstack.git")
+        main = git("rev-parse", "HEAD").stdout.strip()
+        git("update-ref", "refs/remotes/origin/main", main)
+        app = self.iso.base / "target"; init_git_repo(app)
+        args = ("install", "--scope", "project", "--repo", str(app))
+        applied = self._run_js(*args, cli=src / "jstack")
+        self.assertEqual(applied.returncode, 0, applied.stdout + applied.stderr)
+        lock = app / ".jstack/lock.json"
+        self.assertEqual(json.loads(lock.read_text())["jstack"]["commit"], main)
+        git("commit", "--allow-empty", "-qm", "candidate")
+        head = git("rev-parse", "HEAD").stdout.strip()
+        git("update-ref", "refs/remotes/origin/feature", head)
+        applied = self._run_js("refresh", "--repo", str(app), cli=src / "jstack")
+        self.assertEqual(applied.returncode, 0, applied.stdout + applied.stderr)
+        self.assertNotIn("commit", json.loads(lock.read_text())["jstack"])
 
     def test_pi_skill_filter_and_recommended(self) -> None:
         # Pi skill duplicate-name filter

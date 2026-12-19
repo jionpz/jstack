@@ -2,18 +2,18 @@
 
 JStack 不再安装任何每轮运行期 Hook 或 Pi/OMP 扩展（[ADR-0019](adr/0019-thin-skill-first-flow.md)）。模型选择、权限审批、沙箱边界与回合结束均由各宿主原生承担（[ADR-0009](adr/0009-model-choice-belongs-to-the-harness.md)、[ADR-0010](adr/0010-command-permissions-belong-to-the-harness.md)、[ADR-0016](adr/0016-harness-boundary.md)）。
 
-## 五端统一对照矩阵
+## 宿主能力对照矩阵
 
-| 维度 | Claude Code | Pi | OMP | Cursor | Codex |
-|---|---|---|---|---|---|
-| **发布分级** | 一等 | 一等 | 尽力而为 | 尽力而为 | 尽力而为 |
-| **用户级入口** | marketplace (`/flow:route`) | package (`install-pi`, `/skill:route`) | plugin (`omp`, `/skill:route`) | 本地副本 (`install-cursor`, `/route`) | plugin cache (`$flow:route`) |
-| **项目级技能目录** | `.claude/skills/` | `.agents/skills/` | `.agents/skills/` | `.agents/skills/` | `.agents/skills/` |
-| **项目级指令入口** | `.claude/rules/jstack-route.md` | `AGENTS.md` | `AGENTS.md` | `AGENTS.md` | `AGENTS.md` |
-| **项目级子代理** | `.claude/agents/*.md` | `.agents/agents/*.md` | `.omp/agents/*.md` | `.cursor/agents/*.md` | `.codex/agents/*.toml` |
-| **受管 MCP 投影** | `.mcp.json` | 不支持 | 不支持 | `.cursor/mcp.json` | 不支持 |
-| **受管 Settings 投影** | `.claude/settings.json` | `.pi/settings.json` | 不支持 | 不支持 | 不支持 |
-| **命令权限边界** | `.claude/settings.json` (`allow`/`ask`/`deny`) + 沙箱 | 容器/OS 与子代理边界 | 容器/OS（`--auto-approve`） | Allowlist / Denylist + 沙箱 | `approval_policy` / `sandbox_mode` |
+| 维度 | Claude Code | Pi | OMP | Cursor | Codex | OpenCode 2 |
+|---|---|---|---|---|---|---|
+| **发布分级** | 一等 | 一等 | 尽力而为 | 尽力而为 | 尽力而为 | 项目级技能入口 |
+| **用户级入口** | marketplace (`/flow:route`) | package (`install-pi`, `/skill:route`) | plugin (`omp`, `/skill:route`) | 本地副本 (`install-cursor`, `/route`) | plugin cache (`$flow:route`) | 无，使用项目安装 |
+| **项目级技能目录** | `.claude/skills/` | `.agents/skills/` | `.agents/skills/` | `.agents/skills/` | `.agents/skills/` | `.agents/skills/` |
+| **项目级指令入口** | `.claude/rules/jstack-route.md` | `AGENTS.md` | `AGENTS.md` | `AGENTS.md` | `AGENTS.md` | `AGENTS.md` |
+| **项目级子代理** | `.claude/agents/*.md` | `.agents/agents/*.md` | `.omp/agents/*.md` | `.cursor/agents/*.md` | `.codex/agents/*.toml` | 不支持 |
+| **受管 MCP 投影** | `.mcp.json` | 不支持 | 不支持 | `.cursor/mcp.json` | 不支持 | 不支持 |
+| **受管 Settings 投影** | `.claude/settings.json` | `.pi/settings.json` | 不支持 | 不支持 | 不支持 | 不支持 |
+| **命令权限边界** | `.claude/settings.json` (`allow`/`ask`/`deny`) + 沙箱 | 容器/OS 与子代理边界 | 容器/OS（`--auto-approve`） | Allowlist / Denylist + 沙箱 | `approval_policy` / `sandbox_mode` | OpenCode 本身执行权限；JStack 不放宽 |
 
 ## 入口模式与旧版接线清理
 
@@ -26,4 +26,5 @@ JStack 不再安装任何每轮运行期 Hook 或 Pi/OMP 扩展（[ADR-0019](adr
 1. **Cursor**：`pstack` 经 `patches/pstack-cursor/rules.tsv` 转换为 Cursor 原生树（`plugins/pstack-cursor`，`is_background: true`、去除非 Cursor adapter 提示）；`./jstack install-cursor` 采用普通目录复制以兼容 Cursor 本地加载器。
 2. **Codex**：若仓库存在 `AGENTS.override.md`，Codex 会优先读取它；安装器和 `doctor` 会提示人工核对入口指令。
 3. **OMP**：发布分级为尽力而为（未通过完整模型烟测），保留插件安装、项目投影与 `doctor` 检查。
-4. **独立验收降级**：在缺少原生子代理委派能力（或未装 Pi subagents）的环境中，`flow:verify` 允许直接执行真实表面验收并标注 `direct`（绝不计作独立验证）。
+4. **OpenCode 2**：仅提供项目级技能与 `AGENTS.md` 入口，不改动 `opencode.json`，也不自动注册子代理或放宽权限。
+5. **独立验收降级**：在缺少原生子代理委派能力（或未装 Pi subagents）的环境中，`flow:verify` 允许直接执行真实表面验收并标注 `direct`（绝不计作独立验证）。
