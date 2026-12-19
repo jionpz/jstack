@@ -103,7 +103,7 @@ class FlowCoreTests(unittest.TestCase):
         self.assertTrue((repo / ".githooks/pre-push").is_file())
         self.assertEqual(run_cmd([str(JSTACK), "pre-push", "uninstall", "--repo", str(repo)], cwd=self.iso.base, env=self.env).returncode, 0)
 
-        # Out-of-repo core.hooksPath targets (absolute, relative .., symlink escape, ~/) are rejected
+        # Out-of-repo core.hooksPath targets (absolute, relative .., symlink escape, ~/) and empty hooksPath are rejected
         outside = self.iso.base / "outside-hooks"; outside.mkdir()
         (repo / ".githooks-link").symlink_to(outside)
         for bad_hp in (str(outside), "../outside-hooks", ".githooks-link", "~/my-hooks"):
@@ -111,8 +111,30 @@ class FlowCoreTests(unittest.TestCase):
             res_out = run_cmd([str(JSTACK), "pre-push", "install", "--repo", str(repo)], cwd=self.iso.base, env=self.env)
             self.assertNotEqual(res_out.returncode, 0, f"should reject core.hooksPath={bad_hp}")
             self.assertIn("越出仓库边界", res_out.stderr)
+        run_cmd(["git", "-C", str(repo), "config", "core.hooksPath", ""], env=self.env)
+        res_empty = run_cmd([str(JSTACK), "pre-push", "install", "--repo", str(repo)], cwd=self.iso.base, env=self.env)
+        self.assertNotEqual(res_empty.returncode, 0)
+        self.assertIn("为空", res_empty.stderr)
         (repo / ".githooks-link").unlink()
         run_cmd(["git", "-C", str(repo), "config", "--unset", "core.hooksPath"], env=self.env)
+
+        # Default .git/hooks symlink escape and .git/hooks/pre-push symlink are rejected
+        secret_t = outside / "secret"; secret_t.write_text("#!/bin/sh\necho keep\n", encoding="utf-8")
+        hook_p.symlink_to(secret_t)
+        res_sym = run_cmd([str(JSTACK), "pre-push", "install", "--repo", str(repo)], env=self.env)
+        self.assertNotEqual(res_sym.returncode, 0)
+        self.assertIn("符号链接", res_sym.stderr)
+        self.assertTrue(hook_p.is_symlink())
+        hook_p.unlink()
+        saved_hooks = self.iso.base / "saved-hooks"
+        (repo / ".git/hooks").rename(saved_hooks)
+        (repo / ".git/hooks").symlink_to(outside)
+        res_hdir = run_cmd([str(JSTACK), "pre-push", "install", "--repo", str(repo)], env=self.env)
+        self.assertNotEqual(res_hdir.returncode, 0)
+        self.assertIn("越出仓库边界", res_hdir.stderr)
+        self.assertFalse((outside / "pre-push").exists())
+        (repo / ".git/hooks").unlink()
+        saved_hooks.rename(repo / ".git/hooks")
 
         # CRLF user POSIX hook restores exact original bytes on uninstall
         crlf_hook = b"#!/bin/sh\r\necho crlf-user\r\nexit 0\r\n"

@@ -202,8 +202,8 @@ def cmd_check(repo: Path | None, stdin_lines: Iterable[str] | None = None) -> in
 def _resolve_hook_path(wroot: Path) -> Path:
     common = _git_common_dir(wroot)
     hp = _run_git(wroot, "config", "--show-origin", "--path", "--get", "core.hooksPath", check=False)
-    if hp.returncode == 0 and hp.stdout.strip():
-        origin, _, raw = os.fsdecode(hp.stdout.strip()).partition("\t")
+    if hp.returncode == 0 and hp.stdout.rstrip(b"\r\n"):
+        origin, _, raw = os.fsdecode(hp.stdout.rstrip(b"\r\n")).partition("\t")
         if origin and not origin.startswith("file:"):
             raise VerifyError(f"仓库使用非本地 core.hooksPath（{origin}），拒绝修改全局配置")
         if origin.startswith("file:"):
@@ -211,15 +211,18 @@ def _resolve_hook_path(wroot: Path) -> Path:
             cfg_p = (raw_cfg if raw_cfg.is_absolute() else (wroot / raw_cfg)).resolve()
             if cfg_p != (common / "config").resolve() and not cfg_p.is_relative_to(wroot):
                 raise VerifyError(f"core.hooksPath 来自仓库外配置（{cfg_p}），请手动配置 pre-push")
-        target = Path(raw) if Path(raw).is_absolute() else (wroot / raw)
-        resolved = target.resolve()
-        if not (resolved.is_relative_to(wroot) or resolved.is_relative_to(common)):
-            raise VerifyError(f"core.hooksPath 目标目录越出仓库边界（{resolved}），请手动配置 pre-push")
-        hpath = resolved / "pre-push"
-        if hpath.is_symlink() or not hpath.resolve().is_relative_to(resolved):
-            raise VerifyError(f"pre-push 钩子路径越界或为符号链接（{hpath}），拒绝修改")
-        return hpath
-    return common / "hooks/pre-push"
+        if not raw.strip():
+            raise VerifyError("core.hooksPath 为空，拒绝自动安装 pre-push 钩子")
+        hooks_dir = Path(raw) if Path(raw).is_absolute() else (wroot / raw)
+    else:
+        hooks_dir = common / "hooks"
+    resolved = hooks_dir.resolve()
+    if not (resolved.is_relative_to(wroot) or resolved.is_relative_to(common)):
+        raise VerifyError(f"hooks 目标目录越出仓库边界（{resolved}），请手动配置 pre-push")
+    hpath = resolved / "pre-push"
+    if hpath.is_symlink() or not hpath.resolve().is_relative_to(resolved):
+        raise VerifyError(f"pre-push 钩子路径越界或为符号链接（{hpath}），拒绝修改")
+    return hpath
 
 
 def _hook_snippet(*, standalone: bool) -> str:
