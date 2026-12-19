@@ -201,6 +201,17 @@ class FlowCoreTests(unittest.TestCase):
         # No hooks or extensions created on fresh v4 install
         for obsolete in (".claude/settings.json", ".cursor/hooks.json", ".codex/hooks.json", ".pi/extensions/jstack-flow-gates.ts", ".omp/extensions/jstack-flow-gates.ts"):
             self.assertFalse((repo / obsolete).exists(), f"unexpected legacy file {obsolete}")
+        # Flow skill invariants: single-source verify tiers, explicit precedence, safe archive closeout
+        route_txt = (FLOW_BUILT / "skills/route/SKILL.md").read_text(encoding="utf-8")
+        verify_txt = (FLOW_BUILT / "skills/verify/SKILL.md").read_text(encoding="utf-8")
+        archive_txt = (FLOW_BUILT / "skills/archive/SKILL.md").read_text(encoding="utf-8")
+        self.assertNotIn("XS / Clear S", route_txt)
+        for token in ("Precedence", "flow:verify", "pstack:architect", "playbooks/perf-issue.md", "disable-model-invocation", "allow_implicit_invocation"):
+            self.assertIn(token, route_txt)
+        self.assertIn("single source of truth", verify_txt)
+        self.assertIn("distinct proof duties", verify_txt)
+        self.assertIn("before final verification", archive_txt)
+        self.assertIn("without explicit user approval", archive_txt)
 
 
 if __name__ == "__main__":

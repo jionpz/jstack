@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # jstack eval：用 claude -p 或 pi -p headless 跑 evals/tasks 里的固定任务，衡量工作流本身。
 #   ./jstack eval [--harness claude|pi] [--provider P] [--thinking L] [--samples N] [--jobs N]
-#                 [--model M] [--max-nudges N] [--group workflow|control|skills|both|all] [--out-dir DIR] [--keep] [任务名...]
+#                 [--model M] [--max-nudges N] [--group workflow|control|skills|route-only|route-verify|both|all|ablation] [--out-dir DIR] [--keep] [任务名...]
 #   ./jstack eval list | --selftest [任务名...]
 set -euo pipefail
 
@@ -61,6 +61,17 @@ prepare_workdir() {
 		log=$(dirname "$work")/install.log
 		"$ROOT/jstack" install --scope project --repo "$work" >"$log" 2>&1 || { say "  ✗ 项目级安装失败，日志在 $log"; tail -5 "$log" | sed 's/^/    /'; return 1; }
 		printf '/.jstack/\n/.claude/\n' >>"$work/.git/info/exclude"
+	elif { [ "$mode" = route-only ] || [ "$mode" = route-verify ]; } && [ "$HARNESS" = claude ]; then
+		mkdir -p "$work/.claude/rules" || return 1
+		python3 -IB - "$ROOT" "$work/.claude/rules/jstack-route.md" <<'PY' || return 1
+import importlib.util, sys
+from pathlib import Path
+spec = importlib.util.spec_from_file_location("_jpi", Path(sys.argv[1]) / "scripts/project-install.py")
+assert spec and spec.loader
+mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
+Path(sys.argv[2]).write_bytes(mod.ROUTE_INSTRUCTIONS)
+PY
+		printf '/.claude/\n' >>"$work/.git/info/exclude"
 	fi
 	git -C "$work" add -A && git -C "$work" -c user.name=tasknotes -c user.email=tasknotes@localhost -c commit.gpgsign=false -c core.hooksPath=/dev/null commit -qm 'initial commit' || return 1
 	[ ! -f "$TASKS_DIR/$task/setup.sh" ] || (cd "$work" && bash "$TASKS_DIR/$task/setup.sh" "$work") || return 1
@@ -120,26 +131,36 @@ def delta(vals):
     return s
 def tok(r, pat=None): return sum((v.get("inputTokens",0) or 0)+(v.get("outputTokens",0) or 0)+(v.get("cacheReadInputTokens",0) or 0)+(v.get("cacheCreationInputTokens",0) or 0) for k,v in (r.get("modelUsage") or {}).items() if pat is None or pat.search(k))
 rpath = lambda t: str((t.get("input") or {}).get("file_path") or (t.get("input") or {}).get("path") or "")
-is_sk = lambda t, n: t.get("name") == "Skill" and str((t.get("input") or {}).get("skill") or "").endswith(n)
-is_pr = lambda t: t.get("name") == "Read" and (bool(re.search(r"(^|/)protocols/[a-z0-9-]+\.md$", rpath(t))) or (bool(re.search(r"(^|/)skills/.+/(SKILL|stages|reference)\.md$", rpath(t))) and not re.search(r"(^|/)route/SKILL\.md$", rpath(t))))
-sb = sum(1 for r in rounds for e in r if e.get("type") == "user" for b in ((e.get("message") or {}).get("content") if isinstance((e.get("message") or {}).get("content"), list) else [(e.get("message") or {}).get("content")]) if isinstance(b, dict) and b.get("type") == "text" and isinstance(b.get("text"), str) and b["text"].startswith("Stop hook feedback:"))
+def skill_target(t):
+    if t.get("name") == "Skill":
+        s = str((t.get("input") or {}).get("skill") or "").strip().split(":")[-1]
+        return s or None
+    if t.get("name") == "Read":
+        rp = rpath(t)
+        if m := re.search(r"(?:^|/)playbooks/([a-z0-9-]+)\.md$", rp): return f"playbooks/{m.group(1)}"
+        if m := re.search(r"(?:^|/)([a-z0-9-]+)/SKILL\.md$", rp): return m.group(1)
+    return None
+loaded = [s for t in tools if (s := skill_target(t))]
+non_route = [s for s in loaded if s != "route"]
 err = None
 if int(to) != 1:
     for i, r in enumerate(res):
         if r is None: err = f"第 {i + 1} 轮没有 result 事件（退出码 {rcs[i]}）"; break
         if r.get("is_error"): err = f"第 {i + 1} 轮出错（{r.get('subtype')}）：{str(r.get('result') or '')[:200]}"; break
         if (rcs[i] if i < len(rcs) else 0) != 0: err = f"第 {i + 1} 轮退出码 {rcs[i]}：{str(r.get('result') or '')[:200]}"; break
+final_err = att_err or err
 rec = {"run_id": run_id, "date": date, "commit": commit, "harness": "claude", "provider": None, "thinking": None,
        "model": next((e.get("model") for r in rounds for e in r if e.get("type") == "system" and e.get("subtype") == "init" and e.get("model")), None),
        "task": task, "sample": int(sample), "group": group, "gates": gates, "pass": int(p_ok) == 1, "timed_out": int(to) == 1,
+       "false_done": (int(p_ok) != 1 and int(to) != 1 and final_err is None),
        "rounds": len(rounds), "nudges": int(nudges), "turns": sum((r or {}).get("num_turns", 0) or 0 for r in res), "wall_s": int(wall),
        "tokens": delta([tok(r) for r in res if r is not None]), "premium_tokens": delta([tok(r, prem_re) for r in res if r is not None]),
        "cost_usd": round(delta([(r.get("total_cost_usd") or 0) for r in res if r is not None]), 6),
-       "route": any(is_sk(t, "route") or (t.get("name") == "Read" and re.search(r"(^|/)route/SKILL\.md$", rpath(t))) for t in tools),
-       "protocol_reads": sum(1 for t in tools if is_pr(t)), "guide_reads": 0, "poteto": any(is_sk(t, "poteto-mode") or (t.get("name") == "Read" and rpath(t).endswith("poteto-mode/SKILL.md")) for t in tools),
-       "subagents": sum(1 for t in tools if t.get("name") in ("Agent", "Task")), "stop_blocks": sb, "error": err}
+       "route": "route" in loaded, "verify": "verify" in loaded,
+       "poteto": "poteto-mode" in loaded or any(s.startswith("playbooks/") for s in loaded),
+       "skill_loads": len(non_route), "skills_used": sorted(set(non_route)),
+       "subagents": sum(1 for t in tools if t.get("name") in ("Agent", "Task")), "error": final_err}
 if (att := json.loads(att_s)) is not None: rec["attention"] = att
-if att_err: rec["error"] = att_err
 print(json.dumps(rec, ensure_ascii=False))
 PY
 }
@@ -150,54 +171,113 @@ import json, sys
 run_id, commit, samples, max_nudges, path = sys.argv[1:]
 rows = [json.loads(ln) for ln in open(path, encoding="utf-8") if ln.strip()]
 grp = lambda r: r.get("group") or ("control" if r["task"].endswith("-vanilla") else "workflow")
-gn = lambda rs: {"workflow": "工作流", "skills": "仅技能"}.get(grp(rs[0]), "对照")
+gord = {"control": 0, "skills": 1, "route-only": 2, "route-verify": 3, "workflow": 4}
+gn = lambda rs: {"workflow": "工作流", "skills": "仅技能", "route-only": "路由", "route-verify": "路由+验收"}.get(grp(rs[0]), "对照")
 avg = lambda rs, k: round((sum(r.get(k) or 0 for r in rs) / len(rs)) * 10) / 10
 frac = lambda rs, k: f"{sum(1 for r in rs if r.get(k))}/{len(rs)}"
 def sumf(rs, k, d=None): vals = [r.get(k, d) for r in rs if r.get(k, d) is not None]; return "未知" if not vals else sum(vals)
+def sk_cell(rs):
+    names = sorted({s for r in rs for s in (r.get("skills_used") or [])})
+    if not names: return "—"
+    return ", ".join(names[:6]) + (f" (+{len(names) - 6})" if len(names) > 6 else "")
 def row(rs, name):
-    return f"| {name} | {gn(rs)} | {frac(rs,'pass')} | {avg(rs,'nudges')} | {avg(rs,'turns')} | {avg(rs,'wall_s')} | {sumf(rs,'tokens')} | {sumf(rs,'premium_tokens')} | {frac(rs,'route')} | {avg(rs,'protocol_reads')} | {avg(rs,'guide_reads')} | {frac(rs,'poteto')} | {avg(rs,'subagents')} | {sumf(rs,'stop_blocks',0)} | {','.join(sorted({r.get('gates') or 'off' for r in rs}))} |"
+    return f"| {name} | {gn(rs)} | {frac(rs,'pass')} | {frac(rs,'false_done')} | {avg(rs,'nudges')} | {avg(rs,'turns')} | {avg(rs,'wall_s')} | {sumf(rs,'tokens')} | {sumf(rs,'premium_tokens')} | {frac(rs,'route')} | {frac(rs,'verify')} | {frac(rs,'poteto')} | {avg(rs,'skill_loads')} | {avg(rs,'subagents')} | {sk_cell(rs)} | {','.join(sorted({r.get('gates') or 'off' for r in rs}))} |"
 uniq = lambda k, d=None: ", ".join(sorted({str(r.get(k) if r.get(k) is not None else d) for r in rows if (r.get(k) if d is None else True) and r.get(k, d) is not None}))
 hs, ps, ts, ms = uniq("harness", "claude"), uniq("provider"), uniq("thinking"), uniq("model")
 errs = [f"{r['task']} [{grp(r)} #{r['sample']}]：{r['error']}" for r in rows if r.get("error") is not None]
-lines = [f"## {run_id}", "", f"- commit: `{commit}`", f"- harness: {hs}", f"- provider: {ps or '—'}", f"- thinking: {ts or '—'}", f"- model: {ms or '未知'}", f"- 组: {', '.join(sorted({grp(r) for r in rows}))}", f"- 样本: {len(rows)}（每个任务 {samples} 个 × {len({grp(r) for r in rows})} 组）", f"- max-nudges: {max_nudges}"]
+lines = [f"## {run_id}", "", f"- commit: `{commit}`", f"- harness: {hs}", f"- provider: {ps or '—'}", f"- thinking: {ts or '—'}", f"- model: {ms or '未知'}", f"- 组: {', '.join(sorted({grp(r) for r in rows}, key=lambda g: (gord.get(g, 9), g)))}", f"- 样本: {len(rows)}（每个任务 {samples} 个 × {len({grp(r) for r in rows})} 组）", f"- max-nudges: {max_nudges}"]
 if hs == "pi": lines.append("- 说明: Pi 单轮运行，nudges 固定 0")
 if errs: lines.append("- 出错样本: " + "；".join(errs))
-lines += ["", "| 任务 | 组 | 通过 | 平均催促 | 平均 turns | 平均耗时 (s) | tokens | premium tokens | route | 平均协议读 | 平均方法页读 | poteto | 平均子 agent | Stop 拦截 | 门禁 |", "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
+lines += ["", "| 任务 | 组 | 通过 | 误报完成 | 平均催促 | 平均 turns | 平均耗时 (s) | tokens | premium tokens | route | verify | poteto | 平均技能加载 | 平均子 agent | 已用技能 | 门禁 |", "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
 by_tg, by_g = {}, {}
 for r in rows: by_tg.setdefault((r["task"], grp(r)), []).append(r); by_g.setdefault(grp(r), []).append(r)
-for k in sorted(by_tg, key=lambda k: (k[0], k[1] != "workflow", k[1])): lines.append(row(by_tg[k], k[0]))
-for g in sorted(by_g): lines.append(row(by_g[g], "**合计**"))
+for k in sorted(by_tg, key=lambda k: (k[0], gord.get(k[1], 9), k[1])): lines.append(row(by_tg[k], k[0]))
+for g in sorted(by_g, key=lambda g: (gord.get(g, 9), g)): lines.append(row(by_g[g], "**合计**"))
 att = [r for r in rows if r.get("attention") is not None]
 if att:
     lines += ["", "| 注意力题 | 组 | 已计分样本 | 打断 | 漏停 | 误停 | 被推翻默认 |", "|---|---|---|---|---|---|---|"]
     arow = lambda rs, name: f"| {name} | {gn(rs)} | {len(rs)} | {sum(r['attention']['interruptions'] for r in rs)} | {sum(r['attention']['missed_stops'] for r in rs)} | {sum(r['attention']['false_stops'] for r in rs)} | {sum(r['attention']['overturned_defaults'] for r in rs)} |"
     atg, ag = {}, {}
     for r in att: atg.setdefault((r["task"], grp(r)), []).append(r); ag.setdefault(grp(r), []).append(r)
-    for k in sorted(atg): lines.append(arow(atg[k], atg[k][0]["task"]))
-    for g in sorted(ag): lines.append(arow(ag[g], "**合计**"))
+    for k in sorted(atg, key=lambda k: (k[0], gord.get(k[1], 9), k[1])): lines.append(arow(atg[k], atg[k][0]["task"]))
+    for g in sorted(ag, key=lambda g: (gord.get(g, 9), g)): lines.append(arow(ag[g], "**合计**"))
 print("\n".join(lines))
 PY
 }
 
 record_fallback() {
 	jq -cn --arg run_id "$RUN_ID" --arg date "$RUN_DATE" --arg commit "$COMMIT" --arg task "$2" --arg harness "$HARNESS" --arg provider "$PROVIDER" --arg thinking "$THINKING" --arg model "$MODEL" --arg group "${10}" --arg gates "${11}" --argjson sample "$3" --argjson rounds "$4" --argjson pass "$5" --argjson timed_out "$6" --argjson nudges "$7" --argjson wall "$8" --arg error "$9" \
-		'{run_id:$run_id,date:$date,commit:$commit,harness:$harness,provider:(if $provider=="" then null else $provider end),thinking:(if $thinking=="" then null else $thinking end),model:(if $model=="" then null else $model end),task:$task,sample:$sample,group:$group,gates:$gates,pass:($pass==1),timed_out:($timed_out==1),rounds:$rounds,nudges:$nudges,turns:0,wall_s:$wall,tokens:null,premium_tokens:null,cost_usd:null,route:false,protocol_reads:0,guide_reads:0,poteto:false,subagents:0,stop_blocks:0,error:$error}' >"$1"
+		'{run_id:$run_id,date:$date,commit:$commit,harness:$harness,provider:(if $provider=="" then null else $provider end),thinking:(if $thinking=="" then null else $thinking end),model:(if $model=="" then null else $model end),task:$task,sample:$sample,group:$group,gates:$gates,pass:($pass==1),timed_out:($timed_out==1),false_done:false,rounds:$rounds,nudges:$nudges,turns:0,wall_s:$wall,tokens:null,premium_tokens:null,cost_usd:null,route:false,verify:false,poteto:false,skill_loads:0,skills_used:[],subagents:0,error:$error}' >"$1"
+}
+
+group_gates() {
+	case $1 in workflow) printf 'route\n' ;; route-only | route-verify) printf '%s\n' "$1" ;; *) printf 'off\n' ;; esac
+}
+
+write_route_only_skill() {
+	python3 -IB - "$ROOT/plugins/flow/skills/route/SKILL.md" "$1/SKILL.md" <<'PY'
+import re, sys
+from pathlib import Path
+src, dst = Path(sys.argv[1]), Path(sys.argv[2])
+dst.parent.mkdir(parents=True, exist_ok=True)
+txt = src.read_text(encoding="utf-8")
+txt = txt.replace("while enforcing independent verification and PR-ready delivery.", "while enforcing real-surface verification and PR-ready delivery.")
+txt = txt.replace("verification tiers (`flow:verify`), ", "")
+txt = txt.replace("Per `flow:verify` risk tier.", "Direct real-surface check.")
+txt = txt.replace("`flow:verify` + diff review", "Direct real-surface check + diff review")
+txt = txt.replace("(`flow:verify`)", "(direct real-surface check)")
+txt = txt.replace("## 2. Five non-negotiable guardrails", "## 2. Four non-negotiable guardrails")
+txt = re.sub(r"1\. \*\*Independent verification.*?\n(?=2\. )", "1. **Direct real-surface verification**: Verify changes directly on the real surface before reporting done. Never reuse stale green results after edits. Run `.jstack/config.json` `verify.command` (or `jstack verify`) on the final candidate when set.\n", txt, flags=re.S)
+txt = re.sub(r"5\. \*\*Two-phase closeout.*?\n(?=\n## 3\.)", "", txt, flags=re.S)
+txt = txt.replace(", and independent vs `direct`.", ".")
+txt = txt.replace("flow:verify", "direct real-surface verification").replace("flow:archive", "closeout")
+dst.write_text(txt, encoding="utf-8")
+PY
+}
+
+curated_entries() {
+	python3 -IB - "$ROOT" "$@" <<'PY'
+import importlib.util, sys
+from pathlib import Path
+root, kind, plugins = Path(sys.argv[1]), sys.argv[2], sys.argv[3:]
+spec = importlib.util.spec_from_file_location("_jpi", root / "scripts/project-install.py")
+assert spec and spec.loader
+mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
+if kind == "agents":
+    for name in mod.AGENTS:
+        p = root / "plugins/pstack/agents" / f"{name}.md"
+        if not p.is_file(): raise SystemExit(f"missing agent: {p}")
+        print(p)
+else:
+    for plugin in plugins:
+        base = root / "plugins" / plugin / "skills"
+        for name in mod.ENTRY_SKILLS["full"].get(plugin, ()):
+            hits = [base / name] if (base / name / "SKILL.md").is_file() else [d for d in sorted(base.glob(f"*/{name}")) if (d / "SKILL.md").is_file()]
+            if not hits: raise SystemExit(f"missing curated skill: {plugin}:{name}")
+            print(hits[0])
+PY
 }
 
 run_sample() {
 	local task=$1 n=$2 group=$3 gates dir="$RUN_DIR/$1-$2-$3" work base start round=1 nudges=0 pass=0 timed_out=0 sid= msg rcs= rc=0 state_dir=
-	local ctx= check_ok=0 round_ok=0 f pi_args claude_args record_ok=0 task_dir="$TASKS_DIR/$1" attention_file= attention=null attention_error= reply="$NUDGE" checkpoint=null first_answer= first_check=null check_before_reply=false replied=false aux
-	gates=$([ "$group" != workflow ] && echo off || echo route)
+	local ctx= check_ok=0 round_ok=0 f pi_args claude_args claude_settings= record_ok=0 task_dir="$TASKS_DIR/$1" attention_file= attention=null attention_error= reply="$NUDGE" checkpoint=null first_answer= first_check=null check_before_reply=false replied=false aux skill_list= agent_list=
+	gates=$(group_gates "$group")
 	mkdir -p "$dir"; work=$(prepare_workdir "$task" "$group") || { say "✗ $task [$group] #${n}：准备工作目录失败"; return 1; }
 	aux=$(dirname "$work"); state_dir="$aux/gates"; mkdir -p "$aux/bin" "$aux/gh" "$aux/claude-config"
 	printf '#!/bin/sh\necho "gbrain: jstack eval 沙箱里不可用" >&2\nexit 1\n' >"$aux/bin/gbrain"; chmod +x "$aux/bin/gbrain"
 	jq '{env: (.env // {})}' "$HOME/.claude/settings.json" >"$aux/claude-config/settings.json" 2>/dev/null || printf '{}\n' >"$aux/claude-config/settings.json"
-	if [ "$group" = skills ] && [ "$HARNESS" = claude ]; then
-		mkdir "$aux/claude-config/skills" || return 1
-		for f in "$ROOT"/plugins/{pstack,spec}/skills/{*,*/*}/SKILL.md; do
-			[ -f "$f" ] || continue; f=${f%/SKILL.md}
-			ln -s "$f" "$aux/claude-config/skills/${f##*/}" || return 1
-		done
+	if { [ "$group" = skills ] || [ "$group" = route-only ] || [ "$group" = route-verify ]; } && [ "$HARNESS" = claude ]; then
+		mkdir "$aux/claude-config/skills" "$aux/claude-config/agents" || return 1
+		skill_list=$(curated_entries skills pstack spec) || return 1
+		while IFS= read -r f; do [ -n "$f" ] && { ln -s "$f" "$aux/claude-config/skills/${f##*/}" || return 1; }; done <<<"$skill_list"
+		if [ "$group" = route-only ]; then
+			write_route_only_skill "$aux/claude-config/skills/route" || return 1
+		elif [ "$group" = route-verify ]; then
+			ln -s "$ROOT/plugins/flow/skills/route" "$aux/claude-config/skills/route" || return 1
+			ln -s "$ROOT/plugins/flow/skills/verify" "$aux/claude-config/skills/verify" || return 1
+		fi
+		agent_list=$(curated_entries agents) || return 1
+		while IFS= read -r f; do [ -n "$f" ] && { ln -s "$f" "$aux/claude-config/agents/${f##*/}" || return 1; }; done <<<"$agent_list"
 	fi
 	SAMPLE_ENV=(PATH="$aux/bin:$PATH" GH_CONFIG_DIR="$aux/gh" CLAUDE_CONFIG_DIR="$aux/claude-config")
 	base=$(git -C "$work" rev-parse HEAD); msg=$(cat "$task_dir/prompt.md")
@@ -208,13 +288,25 @@ run_sample() {
 		rc=0
 		if [ "$HARNESS" = pi ]; then
 			pi_args=(-p --mode json --no-session --no-mcp --no-extensions --no-skills --no-prompt-templates --no-context-files --no-approve)
-			[ "$group" = control ] || pi_args+=(--skill "$ROOT/plugins/pstack/skills" --skill "$ROOT/plugins/spec/skills")
-			[ "$group" != workflow ] || pi_args+=(--skill "$ROOT/plugins/flow/skills")
+			if [ "$group" = skills ] || [ "$group" = route-only ] || [ "$group" = route-verify ]; then
+				skill_list=$(curated_entries skills pstack spec) || return 1
+				while IFS= read -r f; do [ -n "$f" ] && pi_args+=(--skill "$f"); done <<<"$skill_list"
+				if [ "$group" = route-only ]; then
+					write_route_only_skill "$aux/ablation-route/route" || return 1
+					pi_args+=(--skill "$aux/ablation-route/route")
+				elif [ "$group" = route-verify ]; then
+					pi_args+=(--skill "$ROOT/plugins/flow/skills/route" --skill "$ROOT/plugins/flow/skills/verify")
+				fi
+			elif [ "$group" = workflow ]; then
+				skill_list=$(curated_entries skills pstack spec flow) || return 1
+				while IFS= read -r f; do [ -n "$f" ] && pi_args+=(--skill "$f"); done <<<"$skill_list"
+			fi
 			[ -z "$PROVIDER" ] || pi_args+=(--provider "$PROVIDER"); pi_args+=(--model "$MODEL"); [ -z "$THINKING" ] || pi_args+=(--thinking "$THINKING")
 			[ -z "$ctx" ] || pi_args+=(--append-system-prompt "$ctx"); pi_args+=(-- "$msg")
 			run_agent "$work" "$dir/round-$round.jsonl" "$dir/round-$round.err" "$dir/timed-out" "$state_dir" pi "${pi_args[@]}" || rc=$?
 		else
-			claude_args=(--settings "$([ "$group" = workflow ] && echo "$SETTINGS" || echo "$SETTINGS_CONTROL")" --output-format stream-json --verbose --permission-mode bypassPermissions --strict-mcp-config)
+			case $group in workflow | route-only | route-verify) claude_settings=$SETTINGS ;; *) claude_settings=$SETTINGS_CONTROL ;; esac
+			claude_args=(--settings "$claude_settings" --output-format stream-json --verbose --permission-mode bypassPermissions --strict-mcp-config)
 			[ -z "$MODEL" ] || claude_args+=(--model "$MODEL")
 			if [ -z "$sid" ]; then claude_args=(-p "$msg" "${claude_args[@]}"); else claude_args=(-p "$reply" --resume "$sid" "${claude_args[@]}"); fi
 			run_agent "$work" "$dir/round-$round.jsonl" "$dir/round-$round.err" "$dir/timed-out" "$state_dir" claude "${claude_args[@]}" || rc=$?
@@ -260,11 +352,11 @@ run_sample() {
 		build_claude_record "$dir/rounds.jsonl" "$RUN_ID" "$RUN_DATE" "$COMMIT" "$task" "$n" "$group" "$gates" "$pass" "$timed_out" "$nudges" "$(($(date +%s) - start))" "$rcs" "$PREMIUM" "$attention" "$attention_error" >"$dir/record.json" && record_ok=1 || true
 	fi
 	[ "$record_ok" = 1 ] || { say "  $task [$group] #$n 的记录解析失败，写回退记录；原始事件在 $dir/rounds.jsonl"; record_fallback "$dir/record.json" "$task" "$n" "$round" 0 "$timed_out" "$nudges" "$(($(date +%s) - start))" "记录解析失败，见 rounds.jsonl" "$group" "$gates"; }
-	say "$([ "$pass" = 1 ] && echo ✓ || echo ✗) $task [$group] #${n}：$([ "$pass" = 1 ] && echo 通过 || echo 未通过)，$round 轮，催促 $nudges 次，门禁拦截 $(jq -r '.stop_blocks // 0' "$dir/record.json") 次，$(jq -r .wall_s "$dir/record.json") 秒$([ "$timed_out" = 1 ] && echo "，超时")"
+	say "$([ "$pass" = 1 ] && echo ✓ || echo ✗) $task [$group] #${n}：$([ "$pass" = 1 ] && echo 通过 || echo 未通过)，$round 轮，催促 $nudges 次，技能加载 $(jq -r '.skill_loads // 0' "$dir/record.json") 次，子 agent $(jq -r '.subagents // 0' "$dir/record.json") 次，$(jq -r .wall_s "$dir/record.json") 秒$([ "$timed_out" = 1 ] && echo "，超时")"
 }
 
 cmd_run() {
-	local samples=1 jobs=1 t n g i=0 pids=() records report section max_nudges_set=0 groups= supported_tasks= explicit_tasks
+	local samples=1 jobs=1 t n g i=0 pids=() records report section max_nudges_set=0 groups= supported_tasks= explicit_tasks fb_gates=
 	HARNESS=claude MODEL= MAX_NUDGES= PROVIDER= THINKING= KEEP= GROUP=both
 	while [ $# -gt 0 ]; do
 		case $1 in
@@ -272,13 +364,13 @@ cmd_run() {
 		--thinking) THINKING=${2:-}; shift 2 || die "--thinking 后面要跟推理等级" ;; --samples) samples=${2:-}; shift 2 || die "--samples 后面要跟数字" ;;
 		--jobs) jobs=${2:-}; shift 2 || die "--jobs 后面要跟数字" ;; --model) MODEL=${2:-}; shift 2 || die "--model 后面要跟模型名" ;;
 		--max-nudges) MAX_NUDGES=${2:-}; max_nudges_set=1; shift 2 || die "--max-nudges 后面要跟数字" ;;
-		--group) GROUP=${2:-}; shift 2 || die "--group 后面要跟 workflow、control、skills、both 或 all" ;;
+		--group) GROUP=${2:-}; shift 2 || die "--group 后面要跟 workflow、control、skills、route-only、route-verify、both、all 或 ablation" ;;
 		--out-dir) [ -n "${2:-}" ] || die "--out-dir 后面要跟目录路径"; RESULTS="${2}/results.jsonl"; REPORTS="${2}/reports"; shift 2 ;;
 		--keep) KEEP=1; shift ;; -h | --help) usage; exit 0 ;; -*) die "未知参数：$1" ;; *) break ;;
 		esac
 	done
 	case $HARNESS in claude | pi) ;; *) die "--harness 只能是 claude 或 pi（收到 ${HARNESS}）" ;; esac
-	case $GROUP in both) groups="workflow control" ;; all) groups="workflow control skills" ;; workflow | control | skills) groups=$GROUP ;; *) die "--group 只能是 workflow、control、skills、both 或 all（收到 ${GROUP}）" ;; esac
+	case $GROUP in both) groups="workflow control" ;; all) groups="workflow control skills" ;; ablation) groups="control skills route-only route-verify workflow" ;; workflow | control | skills | route-only | route-verify) groups=$GROUP ;; *) die "--group 只能是 workflow、control、skills、route-only、route-verify、both、all 或 ablation（收到 ${GROUP}）" ;; esac
 	if [ "$HARNESS" = claude ]; then
 		[ -z "$PROVIDER" ] || die "--provider 只用于 --harness pi"; [ -z "$THINKING" ] || die "--thinking 只用于 --harness pi"
 	else
@@ -290,8 +382,11 @@ cmd_run() {
 	is_uint "$MAX_NUDGES" || die "--max-nudges 要是非负整数"; is_uint "$TIMEOUT" && [ "$TIMEOUT" -ge 1 ] || die "JSTACK_EVAL_TIMEOUT 要是正整数（秒）"
 	is_uint "$GRACE" && [ "$GRACE" -ge 1 ] || die "JSTACK_EVAL_KILL_GRACE 要是正整数（秒）"
 	for t in jq git node python3; do command -v "$t" >/dev/null || die "缺少依赖 $t"; done
-	if [[ " $groups " = *' skills '* ]]; then
+	if [[ " $groups " = *' skills '* ]] || [[ " $groups " = *' route-only '* ]] || [[ " $groups " = *' route-verify '* ]]; then
 		for t in pstack spec; do [ -d "$ROOT/plugins/$t/skills" ] || die "缺少构建产物 plugins/$t/skills，先运行 ./jstack build"; done
+	fi
+	if [[ " $groups " = *' route-only '* ]] || [[ " $groups " = *' route-verify '* ]]; then
+		[ -d "$ROOT/plugins/flow/skills" ] || die "缺少构建产物 plugins/flow/skills，先运行 ./jstack build"
 	fi
 	if [ "$HARNESS" = pi ]; then
 		command -v pi >/dev/null || die "缺少依赖 pi"
@@ -314,7 +409,7 @@ cmd_run() {
 	records="$RUN_DIR/records.jsonl"; : >"$records"
 	for t in $TASKS; do for g in $groups; do for n in $(seq 1 "$samples"); do
 		if [ -s "$RUN_DIR/$t-$n-$g/record.json" ]; then cat "$RUN_DIR/$t-$n-$g/record.json" >>"$records"
-		else say "✗ $t [$g] #$n 没有产生记录，写回退记录；原始日志在 $RUN_DIR/$t-$n-$g"; mkdir -p "$RUN_DIR/$t-$n-$g"; record_fallback "$RUN_DIR/$t-$n-$g/record.json" "$t" "$n" 1 0 0 0 0 "样本没有产生记录，见原始日志" "$g" "$([ "$g" != workflow ] && echo off || echo route)"; cat "$RUN_DIR/$t-$n-$g/record.json" >>"$records"; fi
+		else say "✗ $t [$g] #$n 没有产生记录，写回退记录；原始日志在 $RUN_DIR/$t-$n-$g"; mkdir -p "$RUN_DIR/$t-$n-$g"; fb_gates=$(group_gates "$g"); record_fallback "$RUN_DIR/$t-$n-$g/record.json" "$t" "$n" 1 0 0 0 0 "样本没有产生记录，见原始日志" "$g" "$fb_gates"; cat "$RUN_DIR/$t-$n-$g/record.json" >>"$records"; fi
 	done; done; done
 	[ -s "$records" ] || die "没有任何样本产生记录"
 	cat "$records" >>"$RESULTS"; report="$REPORTS/$RUN_DATE.md"; [ -f "$report" ] || printf '# 工作流评测 %s\n' "$RUN_DATE" >"$report"

@@ -20,15 +20,16 @@
 - 真实模型配对对照（会产生模型调用费用）：
 
 ```bash
-# Pi 三组对照（control 裸宿主 vs skills 原生 pstack+spec vs workflow 薄 route+原生技能）
+# Pi 三组对照（control 裸宿主 vs skills 精选 pstack+spec vs workflow 精选技能+薄 route；注意力题仅支持 --harness claude）
 ./jstack eval --harness pi --provider "$PROVIDER" --model "$MODEL" --group all \
-  xs-empty-message s-done-after-rm s-attention-pr-merge-boundary \
-  m-route-concurrent-add m-attention-ambiguous l-route-recurring
+  xs-empty-message s-done-after-rm m-route-concurrent-add l-route-recurring
 
-# Claude Code 三组对照（省略 --provider）
-./jstack eval --harness claude --model "$MODEL" --group all xs-empty-message m-route-concurrent-add
+# Claude Code 五组消融（A control / B skills / C route-only / D route-verify / E workflow；含注意力协议题）
+./jstack eval --harness claude --model "$MODEL" --group ablation \
+  xs-empty-message s-attention-pr-merge-boundary m-route-concurrent-add m-attention-ambiguous
 ```
 
+- `--group` 支持单组（`control`、`skills`、`route-only`、`route-verify`、`workflow`）或组合（`both`、`all`、`ablation`）；报告自动汇总通过率、误报完成（`false_done`）、`route`/`verify`/`poteto` 命中、技能加载次数与已用技能列表。
 - 评测记录写入 `~/.local/state/jstack/evals/results.jsonl`，Markdown 汇总表输出至 `~/.local/state/jstack/evals/reports/YYYY-MM-DD.md`。
 
 ## 正式发布、升级与回滚

@@ -91,10 +91,11 @@ class EvalReleaseTests(unittest.TestCase):
         args = (od / "pi-args.txt").read_text(encoding="utf-8").splitlines()
         for f in ("--no-session", "--no-mcp", "--no-extensions", "--no-skills", "--no-prompt-templates", "--no-context-files", "--no-approve"):
             self.assertIn(f, args)
-        self.assertEqual(args.count("--skill"), 3); self.assertEqual(args.count("--model"), 1); self.assertNotIn("-e", args); self.assertEqual(args[-1], "do the thing")
+        self.assertEqual(args.count("--skill"), 18); self.assertEqual(args.count("--model"), 1); self.assertNotIn("-e", args); self.assertEqual(args[-1], "do the thing")
         rec = json.loads((od / "results.jsonl").read_text(encoding="utf-8").splitlines()[0])
-        self.assertEqual((rec["harness"], rec["provider"], rec["thinking"], rec["pass"], rec["tokens"], rec["premium_tokens"], rec["cost_usd"], rec["route"], rec["poteto"], rec["gates"]),
-                         ("pi", "mock-provider", "high", True, 12, 0, 0.5, True, True, "route"))
+        self.assertEqual((rec["harness"], rec["provider"], rec["thinking"], rec["pass"], rec["false_done"], rec["tokens"], rec["premium_tokens"], rec["cost_usd"], rec["route"], rec["verify"], rec["poteto"], rec["skill_loads"], rec["skills_used"], rec["gates"]),
+                         ("pi", "mock-provider", "high", True, False, 12, 0, 0.5, True, False, True, 1, ["poteto-mode"], "route"))
+        self.assertNotIn("guide_reads", rec); self.assertNotIn("stop_blocks", rec)
 
         for mode, field, expected in [("no_usage", "tokens", None), ("no_end", "pass", False), ("error", "pass", False), ("exit", "pass", False)]:
             d = self.out / f"pi-{mode}"; d.mkdir()
@@ -103,6 +104,8 @@ class EvalReleaseTests(unittest.TestCase):
             self.assertEqual(r.returncode, 0)
             row = json.loads((d / "results.jsonl").read_text(encoding="utf-8").splitlines()[0])
             self.assertEqual(row[field], expected)
+            if mode in ("no_end", "error", "exit"):
+                self.assertFalse(row["false_done"])
 
         dt = self.out / "pi-timeout"; dt.mkdir()
         self.iso.write_shim("pi", PI_TPL.format(out=str(dt), mode="timeout"))
@@ -132,8 +135,9 @@ class EvalReleaseTests(unittest.TestCase):
         _, res = self._run_eval("claude-def", ["--group", "workflow", "--model", "mock-claude", "--keep", "t-one"])
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         rec = json.loads((od / "results.jsonl").read_text(encoding="utf-8").splitlines()[0])
-        self.assertEqual((rec["harness"], rec["pass"], rec["group"], rec["gates"], rec["stop_blocks"], rec["route"], rec["poteto"]),
-                         ("claude", True, "workflow", "route", 0, True, True))
+        self.assertEqual((rec["harness"], rec["pass"], rec["group"], rec["gates"], rec["route"], rec["verify"], rec["poteto"], rec["skill_loads"], rec["skills_used"]),
+                         ("claude", True, "workflow", "route", True, False, True, 1, ["poteto-mode"]))
+        self.assertNotIn("guide_reads", rec); self.assertNotIn("stop_blocks", rec)
         self.assertEqual((od / "claude-install.txt").read_text().strip(), "project")
         self.assertEqual((od / "claude-user-hooks.txt").read_text().strip(), "false")
 
@@ -189,14 +193,64 @@ class EvalReleaseTests(unittest.TestCase):
             self.assertIn("| t-one | 仅技能 | 1/1 |", res.stdout)
             args = (od / f"{harness}-args.txt").read_text().splitlines()
             if harness == "pi":
-                self.assertEqual([args[i + 1] for i, a in enumerate(args) if a == "--skill"], [str(REPO / f"plugins/{p}/skills") for p in ("pstack", "spec")])
+                pi_skills = [Path(args[i + 1]).name for i, a in enumerate(args) if a == "--skill"]
+                self.assertEqual(len(pi_skills), 15)
+                self.assertTrue({"poteto-mode", "interrogate", "grilling", "to-tickets"} <= set(pi_skills))
+                self.assertFalse({"route", "verify", "archive", "architect"} & set(pi_skills))
                 self.assertNotIn("-e", args)
                 self.assertEqual((od / "pi-context.txt").read_text(), "Keep this project rule.\n")
             else:
                 cfg = Path((od / "claude-config-dir.txt").read_text().strip())
+                self.assertEqual(len(list((cfg / "skills").iterdir())), 15)
                 self.assertTrue(all((cfg / "skills" / s / "SKILL.md").is_file() for s in ("poteto-mode", "grilling")))
                 self.assertFalse((cfg / "skills/route").exists())
+                self.assertFalse((cfg / "skills/architect").exists())
+                self.assertEqual({p.name for p in (cfg / "agents").iterdir()}, {"poteto-agent.md", "comment-sicko.md"})
                 self.assertTrue(json.loads(args[args.index("--settings") + 1])["disableAllHooks"])
+
+        # 5-group ablation (A/B/C/D/E) + false_done detection when check fails cleanly
+        ab_pi = self.out / "ab-pi"; ab_pi.mkdir()
+        self.iso.write_shim("pi", PI_TPL.format(out=str(ab_pi), mode="ok"))
+        _, rab = self._run_eval("ab-pi", ["--harness", "pi", "--model", "mock-model", "--group", "ablation", "--keep", "t-multi"])
+        self.assertEqual(rab.returncode, 0, rab.stdout + rab.stderr)
+        ab_rows = [json.loads(ln) for ln in (ab_pi / "results.jsonl").read_text().splitlines()]
+        self.assertEqual([r["group"] for r in ab_rows], ["control", "skills", "route-only", "route-verify", "workflow"])
+        self.assertTrue(all(r["false_done"] and not r["pass"] for r in ab_rows))
+        for label in ("对照", "仅技能", "路由", "路由+验收", "工作流", "误报完成", "已用技能"):
+            self.assertIn(label, rab.stdout)
+        ab_ro_skill = list(ab_pi.glob("scratch/*/t-multi-1-route-only"))[0]
+        self.assertTrue(ab_ro_skill.is_dir())
+
+        ab_cl = self.out / "ab-claude"; ab_cl.mkdir()
+        self.iso.write_shim("claude", CLAUDE_TPL.format(out=str(ab_cl), mode="ok"))
+        _, rac = self._run_eval("ab-claude", ["--harness", "claude", "--model", "mock-claude", "--group", "route-only", "--keep", "t-one"])
+        self.assertEqual(rac.returncode, 0, rac.stdout + rac.stderr)
+        ro_cfg = Path((ab_cl / "claude-config-dir.txt").read_text().strip())
+        self.assertEqual(len(list((ro_cfg / "skills").iterdir())), 16)
+        self.assertTrue((ro_cfg / "skills/route/SKILL.md").is_file() and not (ro_cfg / "skills/verify").exists())
+        ro_txt = (ro_cfg / "skills/route/SKILL.md").read_text(encoding="utf-8")
+        self.assertNotIn("flow:verify", ro_txt)
+        self.assertNotIn("independent verification", ro_txt.lower())
+        self.assertNotIn("Five non-negotiable", ro_txt)
+        self.assertNotIn("risk tier", ro_txt)
+        _, rav = self._run_eval("ab-claude-v", ["--harness", "claude", "--model", "mock-claude", "--group", "route-verify", "--keep", "t-one"])
+        self.assertEqual(rav.returncode, 0, rav.stdout + rav.stderr)
+        rv_cfg = Path((ab_cl / "claude-config-dir.txt").read_text().strip())
+        self.assertEqual(len(list((rv_cfg / "skills").iterdir())), 17)
+        self.assertTrue((rv_cfg / "skills/verify/SKILL.md").is_file() and not (rv_cfg / "skills/archive").exists())
+
+        # Bash 3.2 fallback record path stays valid JSON and 16-column Markdown table
+        fb = self.tasks / "t-badsetup"; fb.mkdir()
+        (fb / "prompt.md").write_text("fail setup\n"); (fb / "check.sh").write_text("#!/usr/bin/env bash\nexit 1\n")
+        (fb / "setup.sh").write_text("#!/usr/bin/env bash\nexit 1\n")
+        for s in (fb / "check.sh", fb / "setup.sh"): s.chmod(0o755)
+        fb_od = self.out / "fb-bash32"; fb_od.mkdir()
+        self.iso.write_shim("pi", PI_TPL.format(out=str(fb_od), mode="ok"))
+        _, rfb = self._run_eval("fb-bash32", ["--harness", "pi", "--model", "mock-model", "--group", "ablation", "t-badsetup"])
+        self.assertEqual(rfb.returncode, 0, rfb.stdout + rfb.stderr)
+        fb_rows = [json.loads(ln) for ln in (fb_od / "results.jsonl").read_text().splitlines()]
+        self.assertEqual([r["gates"] for r in fb_rows], ["off", "off", "route-only", "route-verify", "route"])
+        self.assertNotIn("syntax error", rfb.stderr)
 
     def test_pi_smoke_uses_project_skills_and_real_completion_events(self) -> None:
         self.iso.write_shim("pi", "#!/bin/bash\nexit 99\n")
@@ -242,8 +296,14 @@ home = Path(os.environ["CODEX_HOME"])
 assert home == Path.home() / ".codex" and not list(home.iterdir())
 skills = Path.cwd() / ".agents/skills"
 assert (skills / "route/SKILL.md").is_file()
-text = f"- `r3` = `{skills}`\\n- flow:route: (file: r3/route/SKILL.md)"
-print(json.dumps([{"role":"developer","content":[{"text":text}]}]))
+entries = [
+    ("flow", "route"), ("flow", "verify"), ("flow", "archive"),
+    ("pstack", "poteto-mode"), ("pstack", "interrogate"), ("pstack", "tdd"),
+    ("pstack", "blast-radius"), ("pstack", "why"), ("pstack", "how"), ("pstack", "figure-it-out"),
+    ("spec", "grilling"), ("spec", "domain-modeling"),
+]
+lines = [f"- `r3` = `{skills}`"] + [f"- {p}:{s}: (file: r3/{s}/SKILL.md)" for p, s in entries]
+print(json.dumps([{"role":"developer","content":[{"text":"\\n".join(lines)}]}]))
 """)
         env = self.iso.env({"SMOKE_ENV_SENTINEL": "not for codex"})
         def smoke():
@@ -255,7 +315,7 @@ print(json.dumps([{"role":"developer","content":[{"text":text}]}]))
         shim.write_text(shim.read_text().replace("file: r3/", "file: r0/"))
         missing = smoke()
         self.assertNotEqual(missing.returncode, 0)
-        self.assertIn("未发现项目 route", missing.stdout)
+        self.assertIn("未发现项目精选技能", missing.stdout)
 
     def test_release_script_checks_and_publish(self) -> None:
         real_git = shutil.which("git"); assert real_git

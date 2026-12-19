@@ -227,6 +227,7 @@ class InstallAndCasTests(unittest.TestCase):
         sg = ab[s + len(ROUTE_BEGIN):e].strip(b"\r\n")
         self.assertEqual(sg, rb.strip(b"\r\n")); self.assertFalse((clone / "CLAUDE.md").exists())
         self.assertIn(b".jstack/vendor/plugins/flow/skills/route/SKILL.md", sg)
+        self.assertIn(b"never merge, enable auto-merge, or push to the default branch", sg)
         self.assertIsNone(re.search(rb"(?<![A-Za-z0-9_./])/(?:flow:[a-z-]+|skill:[a-z-]+|route|skills)(?![A-Za-z0-9_./:-])", sg))
         pi_s = clone / ".pi/settings.json"
         self.assertNotIn("npm:@tintinweb/pi-subagents", pi_s.read_text() if pi_s.is_file() else "")

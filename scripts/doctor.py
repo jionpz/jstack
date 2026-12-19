@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 from __future__ import annotations
-import argparse, importlib.util, json, os, subprocess, sys, time
+import argparse, importlib.util, json, os, re, shutil, subprocess, sys, time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -96,6 +96,57 @@ def _collect_rows(repo: Path | None) -> list[tuple[str, str, str, str, str, str,
                 rows.append(("vendor", "project", str(plugin), "missing", str(vplugins / str(plugin)), "vendor", 1, 0))
     return rows
 
+def _skill_explicit_only(skill_dir: Path, harness: str) -> bool:
+    if harness == "codex":
+        oy = skill_dir / "agents/openai.yaml"
+        if oy.is_file():
+            try: return bool(re.search(r"^\s*allow_implicit_invocation\s*:\s*false\b", oy.read_text(encoding="utf-8", errors="ignore"), re.M))
+            except OSError: return False
+        return False
+    sm = skill_dir / "SKILL.md"
+    if not sm.is_file(): return False
+    try: lines = sm.read_text(encoding="utf-8", errors="ignore").splitlines()
+    except OSError: return False
+    if not lines or lines[0].strip() != "---": return False
+    for ln in lines[1:40]:
+        if ln.strip() == "---": break
+        if re.match(r"^\s*disable-model-invocation\s*:\s*true\b", ln): return True
+    return False
+
+def _pi_has_subagents(repo: Path, home: Path) -> bool:
+    pi_agent = Path(os.environ.get("PI_AGENT_DIR") or home / ".pi/agent")
+    for cfg_p in (repo / ".pi/settings.json", pi_agent / "settings.json"):
+        doc = _read_json(cfg_p)
+        pkgs = doc.get("packages") if isinstance(doc, dict) and isinstance(doc.get("packages"), list) else []
+        if any(isinstance(p, str) and "@tintinweb/pi-subagents" in p for p in pkgs): return True
+    return False
+
+def _harness_capabilities(repo: Path, lock_doc: dict[str, object], pi_mod, home: Path) -> tuple[list[dict[str, object]], list[dict[str, object]]]:
+    harnesses_doc = lock_doc.get("harnesses")
+    if not isinstance(harnesses_doc, dict) or not harnesses_doc: return [], []
+    cli_map = {"claude-code": "claude", "pi": "pi", "omp": "omp", "cursor": "cursor", "codex": "codex", "opencode": "opencode"}
+    caps: list[dict[str, object]] = []; diags: list[dict[str, object]] = []
+    for h in sorted(harnesses_doc):
+        if h not in pi_mod.HARNESS_SPECS: continue
+        spec = pi_mod.HARNESS_SPECS[h]
+        recs = harnesses_doc[h].get("records") if isinstance(harnesses_doc[h], dict) else []
+        sdir = spec["skills_dir"] + "/"
+        skill_recs = [p for p in (recs or []) if isinstance(p, str) and p.startswith(sdir)]
+        cli_ok = bool(shutil.which(cli_map[h]) or (h == "cursor" and Path("/Applications/Cursor.app").is_dir()))
+        sub_ok = False if h == "opencode" else (_pi_has_subagents(repo, home) if h == "pi" else True)
+        existing_skills = [rel for rel in skill_recs if (repo / rel / "SKILL.md").is_file()]
+        exp_n = sum(1 for rel in existing_skills if _skill_explicit_only(repo / rel, h))
+        vis_n = max(0, len(existing_skills) - exp_n)
+        caps.append({"harness": h, "cli_present": cli_ok, "native_subagents": sub_ok, "linked_skills": len(skill_recs), "catalog_visible_skills": vis_n, "explicit_only_skills": exp_n})
+        if not cli_ok:
+            diags.append({"code": "HARNESS_CLI_MISSING", "severity": "warning", "harness": h, "capability_id": None, "path": None, "status": "missing", "configured": True, "runtime_verified": False, "message": f"{h} 已登记项目入口，但本机 PATH 未检测到 {cli_map[h]} CLI", "remediation": f"安装 {cli_map[h]} 或用 uninstall 卸载不需要的宿主入口"})
+        if not sub_ok:
+            rem = f"运行 ./jstack install --scope project --harnesses pi --with-pi-recommended --repo {repo}" if h == "pi" else "OpenCode 2 无项目级子代理投影，flow:verify 将降级为 direct 验收并如实披露"
+            diags.append({"code": "HARNESS_DIRECT_VERIFY_ONLY", "severity": "info", "harness": h, "capability_id": None, "path": None, "status": "degraded", "configured": True, "runtime_verified": False, "message": f"{h} 当前缺少原生子代理委派能力，flow:verify 将降级为 direct 验收", "remediation": rem})
+        if exp_n > 0:
+            diags.append({"code": "HARNESS_EXPLICIT_ONLY_SKILLS", "severity": "info", "harness": h, "capability_id": None, "path": spec["skills_dir"], "status": "ok", "configured": True, "runtime_verified": False, "message": f"{h} 链接了 {len(skill_recs)} 个精选技能（{vis_n} 个自动目录可见，{exp_n} 个为显式调用/按路径直读）", "remediation": "由 route 按需通过 .jstack/vendor/plugins/<plugin>/skills/ 直接读取正文"})
+    return caps, diags
+
 def _probe_mcp_stdio(command: str, args: list[str], cwd: Path) -> tuple[bool, float, str]:
     t0 = time.monotonic()
     req = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "jstack-doctor", "version": "4.0.0"}}}) + "\n"
@@ -126,7 +177,7 @@ def main(argv: list[str] | None = None) -> int:
     else: repo = cfg_mod.find_repo_root()
 
     rows, rc, has_lock, lock_doc, lock_plugins = _collect_rows(repo), 0, False, {}, {}
-    diagnostics: list[dict[str, object]] = []; cap_entries: list[dict[str, object]] = []
+    diagnostics: list[dict[str, object]] = []; cap_entries: list[dict[str, object]] = []; harness_caps: list[dict[str, object]] = []
     if repo is not None:
         try: pi_mod.doctor(repo, ROOT, pi_mod.full_inventory())
         except (pi_mod.ProjectError, OSError, KeyError, TypeError, ValueError) as exc:
@@ -162,6 +213,8 @@ def main(argv: list[str] | None = None) -> int:
         user_harnesses = {r[0] for r in final_rows if r[0] != "vendor" and r[1] != "project"}
         for h in sorted(proj_harnesses & user_harnesses):
             diagnostics.append({"code": "DUPLICATE_USER_PROJECT_WIRING", "severity": "warning", "harness": h, "capability_id": None, "path": None, "status": "conflict", "configured": True, "runtime_verified": False, "message": f"{h} 同时存在用户级和项目级接线（不自动覆盖）", "remediation": "确认期望的作用域，必要时用 uninstall 退役多余一侧"})
+        harness_caps, h_diags = _harness_capabilities(repo, lock_doc, pi_mod, home)
+        diagnostics.extend(h_diags)
         try: cfg_caps = cfg_mod.capabilities_settings(repo)
         except ValueError as exc:
             cfg_caps = {k: [] for k in ("skills", "agents", "mcp", "settings")}; rc = 1
@@ -201,7 +254,7 @@ def main(argv: list[str] | None = None) -> int:
     inst_objs = [dict(zip(("harness", "scope", "plugin", "version", "path", "source", "lock"), r)) for r in final_rows]
     if args.structured:
         if rc != 0 and args.no_fail: rc = 0
-        print(json.dumps({"schema_version": "2.0", "ok": rc == 0, "repo": str(repo) if repo else None, "timing_ms": round((time.monotonic() - t0) * 1000, 2), "installations": inst_objs, "capabilities": cap_entries, "diagnostics": diagnostics}, ensure_ascii=False, indent=2)); return rc
+        print(json.dumps({"schema_version": "2.0", "ok": rc == 0, "repo": str(repo) if repo else None, "timing_ms": round((time.monotonic() - t0) * 1000, 2), "installations": inst_objs, "harnesses": harness_caps, "capabilities": cap_entries, "diagnostics": diagnostics}, ensure_ascii=False, indent=2)); return rc
     if args.json:
         print(json.dumps(inst_objs, ensure_ascii=False, indent=2))
         if stale_n: print(f"! {stale_n} 条安装的记录与构建版本或对应扩展不一致；Claude Desktop 从缓存加载", file=sys.stderr)
@@ -212,6 +265,9 @@ def main(argv: list[str] | None = None) -> int:
         widths = [max(len(row[i]) for row in table) for i in range(6)]
         for row in table: print("  ".join(row[i].ljust(widths[i]) for i in range(6)) + "  " + row[6])
         print(f"\n共 {len(final_rows)} 条安装：{drift} 条与源目录或 lock 不一致（其中 {stale_n} 条记录版本落后于源目录）。")
+        if harness_caps:
+            summary = "，".join(f"{c['harness']}(cli {'✓' if c['cli_present'] else '✗'}, 子代理 {'✓' if c['native_subagents'] else 'direct'}, 目录可见 {c['catalog_visible_skills']}/{c['linked_skills']})" for c in harness_caps)
+            print(f"宿主能力：{summary}")
         for d in diagnostics:
             if d["severity"] == "error" or args.probe_mcp: print(f"! [{d['code']}] {d['message']}")
     if rc != 0 and args.no_fail: print("! 有版本漂移或 lock 不一致；--no-fail 下不返回失败。", file=sys.stderr); rc = 0
