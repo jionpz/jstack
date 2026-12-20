@@ -264,7 +264,7 @@ source "$ROOT/scripts/jstack-smoke.sh"
 say() { echo "$*"; }
 smoke_run() {
   case "$1" in
-    "Pi skill catalog") echo '{"type":"message_end","message":{"role":"system","sections":{"skills":"<name>route</name><name>grill-with-docs</name><name>poteto-mode</name>"}}}' >"$2" ;;
+    "Pi skill catalog") echo '{"type":"message_end","message":{"role":"system","sections":{"skills":"<name>route</name><name>grilling</name><name>setup-pstack</name>"}}}' >"$2" ;;
     "Pi /skill:poteto-mode") echo 'poteto-mode/SKILL.md PI-SKILL-OK' >"$2" ;;
     "Pi poteto-agent") echo dispatch; cp "$WORK/${2##*/}" "$2" ;;
     *) return 1 ;;

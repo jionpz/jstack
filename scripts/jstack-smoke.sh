@@ -71,9 +71,9 @@ smoke_pi() {
 	install_project "$proj" 0 pi auto >"$dir/project-install.log" 2>&1 || { say "✗ Pi: 项目级安装失败"; tail -10 "$dir/project-install.log" | sed 's/^/  /'; return 1; }
 	_smoke_check_project_skills Pi "$proj" ".agents/skills" || rc=1
 	out="$dir/catalog.jsonl"
-	smoke_run "Pi skill catalog" "$out" pi -p ${pi_model_args[@]+"${pi_model_args[@]}"} --no-session --no-context-files --mode json "List the names of skills available to you that are named poteto-mode, grill-with-docs, or route, then stop." || return 1
+	smoke_run "Pi skill catalog" "$out" pi -p ${pi_model_args[@]+"${pi_model_args[@]}"} --no-session --no-context-files --mode json "List the names of skills available to you that are named setup-pstack, grilling, or route, then stop." || return 1
 	skills=$(jq -r 'select(.type=="message_end" and .message.role=="system") | .message.sections.skills // empty' "$out")
-	for s in poteto-mode grill-with-docs route; do grep -q "<name>$s</name>" <<<"$skills" || { say "✗ Pi skill catalog 缺少 $s"; rc=1 bad=1; }; done
+	for s in setup-pstack grilling route; do grep -q "<name>$s</name>" <<<"$skills" || { say "✗ Pi skill catalog 缺少 $s"; rc=1 bad=1; }; done
 	[ "$bad" -eq 0 ] && say "✓ Pi: 系统提示包含 pstack/spec/flow 的 skills"
 	if smoke_run "Pi /skill:poteto-mode" "$dir/hidden.jsonl" pi -p ${pi_model_args[@]+"${pi_model_args[@]}"} --no-session --no-context-files --no-tools --mode json "/skill:poteto-mode 只回复 PI-SKILL-OK 并停止。" &&
 		grep -q 'poteto-mode/SKILL.md' "$dir/hidden.jsonl" && grep -q 'PI-SKILL-OK' "$dir/hidden.jsonl"; then
