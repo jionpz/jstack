@@ -93,10 +93,10 @@ class OnboardingExamplesTests(unittest.TestCase):
         r = _git(seed, "-c", "user.name=Maintainer", "-c", "user.email=m@example.com", "commit", "-qm", "init", env=self.env)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(run_cmd(["git", "init", "--bare", "-q", str(bare)], env=self.env).returncode, 0)
+        self.assertEqual(_git(bare, "symbolic-ref", "HEAD", "refs/heads/main", env=self.env).returncode, 0)
         self.assertEqual(_git(seed, "remote", "add", "origin", str(bare), env=self.env).returncode, 0)
         self.assertEqual(_git(seed, "push", "-q", "-u", "origin", "main", env=self.env).returncode, 0)
-        self.assertEqual(run_cmd(["git", "clone", "-q", str(bare), str(clone)], env=self.env).returncode, 0)
-        # Ensure bare repo HEAD points to main for default ref clarity.
+        self.assertEqual(run_cmd(["git", "clone", "-q", "-b", "main", str(bare), str(clone)], env=self.env).returncode, 0)
         self.assertEqual(_git(clone, "checkout", "-q", "main", env=self.env).returncode, 0)
 
         # Baseline cold clone passes without JStack.
@@ -192,7 +192,7 @@ class OnboardingExamplesTests(unittest.TestCase):
         (clone / ".gitignore").unlink(missing_ok=True)
         (clone / "docs/adr/9999-hidden.md").unlink(missing_ok=True)
         maint = self.iso.base / "team-maint"
-        self.assertEqual(run_cmd(["git", "clone", "-q", str(bare), str(maint)], env=self.env).returncode, 0)
+        self.assertEqual(run_cmd(["git", "clone", "-q", "-b", "main", str(bare), str(maint)], env=self.env).returncode, 0)
         (maint / "docs/adr/0012-record-access.md").write_text((maint / "docs/adr/0012-record-access.md").read_text(encoding="utf-8") + "\nNote.\n", encoding="utf-8")
         _git(maint, "add", "docs/adr/0012-record-access.md", env=self.env)
         _git(maint, "-c", "user.name=Maintainer", "-c", "user.email=m@example.com", "commit", "-qm", "adr note", env=self.env)
