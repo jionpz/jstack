@@ -40,20 +40,51 @@ class DoctorAndCliTests(unittest.TestCase):
 
         r = self.iso.base / "cfg-ok"
         (r / ".jstack").mkdir(parents=True); (r / ".git").mkdir()
-        (r / ".jstack/config.json").write_text(json.dumps({"tracker": {"type": "local"}, "verify": {"command": "./scripts/verify.sh"}, "memory": {"gbrain": False}, "domain_docs": {"adr": "docs/adr", "adr_max": 50}}))
+        (r / "docs").mkdir(); (r / "docs/CONVENTIONS.md").write_text("# Conventions\n")
+        (r / ".jstack/config.json").write_text(json.dumps({
+            "tracker": {"type": "local"}, "verify": {"command": "./scripts/verify.sh"}, "memory": {"gbrain": False},
+            "domain_docs": {"adr": "docs/adr", "adr_max": 50, "glossary": "GLOSSARY.md", "conventions": "docs/CONVENTIONS.md", "conventions_mode": "propose"},
+        }))
         self.assertEqual(run_fn("repo_config_errors", r).returncode, 0)
 
         bad_cases = [
             ("bad-json", '{ "tracker": \n'),
             ("bad-mem", '{"memory":{"gbrain":"yes"}}\n'),
             ("bad-adr", '{"domain_docs":{"adr":"../../etc","adr_max":0}}\n'),
+            ("bad-conv-root", '{"domain_docs":{"conventions":"."}}\n'),
+            ("bad-conv-escape", '{"domain_docs":{"conventions":"../outside"}}\n'),
+            ("bad-conv-jstack", '{"domain_docs":{"conventions":".jstack/conv"}}\n'),
+            ("bad-conv-git", '{"domain_docs":{"conventions":".git/conv"}}\n'),
+            ("bad-conv-ancestor", '{"domain_docs":{"adr":"docs/adr","conventions":"docs"}}\n'),
+            ("bad-conv-equal-adr", '{"domain_docs":{"adr":"docs/adr","conventions":"docs/adr"}}\n'),
+            ("bad-conv-equal-glossary", '{"domain_docs":{"glossary":"docs/GLOSSARY.md","conventions":"docs/GLOSSARY.md"}}\n'),
+            ("bad-conv-mode", '{"domain_docs":{"conventions_mode":"always"}}\n'),
             ("forbidden-models", '{"models":{"claude-code":{}}}\n'),
             ("bad-verify", '{"verify":{"command":"ok","timeout_s":0}}\n'),
         ]
         for name, cfg_txt in bad_cases:
             d = self.iso.base / name; (d / ".jstack").mkdir(parents=True); (d / ".git").mkdir()
             (d / ".jstack/config.json").write_text(cfg_txt)
-            self.assertNotEqual(run_fn("repo_config_errors", d).returncode, 0)
+            self.assertNotEqual(run_fn("repo_config_errors", d).returncode, 0, f"expected failure for {name}")
+
+        # File vs directory type mismatches
+        ft = self.iso.base / "cfg-types"; (ft / ".jstack").mkdir(parents=True); (ft / ".git").mkdir()
+        (ft / "docs/conv.md").parent.mkdir(parents=True); (ft / "docs/conv.md").write_text("c\n")
+        (ft / "glodir").mkdir(); (ft / "adrfile.md").write_text("a\n")
+        for cfg_obj in (
+            {"domain_docs": {"conventions": "docs/conv.md/"}},
+            {"domain_docs": {"conventions": "docs/conv.md/."}},
+            {"domain_docs": {"glossary": "glodir"}},
+            {"domain_docs": {"adr": "adrfile.md"}},
+        ):
+            (ft / ".jstack/config.json").write_text(json.dumps(cfg_obj))
+            self.assertNotEqual(run_fn("repo_config_errors", ft).returncode, 0, f"expected type error for {cfg_obj}")
+
+        # doctor --structured surfaces REPO_CONFIG_INVALID
+        doc_bad = self.iso.base / "bad-conv-ancestor"
+        st_bad = run_cmd([str(JSTACK), "doctor", "--structured", "--repo", str(doc_bad)], env=self.iso.env())
+        self.assertEqual(st_bad.returncode, 1)
+        self.assertTrue(any(d["code"] == "REPO_CONFIG_INVALID" for d in json.loads(st_bad.stdout)["diagnostics"]))
 
         bad_u = self.iso.base / "badu.json"; bad_u.write_text('{"memory":{"gbrain":"nope"}}\n')
         leg_u = self.iso.base / "legu.json"; leg_u.write_text('{"memory":{"gbrain":false},"models":{"claude-code":{}}}\n')

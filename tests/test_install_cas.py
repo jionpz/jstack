@@ -611,6 +611,180 @@ esac
         self.assertEqual(json.loads((clone / ".claude/settings.json").read_text())["userSetting"], "keep")
         self.assertNotIn("cleanupPeriodDays", json.loads((clone / ".claude/settings.json").read_text()))
 
+    def test_vendor_mode_flow_cold_clone_git_history_hydrate_and_transitions(self) -> None:
+        src_git = self.iso.base / "jstack-src"
+        _copy_checkout(src_git); init_git_repo(src_git)
+        def sgit(*args: str) -> subprocess.CompletedProcess[str]:
+            return run_cmd(["git", "-C", str(src_git), *args], env=self.env)
+        sgit("add", "-A"); sgit("commit", "-qm", "release A")
+        sgit("remote", "add", "origin", "https://github.com/jionpz/jstack.git")
+        sha_a = sgit("rev-parse", "HEAD").stdout.strip()
+        sgit("update-ref", "refs/remotes/origin/main", sha_a)
+
+        # Install --vendor-mode flow --entry-mode minimal
+        app = self.iso.base / "team-app"; init_git_repo(app)
+        ins = self._run_js("install", "--all", "--scope", "project", "--entry-mode", "minimal", "--vendor-mode", "flow", "--repo", str(app), cli=src_git / "jstack")
+        self.assertEqual(ins.returncode, 0, ins.stdout + ins.stderr)
+        self.assertIn("vendor 模式 flow", ins.stdout)
+        lock = json.loads((app / ".jstack/lock.json").read_text())
+        self.assertEqual((lock["vendor_mode"], lock["entry_mode"], lock["jstack"]["commit"]), ("flow", "minimal", sha_a))
+        tree = lock["vendor"]["tree"]
+        sk_flow = "plugins/flow/skills/route/SKILL.md"
+        sk_pstack = "plugins/pstack/skills/poteto-mode/SKILL.md"
+        # flow is writable copy (not hardlinked to read-only CAS inode); CAS inode remains 0444; pstack is 0444 hardlink
+        v_flow, c_flow = app / ".jstack/vendor" / sk_flow, self.iso.cas_dir / tree / sk_flow
+        self.assertNotEqual(v_flow.stat().st_ino, c_flow.stat().st_ino)
+        self.assertEqual(stat.S_IMODE(v_flow.stat().st_mode), 0o644)
+        self.assertEqual(stat.S_IMODE(c_flow.stat().st_mode), 0o444)
+        self.assertEqual(stat.S_IMODE((app / ".jstack/vendor" / sk_pstack).stat().st_mode), 0o444)
+        self.assertEqual((app / ".jstack/vendor" / sk_pstack).stat().st_ino, (self.iso.cas_dir / tree / sk_pstack).stat().st_ino)
+        # Fallback instructions updated without extra config keys
+        agents_txt = (app / "AGENTS.md").read_text()
+        self.assertIn("domain_docs", agents_txt); self.assertIn("reuse existing mechanisms", agents_txt)
+        # Git tracks ONLY plugins/flow under .jstack/vendor
+        excl_txt = (app / ".git/info/exclude").read_text()
+        self.assertNotIn("/.jstack/vendor/\n", excl_txt)
+        self.assertIn("/.jstack/vendor/plugins/pstack/", excl_txt)
+        self.assertIn("/.jstack/vendor/plugins/spec/", excl_txt)
+        self.assertIn("/.jstack/vendor/.claude-plugin/", excl_txt)
+        run_cmd(["git", "-C", str(app), "add", "-A"], env=self.env)
+        tracked_v = run_cmd(["git", "-C", str(app), "ls-files", ".jstack/vendor"], env=self.env).stdout.splitlines()
+        self.assertGreater(len(tracked_v), 0)
+        self.assertTrue(all(p.startswith(".jstack/vendor/plugins/flow/") for p in tracked_v), tracked_v)
+        run_cmd(["git", "-C", str(app), "commit", "-qm", "team flow install"], env=self.env)
+
+        # Cold clone works immediately for route/verify/archive with zero broken symlinks
+        clone = self.iso.base / "team-clone"
+        self.assertEqual(run_cmd(["git", "clone", "-q", str(app), str(clone)], env=self.env).returncode, 0)
+        self.assertTrue((clone / ".agents/skills/route/SKILL.md").is_file())
+        self.assertTrue((clone / ".claude/skills/route/SKILL.md").is_file())
+        self.assertTrue((clone / ".jstack/vendor/plugins/flow/skills/verify/SKILL.md").is_file())
+        self.assertTrue((clone / ".jstack/vendor/plugins/flow/skills/archive/SKILL.md").is_file())
+        self.assertFalse((clone / ".jstack/vendor/plugins/pstack").exists())
+        cold_doc = self._run_js("doctor", "--structured", "--repo", str(clone), cli=src_git / "jstack")
+        self.assertEqual(cold_doc.returncode, 1)
+        cd = json.loads(cold_doc.stdout)
+        self.assertTrue(any(d["status"] == "unhydrated" and "jstack hydrate" in d["message"] and "hydrate --repo" in d["message"] for d in cd["diagnostics"]))
+        v_map = {r["plugin"]: r["version"] for r in cd["installations"] if r["harness"] == "vendor"}
+        self.assertEqual((v_map["pstack"], v_map["spec"]), ("missing", "missing"))
+        self.assertNotEqual(v_map["flow"], "missing")
+
+        # .DS_Store inside partial flow vendor (including plugins/flow/) still counts as unhydrated and hydrates cleanly
+        ds = clone / ".jstack/vendor/.DS_Store"; ds.write_bytes(b"")
+        ds_flow = clone / ".jstack/vendor/plugins/flow/.DS_Store"; ds_flow.write_bytes(b"")
+        ds_doc = json.loads(self._run_js("doctor", "--structured", "--repo", str(clone), cli=src_git / "jstack").stdout)
+        self.assertTrue(any(d["status"] == "unhydrated" for d in ds_doc["diagnostics"]))
+        mig_p = self._run_js("migrate-cas", "--repo", str(clone), cli=src_git / "jstack")
+        self.assertNotEqual(mig_p.returncode, 0); self.assertIn("hydrate", mig_p.stderr)
+        ds_dry = self._run_js("hydrate", "--dry-run", "--repo", str(clone), cli=src_git / "jstack")
+        self.assertEqual(ds_dry.returncode, 0, ds_dry.stdout + ds_dry.stderr)
+        ds.unlink(); ds_flow.unlink()
+
+        # Tampered plugins/flow in cold clone refuses overwrite on hydrate
+        cf = clone / ".jstack/vendor" / sk_flow; saved_cf = cf.read_bytes()
+        cf.write_text("tampered\n")
+        bad_hyd = self._run_js("hydrate", "--repo", str(clone), cli=src_git / "jstack")
+        self.assertNotEqual(bad_hyd.returncode, 0)
+        self.assertIn("拒绝覆盖", bad_hyd.stderr)
+        cf.write_bytes(saved_cf)
+
+        # Advance jstack-src to commit B and wipe CAS cache -> hydrate still succeeds via Git history archive!
+        (src_git / "plugins/flow/skills/route/future-note.txt").write_text("v2\n")
+        mf = src_git / "plugins/flow/.claude-plugin/plugin.json"
+        md = json.loads(mf.read_text()); md["version"] = "4.0.1+jstack.future"; mf.write_text(json.dumps(md) + "\n")
+        sgit("add", "-A"); sgit("commit", "-qm", "release B")
+        _chmod_writable_tree(self.iso.cas_dir); shutil.rmtree(self.iso.cas_dir)
+        hyd = self._run_js("hydrate", "--repo", str(clone), cli=src_git / "jstack")
+        self.assertEqual(hyd.returncode, 0, hyd.stdout + hyd.stderr)
+        self.assertFalse((clone / ".jstack/vendor/plugins/flow/skills/route/future-note.txt").exists())
+        self.assertEqual(stat.S_IMODE(cf.stat().st_mode), 0o644)
+        self.assertEqual(stat.S_IMODE((clone / ".jstack/vendor" / sk_pstack).stat().st_mode), 0o444)
+        self.assertEqual(self._run_js("doctor", "--repo", str(clone), cli=src_git / "jstack").returncode, 0)
+
+        # Mode transitions: flow -> cas -> flow -> committed -> flow -> migrate-cas
+        tr = self.iso.base / "mode-tr"; init_git_repo(tr)
+        self.assertEqual(self._run_js("install", "--scope", "project", "--vendor-mode", "flow", "--repo", str(tr)).returncode, 0)
+        run_cmd(["git", "-C", str(tr), "add", "-A"], env=self.env); run_cmd(["git", "-C", str(tr), "commit", "-qm", "f"], env=self.env)
+        ref_cas = self._run_js("refresh", "--vendor-mode", "cas", "--repo", str(tr))
+        self.assertEqual(ref_cas.returncode, 0); self.assertIn("git rm -r --cached", ref_cas.stderr)
+        # doctor must not emit false-positive info/exclude error when /.jstack/vendor/ is present and files remain tracked
+        tr_doc = json.loads(self._run_js("doctor", "--structured", "--repo", str(tr)).stdout)
+        self.assertFalse(any("未被 <git-common-dir>/info/exclude 忽略" in str(d["message"]) for d in tr_doc["diagnostics"]))
+        self.assertTrue(any("仍跟踪上游 vendor" in str(d["message"]) for d in tr_doc["diagnostics"]))
+        self.assertEqual(stat.S_IMODE((tr / ".jstack/vendor" / sk_flow).stat().st_mode), 0o444)
+        self.assertIn("/.jstack/vendor/\n", (tr / ".git/info/exclude").read_text())
+        run_cmd(["git", "-C", str(tr), "rm", "-rq", "--cached", ".jstack/vendor"], env=self.env)
+        run_cmd(["git", "-C", str(tr), "add", ".jstack/lock.json"], env=self.env)
+        run_cmd(["git", "-C", str(tr), "commit", "-qm", "switch to cas"], env=self.env)
+        self.assertEqual(self._run_js("doctor", "--repo", str(tr)).returncode, 0)
+        # User-written exclude on plugins/flow refuses cas -> flow atomically even when placed ABOVE /.jstack/vendor/
+        excl_p = tr / ".git/info/exclude"; saved_excl = excl_p.read_text()
+        prepended_excl = "/.jstack/vendor/plugins/flow/\n" + saved_excl
+        excl_p.write_text(prepended_excl)
+        bad_sw = self._run_js("refresh", "--vendor-mode", "flow", "--repo", str(tr))
+        self.assertNotEqual(bad_sw.returncode, 0)
+        self.assertEqual(json.loads((tr / ".jstack/lock.json").read_text())["vendor_mode"], "cas")
+        self.assertEqual(excl_p.read_text(), prepended_excl)
+        excl_p.write_text(saved_excl)
+        # Sibling worktree conflict refuses incompatible mode switch BEFORE mutating lock.json or shared exclude
+        # (tr_wt is checked out at commit 'f' whose .jstack/lock.json uses vendor_mode='flow')
+        tr_wt = self.iso.base / "mode-tr-wt"
+        self.assertEqual(run_cmd(["git", "-C", str(tr), "worktree", "add", "-qb", "wt-c", str(tr_wt)], env=self.env).returncode, 0)
+        bad_wt = self._run_js("refresh", "--vendor-mode", "committed", "--repo", str(tr))
+        self.assertNotEqual(bad_wt.returncode, 0); self.assertIn("其他 worktree", bad_wt.stderr)
+        self.assertEqual(json.loads((tr / ".jstack/lock.json").read_text())["vendor_mode"], "cas")
+        self.assertIn("/.jstack/vendor/\n", excl_p.read_text())
+        run_cmd(["git", "-C", str(tr), "worktree", "remove", "--force", str(tr_wt)], env=self.env)
+        self.assertEqual(self._run_js("refresh", "--vendor-mode", "flow", "--repo", str(tr)).returncode, 0)
+        self.assertEqual(stat.S_IMODE((tr / ".jstack/vendor" / sk_flow).stat().st_mode), 0o644)
+        self.assertIn("/.jstack/vendor/plugins/pstack/", (tr / ".git/info/exclude").read_text())
+        self.assertEqual(self._run_js("refresh", "--vendor-mode", "committed", "--repo", str(tr)).returncode, 0)
+        self.assertEqual(stat.S_IMODE((tr / ".jstack/vendor" / sk_pstack).stat().st_mode), 0o644)
+        self.assertNotIn("/.jstack/vendor/plugins/pstack/", (tr / ".git/info/exclude").read_text())
+        self.assertEqual(self._run_js("refresh", "--vendor-mode", "flow", "--repo", str(tr)).returncode, 0)
+        run_cmd(["git", "-C", str(tr), "add", "-A"], env=self.env); run_cmd(["git", "-C", str(tr), "commit", "-qm", "back to flow"], env=self.env)
+        # migrate-cas refuses when a sibling worktree uses flow mode
+        mig_wt = self.iso.base / "mode-tr-mig-wt"
+        self.assertEqual(run_cmd(["git", "-C", str(tr), "worktree", "add", "-qb", "wt-flow-mig", str(mig_wt)], env=self.env).returncode, 0)
+        bad_mig = self._run_js("migrate-cas", "--repo", str(tr))
+        self.assertNotEqual(bad_mig.returncode, 0); self.assertIn("其他 worktree", bad_mig.stderr)
+        self.assertEqual(json.loads((tr / ".jstack/lock.json").read_text())["vendor_mode"], "flow")
+        run_cmd(["git", "-C", str(tr), "worktree", "remove", "--force", str(mig_wt)], env=self.env)
+        mig_res = self._run_js("migrate-cas", "--repo", str(tr))
+        self.assertEqual(mig_res.returncode, 0, mig_res.stdout + mig_res.stderr)
+        self.assertEqual(json.loads((tr / ".jstack/lock.json").read_text())["vendor_mode"], "cas")
+        self.assertEqual(run_cmd(["git", "-C", str(tr), "ls-files", ".jstack/vendor"], env=self.env).stdout.strip(), "")
+        self.assertEqual(self._run_js("doctor", "--repo", str(tr)).returncode, 0)
+        # .DS_Store-only .jstack/vendor in cas mode reports unhydrated and hydrates cleanly
+        shutil.rmtree(tr / ".jstack/vendor"); (tr / ".jstack/vendor").mkdir(parents=True)
+        (tr / ".jstack/vendor/.DS_Store").write_bytes(b"")
+        ds_cas_doc = json.loads(self._run_js("doctor", "--structured", "--repo", str(tr)).stdout)
+        self.assertTrue(any(d["status"] == "unhydrated" for d in ds_cas_doc["diagnostics"]))
+        self.assertEqual(self._run_js("hydrate", "--repo", str(tr)).returncode, 0)
+        self.assertEqual(self._run_js("doctor", "--repo", str(tr)).returncode, 0)
+
+        # _stage_vendor_from_git rejects symlink-chain escape and cyclic symlink loops, cleaning up dest
+        import importlib.util, io, tarfile
+        from unittest.mock import patch
+        spec = importlib.util.spec_from_file_location("pi_tar", PROJECT_INSTALL); assert spec and spec.loader
+        pi_tar = importlib.util.module_from_spec(spec); spec.loader.exec_module(pi_tar)
+        for pairs in (
+            (("plugins/flow/d/a", "b/../../.."), ("plugins/flow/d/b", "../..")),
+            (("plugins/flow/self", "self"),),
+            (("plugins/flow/loop/a", "b"), ("plugins/flow/loop/b", "a")),
+        ):
+            buf = io.BytesIO()
+            with tarfile.open(fileobj=buf, mode="w") as tf:
+                for name, tgt in pairs:
+                    ti = tarfile.TarInfo(name); ti.type = tarfile.SYMTYPE; ti.linkname = tgt; tf.addfile(ti)
+            dest_t = self.iso.base / "tar-escape"
+            def fake_git(_repo, *args, _raw=buf.getvalue(), **_kw):
+                out = _raw if args[0] == "archive" else (b"commit\n" if args[0] == "cat-file" else (os.fsencode(str(src_git)) + b"\n" if args[0] == "rev-parse" and args[1] == "--show-toplevel" else os.fsencode(sha_a) + b"\n"))
+                return subprocess.CompletedProcess(["git"], 0, stdout=out, stderr=b"")
+            with patch.object(pi_tar, "_git", side_effect=fake_git):
+                self.assertFalse(pi_tar._stage_vendor_from_git(src_git, {"jstack": {"commit": sha_a}}, dest_t))
+            self.assertFalse(dest_t.exists())
+
 
 if __name__ == "__main__":
     unittest.main()

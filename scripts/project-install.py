@@ -1,11 +1,11 @@
 from __future__ import annotations
 
-import argparse, copy, fcntl, hashlib, json, os, re, shutil, signal, stat, subprocess, sys, tempfile
+import argparse, copy, fcntl, hashlib, io, json, os, re, shlex, shutil, signal, stat, subprocess, sys, tarfile, tempfile
 from pathlib import Path
 
 PLUGINS = ("pstack", "spec", "flow")
 HARNESSES = ("claude-code", "pi", "omp", "cursor", "codex", "opencode")
-ENTRY_MODES, VENDOR_MODES = ("minimal", "full"), ("cas", "committed")
+ENTRY_MODES, VENDOR_MODES = ("minimal", "full"), ("cas", "flow", "committed")
 ENTRY_SKILLS = {
     "minimal": {"flow": ("route",)},
     "full": {
@@ -37,10 +37,13 @@ NON_ROUTE_SKILL_RE = re.compile(r"\.(?:claude|agents)/skills/(?!route$)[^/]+")
 VENDOR_SKILL_TARGET_RE = re.compile(r"\.\./\.\./\.jstack/vendor/plugins/(pstack|spec|flow)/skills/(?:engineering/|productivity/)?(?P<name>[^/]+)")
 LOCK, VENDOR, PI_SETTINGS, AGENT_INSTRUCTIONS = ".jstack/lock.json", ".jstack/vendor", ".pi/settings.json", "AGENTS.md"
 CLAUDE_ROUTE_RULE, ROUTE_SKILL, VENDOR_EXCLUDE_ENTRY = ".claude/rules/jstack-route.md", ".jstack/vendor/plugins/flow/skills/route/SKILL.md", "/.jstack/vendor/"
+FLOW_VENDOR_SUBPATH = "plugins/flow"
+FLOW_VENDOR_EXCLUDES = ("/.jstack/vendor/.claude-plugin/", "/.jstack/vendor/plugins/pstack/", "/.jstack/vendor/plugins/spec/")
+ALL_VENDOR_EXCLUDES = {VENDOR_EXCLUDE_ENTRY, *FLOW_VENDOR_EXCLUDES}
 ROUTE_INSTRUCTIONS = (
     "## JStack workflow\n\nFor code changes, reviews, debugging, or questions about this repository, "
     f"load its `route` skill first (or read `{ROUTE_SKILL}`), then use the installed `spec` and `pstack` skills directly. "
-    "If `.jstack/vendor/` is missing, run `jstack hydrate`; without `jstack`, reproduce/inspect tests, make the minimal change, verify checks, and stop at PR-ready.\n\n"
+    "If `.jstack/vendor/` is missing or unhydrated, run `jstack hydrate`; without `jstack`, first read this repo's `AGENTS.md`/`CLAUDE.md` and `.jstack/config.json` `domain_docs` (conventions, glossary, ADRs) and reuse existing mechanisms, then make the minimal compliant change, verify checks, and stop at PR-ready.\n\n"
     "Skip routing for ordinary conversation or an explicit other workflow entry, while always keeping the repo delivery boundary: "
     "verify on the real surface and never merge, enable auto-merge, or push to the default branch unless explicitly named in the current message.\n"
 ).encode("utf-8")
@@ -287,7 +290,8 @@ def vendor_snapshot(root):
     return fingerprint([sorted(directories), files]), files, digest(legacy)
 
 class CasHydrateSource:
-    def __init__(self, cas_dir: Path) -> None: self.cas_dir = cas_dir
+    def __init__(self, cas_dir: Path, *, writable_flow: bool = False) -> None:
+        self.cas_dir, self.writable_flow = cas_dir, writable_flow
 
 def cas_root():
     if os.environ.get("JSTACK_CAS_DIR"): return Path(os.environ["JSTACK_CAS_DIR"]).expanduser().resolve()
@@ -303,21 +307,61 @@ def rmtree_force(path: Path):
         for name in dirs:
             sub = directory / name
             if (stat.S_IMODE(sub.lstat().st_mode) & 0o700) != 0o700: sub.chmod(0o700)
-    for directory, _, names in os.walk(path, topdown=False, followlinks=False):
+    for directory, dirs, names in os.walk(path, topdown=False, followlinks=False):
         for name in names: (Path(directory) / name).unlink()
+        for name in dirs:
+            sub = Path(directory) / name
+            if sub.is_symlink(): sub.unlink()
         Path(directory).rmdir()
 
-def _walk_has_perm(root: Path, check_writable: bool) -> bool:
+def _is_flow_rel(rel: str) -> bool:
+    return rel == FLOW_VENDOR_SUBPATH or rel.startswith(FLOW_VENDOR_SUBPATH + "/")
+
+def _walk_has_perm(root: Path, check_writable: bool, *, skip_flow: bool = False) -> bool:
     if not root.is_dir(): return False
     for directory, _, names in _walk_flat(root):
+        rel_dir = directory.relative_to(root).as_posix()
+        if skip_flow and rel_dir != "." and _is_flow_rel(rel_dir): continue
         for name in names:
+            rel_f = name if rel_dir == "." else f"{rel_dir}/{name}"
+            if skip_flow and _is_flow_rel(rel_f): continue
             st = (directory / name).lstat()
             if stat.S_ISREG(st.st_mode) and (bool(st.st_mode & 0o222) if check_writable else not (st.st_mode & stat.S_IWUSR)): return True
     return False
-def has_writable_files(root: Path) -> bool: return _walk_has_perm(root, True)
+def has_writable_files(root: Path, *, skip_flow: bool = False) -> bool: return _walk_has_perm(root, True, skip_flow=skip_flow)
 def has_readonly_files(root: Path) -> bool: return _walk_has_perm(root, False)
 
-def hydrate_vendor_dir(source_dir: Path, destination: Path, *, read_only: bool = True) -> str:
+def _is_partial_flow_vendor(vendor_dir: Path) -> bool:
+    if not vendor_dir.is_dir() or vendor_dir.is_symlink(): return False
+    top = {p.name for p in vendor_dir.iterdir() if p.name != ".DS_Store"}
+    if top != {"plugins"}: return False
+    pdir = vendor_dir / "plugins"
+    if not pdir.is_dir() or pdir.is_symlink(): return False
+    return {p.name for p in pdir.iterdir() if p.name != ".DS_Store"} == {"flow"} and (pdir / "flow").is_dir() and not (pdir / "flow").is_symlink()
+
+def _clean_tree_state(root: Path) -> tuple[list[str], dict[str, object]] | None:
+    cur = mode(root)
+    if cur is None: return None
+    if not stat.S_ISDIR(cur): raise ProjectError(f"vendor 必须是普通目录：{root}")
+    files: dict[str, object] = {}
+    dirs_out: list[str] = []
+    for directory, dirs, names in _walk_flat(root):
+        dirs_out.extend((directory / name).relative_to(root).as_posix() for name in dirs)
+        for name in names:
+            if name == ".DS_Store": continue
+            p = directory / name
+            files[p.relative_to(root).as_posix()] = file_state(p)
+    return sorted(dirs_out), files
+
+def _flow_vendor_matches(vendor_dir: Path, ref_dir: Path) -> bool:
+    v_flow, r_flow = vendor_dir / FLOW_VENDOR_SUBPATH, ref_dir / FLOW_VENDOR_SUBPATH
+    if not v_flow.is_dir() or not r_flow.is_dir(): return False
+    return _clean_tree_state(v_flow) == _clean_tree_state(r_flow)
+
+def _hydrate_hint(source_root: Path, repo: Path) -> str:
+    return f"请运行 jstack hydrate（可执行：{shlex.quote(str(source_root / 'jstack'))} hydrate --repo {shlex.quote(str(repo))}）"
+
+def hydrate_vendor_dir(source_dir: Path, destination: Path, *, read_only: bool = True, writable_flow: bool = False) -> str:
     force_copy = os.environ.get("JSTACK_CAS_FORCE_COPY") == "1"
     used = "copy" if (not read_only or force_copy) else "hardlink"
     destination.mkdir(parents=True, exist_ok=True); destination.chmod(0o755)
@@ -330,9 +374,11 @@ def hydrate_vendor_dir(source_dir: Path, destination: Path, *, read_only: bool =
             src_f, dst_f = directory / name, dst_dir / name
             st = src_f.lstat()
             if stat.S_ISLNK(st.st_mode): dst_f.symlink_to(os.readlink(src_f)); continue
+            rel_f = name if rel == Path(".") else f"{rel.as_posix()}/{name}"
+            file_ro = read_only and not (writable_flow and _is_flow_rel(rel_f))
             is_exec = bool(st.st_mode & stat.S_IXUSR)
-            target_mode = (0o555 if is_exec else 0o444) if read_only else (0o755 if is_exec else 0o644)
-            if read_only and not force_copy:
+            target_mode = (0o555 if is_exec else 0o444) if file_ro else (0o755 if is_exec else 0o644)
+            if file_ro and not force_copy:
                 try:
                     os.link(src_f, dst_f)
                     if stat.S_IMODE(dst_f.lstat().st_mode) != target_mode: dst_f.chmod(target_mode)
@@ -404,29 +450,59 @@ def check_local_only_ignored(repo, paths):
     if ignored.returncode or set(ignored.stdout.split(b"\0")) != set(data.split(b"\0")):
         raise ProjectError("部分 local-only 路径未被 Git 忽略；请检查 .gitignore 的反向规则，未保留本次安装改动")
 
-def ensure_vendor_excluded(repo: Path) -> Path | None:
+def _vendor_exclude_entries(vendor_mode: str) -> tuple[str, ...]:
+    if vendor_mode == "cas": return (VENDOR_EXCLUDE_ENTRY,)
+    if vendor_mode == "flow": return FLOW_VENDOR_EXCLUDES
+    return ()
+
+def _other_worktree_vendor_modes(repo: Path) -> set[str] | None:
+    modes: set[str] = set()
+    res = _git(repo, "worktree", "list", "--porcelain")
+    if res.returncode != 0: return modes
+    for line in res.stdout.decode("utf-8", errors="replace").splitlines():
+        if not line.startswith("worktree "): continue
+        wt = Path(line.split(" ", 1)[1])
+        if wt.resolve() == repo.resolve() or not (wt / LOCK).is_file(): continue
+        try:
+            vm = (json.loads((wt / LOCK).read_text(encoding="utf-8")) or {}).get("vendor_mode")
+            if vm in VENDOR_MODES: modes.add(vm)
+        except (OSError, ValueError): return None
+    return modes
+
+def _check_worktree_vendor_mode_conflict(repo: Path, vendor_mode: str) -> None:
+    other = _other_worktree_vendor_modes(repo)
+    if other is None:
+        raise ProjectError("无法读取其他 worktree 的 lock.json，拒绝修改共享 <git-common-dir>/info/exclude")
+    conflict = (
+        (vendor_mode == "cas" and "flow" in other)
+        or (vendor_mode == "flow" and "cas" in other)
+        or (vendor_mode == "committed" and bool(other & {"cas", "flow"}))
+    )
+    if conflict:
+        raise ProjectError(f"其他 worktree 正在使用 {', '.join(sorted(other))} 模式，与 {vendor_mode} 共享 <git-common-dir>/info/exclude 冲突；请统一模式或先在对应 worktree 运行 refresh/uninstall")
+
+def ensure_vendor_excluded(repo: Path, vendor_mode: str = "cas") -> Path | None:
     excl = git_common_exclude_path(repo)
     if excl is None: return None
     excl.parent.mkdir(parents=True, exist_ok=True)
     existing = excl.read_text(encoding="utf-8") if excl.is_file() else ""
-    if VENDOR_EXCLUDE_ENTRY in [ln.strip() for ln in existing.splitlines()]: return excl
-    excl.write_text(existing + ("" if (not existing or existing.endswith("\n")) else "\n") + VENDOR_EXCLUDE_ENTRY + "\n", encoding="utf-8")
+    lines = existing.splitlines()
+    want = _vendor_exclude_entries(vendor_mode)
+    filtered = [ln for ln in lines if ln.strip() not in ALL_VENDOR_EXCLUDES]
+    new_lines = filtered + [e for e in want if e not in [ln.strip() for ln in filtered]]
+    if new_lines == lines: return excl
+    excl.write_text("\n".join(new_lines) + ("\n" if new_lines else ""), encoding="utf-8")
     return excl
 
 def remove_vendor_exclude_if_unused(repo: Path) -> None:
     excl = git_common_exclude_path(repo)
     if excl is None or not excl.is_file(): return
-    res = _git(repo, "worktree", "list", "--porcelain")
-    if res.returncode == 0:
-        for line in res.stdout.decode("utf-8", errors="replace").splitlines():
-            if not line.startswith("worktree "): continue
-            wt = Path(line.split(" ", 1)[1])
-            if wt.resolve() == repo.resolve() or not (wt / LOCK).is_file(): continue
-            try:
-                if (json.loads((wt / LOCK).read_text(encoding="utf-8")) or {}).get("vendor_mode") == "cas": return
-            except (OSError, ValueError): return
+    used_modes = _other_worktree_vendor_modes(repo)
+    if used_modes is None: return
+    keep = {e for m in used_modes for e in _vendor_exclude_entries(m)}
+    drop = ALL_VENDOR_EXCLUDES - keep
     lines = excl.read_text(encoding="utf-8").splitlines()
-    filtered = [ln for ln in lines if ln.strip() != VENDOR_EXCLUDE_ENTRY]
+    filtered = [ln for ln in lines if ln.strip() not in drop]
     if filtered != lines: excl.write_text("\n".join(filtered) + ("\n" if filtered else ""), encoding="utf-8")
 
 def git_ignored(repo, paths, *, vendor_mode="committed", ignore_vendor_exclude=False):
@@ -436,7 +512,13 @@ def git_ignored(repo, paths, *, vendor_mode="committed", ignore_vendor_exclude=F
     if res.returncode not in (0, 1): raise ProjectError("git check-ignore 失败：" + os.fsdecode(res.stderr).strip())
     ignored = [os.fsdecode(x) for x in res.stdout.split(b"\0") if x]
     if ignore_vendor_exclude and ignored:
-        ignored = [x for x in ignored if not (x.startswith(f"{VENDOR}/") and (v := _git(repo, "check-ignore", "-v", "--", x)).returncode == 0 and b"info/exclude" in v.stdout.split(b":", 1)[0])]
+        def _is_managed_excl(path_s: str) -> bool:
+            if not path_s.startswith(f"{VENDOR}/"): return False
+            v = _git(repo, "check-ignore", "-v", "--", path_s)
+            if v.returncode != 0 or not v.stdout: return False
+            parts = os.fsdecode(v.stdout).split("\t", 1)[0].split(":", 2)
+            return len(parts) == 3 and "info/exclude" in parts[0] and parts[2].strip() in ALL_VENDOR_EXCLUDES
+        ignored = [x for x in ignored if not _is_managed_excl(x)]
     if not ignored: return
     prefix = _git(repo, "rev-parse", "--show-prefix", check=True).stdout.decode().strip()
     rules = set()
@@ -756,7 +838,7 @@ def remove_shared(repo, path, proof):
     return None if (not doc and proof.get("created_file")) else encoded(doc)
 
 def copy_payload(source, destination):
-    if isinstance(source, CasHydrateSource): hydrate_vendor_dir(source.cas_dir, destination, read_only=True)
+    if isinstance(source, CasHydrateSource): hydrate_vendor_dir(source.cas_dir, destination, read_only=True, writable_flow=source.writable_flow)
     elif isinstance(source, bytes): destination.write_bytes(source)
     elif source.is_symlink(): destination.symlink_to(os.readlink(source))
     elif source.is_dir(): shutil.copytree(source, destination, symlinks=True)
@@ -941,12 +1023,20 @@ def install(repo, stage, dry, recommendation, locked, inventory, *, plan=None):
     old_vendor, _, _ = vendor_snapshot(vendor_target)
     new_vendor, new_files, new_tree = plan.get("vendor_snap") or vendor_snapshot(stage / VENDOR)
     if new_tree != desired["vendor"]["tree"]: raise ProjectError("暂存 vendor 树哈希与生成的 lock 不一致")
-    if old_vendor is not None and old.get("vendor", {}).get("integrity") != old_vendor: raise ProjectError("vendor 内容已改动或来源不明，保留现有 vendor")
+    if old_vendor is not None and old.get("vendor", {}).get("integrity") != old_vendor:
+        old_tree = str(old.get("vendor", {}).get("tree") or "")
+        old_cas = cas_root() / old_tree if SHA256.fullmatch(old_tree) else None
+        partial_ok = old_vendor_mode == "flow" and _is_partial_flow_vendor(vendor_target) and old_cas is not None and old_cas.is_dir() and _flow_vendor_matches(vendor_target, old_cas)
+        if not partial_ok: raise ProjectError("vendor 内容已改动或来源不明，保留现有 vendor")
     if vendor_mode == "cas":
         if old_vendor != new_vendor or old_vendor_mode != "cas" or has_writable_files(vendor_target):
             changes[VENDOR] = stage / VENDOR if dry else CasHydrateSource(ensure_cas_entry(stage / VENDOR, new_tree))
         elif not dry: ensure_cas_entry(stage / VENDOR, new_tree)
-    elif old_vendor != new_vendor or old_vendor_mode == "cas" or has_readonly_files(vendor_target):
+    elif vendor_mode == "flow":
+        if old_vendor != new_vendor or old_vendor_mode != "flow" or has_writable_files(vendor_target, skip_flow=True) or has_readonly_files(vendor_target / FLOW_VENDOR_SUBPATH):
+            changes[VENDOR] = stage / VENDOR if dry else CasHydrateSource(ensure_cas_entry(stage / VENDOR, new_tree), writable_flow=True)
+        elif not dry: ensure_cas_entry(stage / VENDOR, new_tree)
+    elif old_vendor != new_vendor or old_vendor_mode in ("cas", "flow") or has_readonly_files(vendor_target):
         changes[VENDOR] = stage / VENDOR
     for path in sorted(proposed):
         if path == PI_SETTINGS: continue
@@ -1008,23 +1098,47 @@ def install(repo, stage, dry, recommendation, locked, inventory, *, plan=None):
     if removed: raise ProjectError("更新会丢失已记录的入口，先退役对应 harness")
     for h in desired["harnesses"].values(): h["records"] = [p for p in h["records"] if p in managed]
     desired["vendor"]["integrity"], desired["managed"] = new_vendor, managed
-    check_paths = {LOCK, *managed} if vendor_mode == "cas" else {LOCK, *managed, *(f"{VENDOR}/{p}" for p in new_files)}
+    if vendor_mode == "cas":
+        check_paths = {LOCK, *managed}
+    elif vendor_mode == "flow":
+        check_paths = {LOCK, *managed, *(f"{VENDOR}/{p}" for p in new_files if _is_flow_rel(p))}
+    else:
+        check_paths = {LOCK, *managed, *(f"{VENDOR}/{p}" for p in new_files)}
     if desired["recommended"]: check_paths.add(PI_SETTINGS)
+    switching_mode = bool(old_vendor_mode and old_vendor_mode != vendor_mode)
     if local_only:
         check_paths.add(VENDOR)
         local_only_paths(repo, {*check_paths, *changes})
         data = local_only_exclude(repo, check_paths)
         if data is not None: changes[LOCAL_EXCLUDE] = data
     else:
-        git_ignored(repo, check_paths, vendor_mode=vendor_mode, ignore_vendor_exclude=(vendor_mode == "committed" and old_vendor_mode == "cas"))
+        _check_worktree_vendor_mode_conflict(repo, vendor_mode)
+        git_ignored(repo, check_paths, vendor_mode=vendor_mode, ignore_vendor_exclude=switching_mode)
     lock_data = encoded(desired)
     if not old or (repo / LOCK).read_bytes() != lock_data: changes[LOCK] = lock_data
-    apply_changes(repo, changes, dry, old_paths=set(old_proofs), unsupported=plan["unsupported"],
-                  check_applied=(lambda: check_local_only_ignored(repo, check_paths)) if local_only else None)
-    if not dry and not local_only:
-        if vendor_mode == "cas": ensure_vendor_excluded(repo)
-        elif old_vendor_mode == "cas":
-            remove_vendor_exclude_if_unused(repo); git_ignored(repo, check_paths, vendor_mode="committed")
+    def _apply_and_verify_exclude() -> None:
+        excl = git_common_exclude_path(repo)
+        existed = excl is not None and excl.is_file()
+        prior_bytes = excl.read_bytes() if existed else None
+        try:
+            if vendor_mode in ("cas", "flow"):
+                ensure_vendor_excluded(repo, vendor_mode)
+                if switching_mode:
+                    git_ignored(repo, check_paths, vendor_mode=vendor_mode)
+            elif old_vendor_mode in ("cas", "flow"):
+                remove_vendor_exclude_if_unused(repo)
+                git_ignored(repo, check_paths, vendor_mode="committed")
+        except BaseException:
+            if excl is not None:
+                if existed and prior_bytes is not None: excl.write_bytes(prior_bytes)
+                elif not existed and excl.exists(): excl.unlink()
+            raise
+    post_check = (lambda: check_local_only_ignored(repo, check_paths)) if local_only else (_apply_and_verify_exclude if (vendor_mode in ("cas", "flow") or old_vendor_mode in ("cas", "flow")) else None)
+    apply_changes(repo, changes, dry, old_paths=set(old_proofs), unsupported=plan["unsupported"], check_applied=post_check)
+    if not dry and not local_only and vendor_mode in ("cas", "flow") and switching_mode:
+        stale_t = (VENDOR,) if vendor_mode == "cas" else tuple(e.strip("/") for e in _vendor_exclude_entries(vendor_mode))
+        if any(_git(repo, "ls-files", "-z", "--", p).stdout for p in stale_t):
+            print(f"! Git 索引仍跟踪 {vendor_mode} 模式下应排除的 vendor 路径；请运行：git rm -r --cached {' '.join(stale_t)}", file=sys.stderr)
 
 def uninstall(repo, dry, csv, inventory):
     old = read_lock(repo, inventory)
@@ -1064,8 +1178,74 @@ def uninstall(repo, dry, csv, inventory):
         if data is not None: changes[LOCAL_EXCLUDE] = data
     apply_changes(repo, changes, dry, old_paths=set(old["managed"]))
     if not dry:
-        if not remaining["harnesses"] and not old.get("local_only") and old.get("vendor_mode") == "cas": remove_vendor_exclude_if_unused(repo)
+        if not remaining["harnesses"] and not old.get("local_only") and old.get("vendor_mode") in ("cas", "flow"): remove_vendor_exclude_if_unused(repo)
         print("✓ 已退役项目投影：" + ", ".join(name for name in HARNESSES if name in retiring))
+
+def _stage_vendor_from_git(source_root: Path, lock: dict[str, object], dest: Path) -> bool:
+    jstack = lock.get("jstack") if isinstance(lock.get("jstack"), dict) else {}
+    refs: list[str] = []
+    commit = jstack.get("commit")
+    if isinstance(commit, str) and re.fullmatch(r"[a-fA-F0-9]{7,64}", commit): refs.append(commit)
+    tag = jstack.get("tag")
+    if isinstance(tag, str) and re.fullmatch(r"v\d+\.\d+\.\d+[A-Za-z0-9.+-]*", tag): refs.append(tag)
+    if not refs: return False
+    env = {**os.environ, "GIT_NO_LAZY_FETCH": "1"}
+    top = _git(source_root, "rev-parse", "--show-toplevel", env=env)
+    if top.returncode != 0 or Path(os.fsdecode(top.stdout.rstrip(b"\n"))).resolve() != source_root.resolve(): return False
+    for ref in refs:
+        resolved = _git(source_root, "rev-parse", "--verify", f"{ref}^{{commit}}", env=env)
+        if resolved.returncode != 0: continue
+        sha = resolved.stdout.decode("ascii").strip()
+        if _git(source_root, "cat-file", "-t", sha, env=env).stdout.strip() != b"commit": continue
+        arc = _git(source_root, "archive", "--format=tar", sha, "--", "plugins/pstack", "plugins/spec", "plugins/flow", ".claude-plugin/marketplace.json", env=env)
+        if arc.returncode != 0 or not arc.stdout: continue
+        rmtree_force(dest); dest.mkdir(parents=True, exist_ok=True)
+        root_r = dest.resolve()
+        try:
+            with tarfile.open(fileobj=io.BytesIO(arc.stdout), mode="r:") as tf:
+                for member in tf.getmembers():
+                    mpath = Path(member.name)
+                    if mpath.is_absolute() or ".." in mpath.parts or not mpath.parts:
+                        rmtree_force(dest); return False
+                    if any(part in ("node_modules", "__pycache__", ".DS_Store") or part.endswith(".pyc") for part in mpath.parts): continue
+                    target = (root_r / mpath).resolve(strict=False)
+                    try: target.relative_to(root_r)
+                    except ValueError:
+                        rmtree_force(dest); return False
+                    if member.isdir():
+                        target.mkdir(parents=True, exist_ok=True)
+                    elif member.issym():
+                        tgt_l = (target.parent / member.linkname).resolve(strict=False)
+                        try: tgt_l.relative_to(root_r)
+                        except ValueError:
+                            rmtree_force(dest); return False
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        if target.exists() or target.is_symlink(): target.unlink()
+                        target.symlink_to(member.linkname)
+                    elif member.isfile():
+                        fobj = tf.extractfile(member)
+                        if fobj is None: continue
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        target.write_bytes(fobj.read())
+                        target.chmod(0o755 if (member.mode & 0o111) else 0o644)
+                    else:
+                        rmtree_force(dest); return False
+            for directory, dirs, names in _walk_flat(dest):
+                for name in names:
+                    p = directory / name
+                    if p.is_symlink():
+                        try: p.resolve(strict=False).relative_to(root_r)
+                        except ValueError:
+                            rmtree_force(dest); return False
+        except (tarfile.TarError, OSError, RuntimeError):
+            rmtree_force(dest); return False
+        return True
+    return False
+
+def _vendor_perms_ok(vendor_dir: Path, vendor_mode: str) -> bool:
+    if vendor_mode == "flow":
+        return not has_writable_files(vendor_dir, skip_flow=True) and not has_readonly_files(vendor_dir / FLOW_VENDOR_SUBPATH)
+    return not has_writable_files(vendor_dir)
 
 def hydrate(repo: Path, source_root: Path, dry: bool, inventory) -> None:
     lock = read_lock(repo, inventory)
@@ -1079,28 +1259,57 @@ def hydrate(repo: Path, source_root: Path, dry: bool, inventory) -> None:
             staged = Path(tmp_dir) / "vendor"
             _stage_vendor_from_source(source_root, staged)
             built_tree = vendor_snapshot(staged)[2]
+            src_kind = "就地构建"
             if built_tree != expected_tree:
-                raise ProjectError(f"CAS 缓存缺失 {expected_tree[:12]}，且当前 jstack 构建产物不匹配（{built_tree[:12]}）；请先运行 jstack refresh --repo {repo}")
-            if not dry: cas_dir = ensure_cas_entry(staged, expected_tree); have_valid_cas = True
+                git_staged = Path(tmp_dir) / "git-vendor"
+                if _stage_vendor_from_git(source_root, lock, git_staged) and vendor_snapshot(git_staged)[2] == expected_tree:
+                    staged, built_tree, src_kind = git_staged, expected_tree, "Git 历史还原"
+                else:
+                    raise ProjectError(f"CAS 缓存缺失 {expected_tree[:12]}，且当前 jstack 构建产物不匹配（{built_tree[:12]}）；请检出 lock 对应的 jstack 提交/标签，或运行 jstack refresh --repo {repo}")
+            vendor_target = checked_path(repo, VENDOR)
+            _, _, cur_tree_pre = vendor_snapshot(vendor_target)
+            if cur_tree_pre is not None and cur_tree_pre != expected_tree:
+                empty_ok = vendor_mode in ("cas", "flow") and _clean_tree_state(vendor_target) == ([], {})
+                partial_ok = vendor_mode == "flow" and _is_partial_flow_vendor(vendor_target) and _flow_vendor_matches(vendor_target, staged)
+                prior_cas = cas_root() / cur_tree_pre
+                prior_ok = prior_cas.is_dir() and vendor_snapshot(prior_cas)[2] == cur_tree_pre and _vendor_perms_ok(vendor_target, vendor_mode)
+                if not (empty_ok or partial_ok or prior_ok):
+                    raise ProjectError("vendor 内容与 lock 及本地 CAS 均不一致，拒绝覆盖；确认无本地改动后可删除 .jstack/vendor 再运行 jstack hydrate")
+            if not dry:
+                if not lock.get("local_only"): _check_worktree_vendor_mode_conflict(repo, vendor_mode)
+                cas_dir = ensure_cas_entry(staged, expected_tree); have_valid_cas = True
+            if dry:
+                print(f"  水合 .jstack/vendor <- CAS {expected_tree[:12]}（{src_kind}）")
+                if vendor_mode in ("cas", "flow") and not lock.get("local_only"):
+                    print(f"  写入 <git-common-dir>/info/exclude：{', '.join(_vendor_exclude_entries(vendor_mode))}")
+                print("（--dry-run，项目目录未改动）"); return
     vendor_target = checked_path(repo, VENDOR)
     cur_integrity, _, cur_tree = vendor_snapshot(vendor_target)
-    if cur_tree == expected_tree and not has_writable_files(vendor_target):
+    if cur_tree == expected_tree and _vendor_perms_ok(vendor_target, vendor_mode):
         if cur_integrity != lock.get("vendor", {}).get("integrity"): raise ProjectError("vendor 完整性指纹与 lock 不一致")
-        if not dry and vendor_mode == "cas" and not lock.get("local_only"): ensure_vendor_excluded(repo)
+        if not dry and vendor_mode in ("cas", "flow") and not lock.get("local_only"):
+            _check_worktree_vendor_mode_conflict(repo, vendor_mode)
+            ensure_vendor_excluded(repo, vendor_mode)
         print(f"✓ .jstack/vendor 已是最新只读水合状态（{expected_tree[:12]}）"); return
     if cur_tree is not None and cur_tree != expected_tree:
         prior_cas = cas_root() / cur_tree
-        if not (prior_cas.is_dir() and vendor_snapshot(prior_cas)[2] == cur_tree and not has_writable_files(vendor_target)):
+        empty_ok = vendor_mode in ("cas", "flow") and _clean_tree_state(vendor_target) == ([], {})
+        partial_ok = vendor_mode == "flow" and _is_partial_flow_vendor(vendor_target) and _flow_vendor_matches(vendor_target, cas_dir)
+        prior_ok = prior_cas.is_dir() and vendor_snapshot(prior_cas)[2] == cur_tree and _vendor_perms_ok(vendor_target, vendor_mode)
+        if not (empty_ok or partial_ok or prior_ok):
             raise ProjectError("vendor 内容与 lock 及本地 CAS 均不一致，拒绝覆盖；确认无本地改动后可删除 .jstack/vendor 再运行 jstack hydrate")
     if dry:
-        print(f"  水合 .jstack/vendor <- CAS {expected_tree[:12]}（{'就地构建' if not have_valid_cas else '命中缓存'}）")
-        if vendor_mode == "cas" and not lock.get("local_only"): print(f"  写入 <git-common-dir>/info/exclude：{VENDOR_EXCLUDE_ENTRY}")
+        print(f"  水合 .jstack/vendor <- CAS {expected_tree[:12]}（命中缓存）")
+        if vendor_mode in ("cas", "flow") and not lock.get("local_only"):
+            print(f"  写入 <git-common-dir>/info/exclude：{', '.join(_vendor_exclude_entries(vendor_mode))}")
         print("（--dry-run，项目目录未改动）"); return
+    if vendor_mode in ("cas", "flow") and not lock.get("local_only"):
+        _check_worktree_vendor_mode_conflict(repo, vendor_mode)
     vendor_target.parent.mkdir(parents=True, exist_ok=True)
     temp = Path(tempfile.mkdtemp(prefix=".jstack-hydrate-", dir=vendor_target.parent))
     old_saved = None
     try:
-        link_kind = hydrate_vendor_dir(cas_dir, temp / "new", read_only=True)
+        link_kind = hydrate_vendor_dir(cas_dir, temp / "new", read_only=True, writable_flow=(vendor_mode == "flow"))
         if vendor_snapshot(temp / "new")[2] != expected_tree: raise ProjectError("水合校验失败")
         if mode(vendor_target) is not None: old_saved = temp / "old"; os.replace(vendor_target, old_saved)
         os.replace(temp / "new", vendor_target)
@@ -1108,19 +1317,24 @@ def hydrate(repo: Path, source_root: Path, dry: bool, inventory) -> None:
         if mode(vendor_target) is None and old_saved is not None and mode(old_saved) is not None: os.replace(old_saved, vendor_target)
         raise
     finally: rmtree_force(temp)
-    if vendor_mode == "cas" and not lock.get("local_only"): ensure_vendor_excluded(repo)
-    print(f"✓ 已水合只读 .jstack/vendor（{link_kind}，{expected_tree[:12]}）")
+    if vendor_mode in ("cas", "flow") and not lock.get("local_only"):
+        _check_worktree_vendor_mode_conflict(repo, vendor_mode)
+        ensure_vendor_excluded(repo, vendor_mode)
+    print(f"✓ 已水合{'（flow 可写入库，其余只读）' if vendor_mode == 'flow' else '只读'} .jstack/vendor（{link_kind}，{expected_tree[:12]}）")
 
 def migrate_cas(repo: Path, dry: bool, inventory) -> None:
     lock = read_lock(repo, inventory)
     if not lock: raise ProjectError("缺少 .jstack/lock.json，无法迁移")
     expected_tree, vendor_target = lock.get("vendor", {}).get("tree", ""), checked_path(repo, VENDOR)
+    if lock.get("vendor_mode") == "flow" and _is_partial_flow_vendor(vendor_target):
+        raise ProjectError("当前 .jstack/vendor 尚未水合（仅含 plugins/flow），请先运行 jstack hydrate 再 migrate-cas")
     integrity, _, tree = vendor_snapshot(vendor_target)
     if tree is None or tree != expected_tree or integrity != lock.get("vendor", {}).get("integrity"):
         raise ProjectError("当前 .jstack/vendor 与 lock 不一致，请先运行 jstack refresh 再 migrate-cas")
     for path, proof in sorted(lock["managed"].items()): verify_record(repo, path, proof)
     in_git, tracked_vendor = _git_common_dir(repo) is not None, False
     if in_git:
+        if not lock.get("local_only"): _check_worktree_vendor_mode_conflict(repo, "cas")
         if _git(repo, "status", "--porcelain", "--", VENDOR, check=True).stdout.strip():
             raise ProjectError(".jstack/vendor 在 Git 中有未提交改动，请先提交或还原后再 migrate-cas")
         tracked_vendor = bool(_git(repo, "ls-files", "-z", "--", VENDOR, check=True).stdout)
@@ -1175,24 +1389,38 @@ def doctor(repo, source, inventory):
     warn_codex_override(repo, lock.get("harnesses", {}))
     vendor_mode, expected_tree, vendor_dir = lock.get("vendor_mode", "committed"), lock.get("vendor", {}).get("tree"), checked_path(repo, VENDOR)
     integrity, files, tree = vendor_snapshot(vendor_dir)
-    if tree is None: raise ProjectError(f"vendor 尚未水合（.jstack/vendor 缺失）；请运行 jstack hydrate --repo {repo}" if vendor_mode == "cas" else "vendor 树哈希与 lock 不一致")
+    if tree is None or (vendor_mode in ("cas", "flow") and _clean_tree_state(vendor_dir) == ([], {})):
+        raise ProjectError(f"vendor 尚未水合（.jstack/vendor 缺失）；{_hydrate_hint(source, repo)}" if vendor_mode in ("cas", "flow") else "vendor 树哈希与 lock 不一致")
+    if vendor_mode == "flow" and _is_partial_flow_vendor(vendor_dir): raise ProjectError(f"vendor 尚未水合（仅含 plugins/flow，缺少 pstack/spec）；{_hydrate_hint(source, repo)}")
     if tree != expected_tree: raise ProjectError("vendor 树哈希与 lock 不一致")
     if integrity != lock["vendor"].get("integrity"): raise ProjectError("vendor 完整性指纹与 lock 不一致")
     problems = []
     if any(p.get("kind") == "hooks" for p in lock["managed"].values()) or (LEGACY_EXTENSIONS & set(lock["managed"])):
         problems.append("旧版 hook/扩展接线已停用，请运行 jstack refresh 清理")
-    if vendor_mode == "cas":
-        if has_writable_files(vendor_dir): problems.append(f"水合目录 {VENDOR} 存在可写文件（应为只读 0444/0555）；请运行 jstack hydrate --repo {repo}")
+    if vendor_mode in ("cas", "flow"):
+        if vendor_mode == "cas" and has_writable_files(vendor_dir):
+            problems.append(f"水合目录 {VENDOR} 存在可写文件（应为只读 0444/0555）；{_hydrate_hint(source, repo)}")
+        elif vendor_mode == "flow":
+            if has_writable_files(vendor_dir, skip_flow=True):
+                problems.append(f"flow 模式下 {VENDOR} 的非 flow 目录存在可写文件（应为只读 0444/0555）；{_hydrate_hint(source, repo)}")
+            if has_readonly_files(vendor_dir / FLOW_VENDOR_SUBPATH):
+                problems.append(f"flow 模式下 {VENDOR}/{FLOW_VENDOR_SUBPATH} 存在只读文件（应为可写入库副本）；{_hydrate_hint(source, repo)}")
         cas_dir = cas_root() / str(expected_tree)
         if not cas_dir.is_dir() or vendor_snapshot(cas_dir)[2] != expected_tree or has_writable_files(cas_dir):
-            problems.append(f"CAS 缓存缺失或损坏：{cas_dir}（请运行 jstack hydrate --repo {repo}）")
+            problems.append(f"CAS 缓存缺失或损坏：{cas_dir}（{_hydrate_hint(source, repo)}）")
         excl = git_common_exclude_path(repo)
         if excl is not None and not lock.get("local_only"):
             lines = [ln.strip() for ln in excl.read_text(encoding="utf-8").splitlines()] if excl.is_file() else []
-            if VENDOR_EXCLUDE_ENTRY not in lines or _git(repo, "check-ignore", "-q", VENDOR).returncode != 0:
-                problems.append(f"cas 模式下 {VENDOR} 未被 <git-common-dir>/info/exclude 忽略（请运行 jstack hydrate --repo {repo}）")
-            if _git(repo, "ls-files", "-z", "--", VENDOR).stdout:
-                problems.append(f"cas 模式下 Git 索引仍跟踪 {VENDOR}（请运行 jstack migrate-cas --repo {repo}）")
+            want_excl = _vendor_exclude_entries(vendor_mode)
+            check_ign = (VENDOR,) if vendor_mode == "cas" else tuple(e.strip("/") for e in want_excl)
+            tracked_targets = (VENDOR,) if vendor_mode == "cas" else check_ign
+            tracked_hits = [p for p in tracked_targets if _git(repo, "ls-files", "-z", "--", p).stdout]
+            missing_excl = any(e not in lines for e in want_excl)
+            unignored = [p for p in check_ign if p not in tracked_hits and _git(repo, "check-ignore", "-q", p).returncode != 0]
+            if missing_excl or unignored:
+                problems.append(f"{vendor_mode} 模式下 {VENDOR} 的上游树未被 <git-common-dir>/info/exclude 忽略（{_hydrate_hint(source, repo)}）")
+            if tracked_hits:
+                problems.append(f"{vendor_mode} 模式下 Git 索引仍跟踪上游 vendor（请运行 jstack migrate-cas --repo {repo}）" if vendor_mode == "cas" else f"flow 模式下 Git 索引仍跟踪非 flow vendor 目录（请运行 git rm -r --cached .jstack/vendor/.claude-plugin .jstack/vendor/plugins/pstack .jstack/vendor/plugins/spec）")
     for path in sorted(record_paths(lock)):
         try: verify_record(repo, path, lock["managed"][path])
         except ProjectError as exc: problems.append(str(exc))
@@ -1212,7 +1440,13 @@ def doctor(repo, source, inventory):
             obs = pi_project_declaration(repo, declare=False, dry_run=False)
             if not obs.get("source") or obs["source"] != recommended["source"]: raise ProjectError(f"{PI_SETTINGS} 的 Pi 推荐包来源与 lock 不一致")
         except ProjectError as exc: problems.append(str(exc))
-    check_paths = {LOCK, *(record_paths(lock) - {PI_SETTINGS})} | (set() if vendor_mode == "cas" else {f"{VENDOR}/{p}" for p in files})
+    if vendor_mode == "cas":
+        vendor_check = set()
+    elif vendor_mode == "flow":
+        vendor_check = {f"{VENDOR}/{p}" for p in files if _is_flow_rel(p)}
+    else:
+        vendor_check = {f"{VENDOR}/{p}" for p in files}
+    check_paths = {LOCK, *(record_paths(lock) - {PI_SETTINGS})} | vendor_check
     if recommended.get("source") or PI_SETTINGS in lock.get("managed", {}): check_paths.add(PI_SETTINGS)
     if lock.get("local_only"):
         try: check_local_only_ignored(repo, {VENDOR, *check_paths})
@@ -1362,7 +1596,8 @@ def main() -> int:
                     print(f"✓ 个人项目级安装完成（{h_str}，入口模式 {emode}）；请勿提交这些本地入口。")
                     return 0
                 print(f"✓ 项目级安装完成（{h_str}，入口模式 {emode}，vendor 模式 cas），提交 .jstack/lock.json 和项目入口（.jstack/vendor 已只读水合并排除跟踪）。" if vmode == "cas"
-                      else f"✓ 项目级安装完成（{h_str}，入口模式 {emode}，vendor 模式 committed），提交 vendor、lock 和项目入口。")
+                      else (f"✓ 项目级安装完成（{h_str}，入口模式 {emode}，vendor 模式 flow），提交 .jstack/lock.json、.jstack/vendor/plugins/flow 和项目入口（pstack/spec 已只读水合并排除跟踪）。" if vmode == "flow"
+                            else f"✓ 项目级安装完成（{h_str}，入口模式 {emode}，vendor 模式 committed），提交 vendor、lock 和项目入口。"))
         elif action == "uninstall": uninstall(repo, args[0] == "1", args[1], inventory)
         elif action == "hydrate": hydrate(repo, Path(args[0]), args[1] == "1", inventory)
         elif action == "migrate-cas": migrate_cas(repo, args[0] == "1", inventory)

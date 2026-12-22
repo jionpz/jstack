@@ -1,7 +1,7 @@
 {
   "name": "flow",
   "displayName": "flow",
-  "version": "4.0.0+jstack.b366600",
+  "version": "4.0.0+jstack.67cde2a",
   "description": "jstack 精简工作流入口：以薄 route 路由原生 spec 与 pstack 工程技能，守住独立验收、PR-ready 交付边界与两段式归档。",
   "author": {
     "name": "jionpz"

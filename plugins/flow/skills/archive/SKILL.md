@@ -19,7 +19,10 @@ Skip sections that do not apply and note why in one line.
 Maintain domain docs inline as decisions settle (per `spec:domain-modeling`), then run a quick omission check before final verification:
 - New or changed domain term: update `domain_docs.glossary` (`GLOSSARY.md` by default).
 - Decision with lasting consequences: add the next-numbered ADR under `domain_docs.adr` (`docs/adr/NNNN-slug.md`). Keep individual files conflict-free across branches—never maintain a centralized `docs/adr/INDEX.md`. Archive superseded ADRs into `archive/` when `jstack doctor` flags the active watermark.
-- Project-specific durable convention: append to `<domain_docs.conventions>/<topic>.md` (`docs/agents/conventions/` by default) if that directory exists.
+- Project-specific durable convention (honor `domain_docs.conventions` and `domain_docs.conventions_mode`, default `write`):
+  - `off`: skip convention write-back.
+  - `propose`: never edit convention files inside a feature PR; list candidate conventions under the PR notes / finish summary for separate review.
+  - `write`: if `domain_docs.conventions` points to an existing single `.md` file, update it in its existing format; if it points to an existing directory (`docs/agents/conventions/` by default), append to `<domain_docs.conventions>/<topic>.md`.
 - Record only what this task settled. Do not restate code or ticket prose.
 
 ## 2. Optional gbrain write-back (pre-merge, opt-in)

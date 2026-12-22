@@ -20,6 +20,7 @@ FORBIDDEN_SETTING_KEYS = {
     "token", "secret", "password", "sandbox", "sandbox_mode", "approval_policy", "mcpServers",
 }
 CAP_HARNESSES = ("claude-code", "pi", "omp", "cursor", "codex", "opencode")
+CONVENTIONS_MODES = ("write", "propose", "off")
 
 
 def find_repo_root(start: Path | str | None = None) -> Path | None:
@@ -104,6 +105,22 @@ def adr_settings(repo: Path) -> tuple[str, int]:
     raw = os.environ.get("JSTACK_ADR_MAX") or dd.get("adr_max") or 50
     return adr, raw if type(raw) is int and raw > 0 else (int(raw) if isinstance(raw, str) and raw.isdigit() and int(raw) > 0 else 50)
 
+
+def domain_docs_settings(repo: Path) -> dict[str, object]:
+    try: dd = (load_json_object(repo / ".jstack/config.json", "仓库级配置") or {}).get("domain_docs")
+    except ValueError: dd = None
+    dd = dd if isinstance(dd, dict) else {}
+    s = lambda k, d: dd[k] if isinstance(dd.get(k), str) and dd[k].strip() else d
+    adr, adr_max = adr_settings(repo)
+    cm = dd.get("conventions_mode")
+    return {
+        "glossary": s("glossary", "GLOSSARY.md"),
+        "conventions": s("conventions", "docs/agents/conventions"),
+        "conventions_mode": cm if isinstance(cm, str) and cm in CONVENTIONS_MODES else "write",
+        "adr": adr,
+        "adr_max": adr_max,
+    }
+
 def capabilities_settings(repo: Path) -> dict[str, list[dict[str, object]]]:
     raw = (load_json_object(repo / ".jstack/config.json", "仓库级配置") or {}).get("capabilities")
     out: dict[str, list[dict[str, object]]] = {k: [] for k in ("skills", "agents", "mcp", "settings")}
@@ -174,13 +191,47 @@ def validate_repo_config(repo: Path) -> list[str]:
     if dd is not None and not isinstance(dd, dict):
         errs.append("domain_docs 必须是对象")
     elif isinstance(dd, dict):
-        if dd.get("adr") is not None and (not isinstance(dd["adr"], str) or not dd["adr"]):
-            errs.append("domain_docs.adr 必须是非空字符串")
-        elif isinstance(dd.get("adr"), str):
-            try: _inside(repo, dd["adr"], "domain_docs.adr")
-            except ValueError as exc: errs.append(str(exc))
+        root = repo.resolve(strict=False)
+        resolved: dict[str, Path] = {}
+        def _check_dd_path(key: str, default: str | None = None) -> None:
+            raw = dd.get(key)
+            if raw is None:
+                if default is not None:
+                    resolved[key] = (root / default).resolve(strict=False)
+                return
+            field = f"domain_docs.{key}"
+            if not isinstance(raw, str) or not raw.strip():
+                errs.append(f"{field} 必须是非空字符串")
+                return
+            try: tgt = _inside(repo, raw, field)
+            except ValueError as exc:
+                errs.append(str(exc)); return
+            rel = tgt.relative_to(root)
+            if not rel.parts:
+                errs.append(f"{field} 不能指向仓库根目录：{raw}"); return
+            if rel.parts[0] in (".git", ".jstack"):
+                errs.append(f"{field} 不能指向 {rel.parts[0]} 内部：{raw}"); return
+            if key == "adr" and tgt.is_file():
+                errs.append(f"{field} 必须是目录而非文件：{raw}"); return
+            if key == "glossary" and tgt.is_dir():
+                errs.append(f"{field} 必须是文件而非目录：{raw}"); return
+            if key == "conventions" and tgt.is_file() and (raw.endswith("/") or raw.endswith("/.")):
+                errs.append(f"{field} 表示目录，不能指向普通文件：{raw}"); return
+            resolved[key] = tgt
+        _check_dd_path("adr", "docs/adr")
+        _check_dd_path("glossary", "GLOSSARY.md")
+        _check_dd_path("conventions")
+        if "conventions" in resolved:
+            conv = resolved["conventions"]
+            for other in ("adr", "glossary"):
+                tgt = resolved.get(other)
+                if tgt is not None and (conv == tgt or conv in tgt.parents):
+                    errs.append(f"domain_docs.conventions 不能包含或等于 domain_docs.{other}：{dd['conventions']}")
         if dd.get("adr_max") is not None and (type(dd["adr_max"]) is not int or dd["adr_max"] <= 0):
             errs.append("domain_docs.adr_max 必须是正整数")
+        cm = dd.get("conventions_mode")
+        if cm is not None and (not isinstance(cm, str) or cm not in CONVENTIONS_MODES):
+            errs.append(f"domain_docs.conventions_mode 只能是 {', '.join(CONVENTIONS_MODES)}")
     return errs
 
 
