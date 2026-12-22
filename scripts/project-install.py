@@ -339,10 +339,24 @@ def _is_partial_flow_vendor(vendor_dir: Path) -> bool:
     if not pdir.is_dir() or pdir.is_symlink(): return False
     return {p.name for p in pdir.iterdir() if p.name != ".DS_Store"} == {"flow"} and (pdir / "flow").is_dir() and not (pdir / "flow").is_symlink()
 
+def _clean_tree_state(root: Path) -> tuple[list[str], dict[str, object]] | None:
+    cur = mode(root)
+    if cur is None: return None
+    if not stat.S_ISDIR(cur): raise ProjectError(f"vendor 必须是普通目录：{root}")
+    files: dict[str, object] = {}
+    dirs_out: list[str] = []
+    for directory, dirs, names in _walk_flat(root):
+        dirs_out.extend((directory / name).relative_to(root).as_posix() for name in dirs)
+        for name in names:
+            if name == ".DS_Store": continue
+            p = directory / name
+            files[p.relative_to(root).as_posix()] = file_state(p)
+    return sorted(dirs_out), files
+
 def _flow_vendor_matches(vendor_dir: Path, ref_dir: Path) -> bool:
     v_flow, r_flow = vendor_dir / FLOW_VENDOR_SUBPATH, ref_dir / FLOW_VENDOR_SUBPATH
     if not v_flow.is_dir() or not r_flow.is_dir(): return False
-    return vendor_snapshot(v_flow)[0] == vendor_snapshot(r_flow)[0]
+    return _clean_tree_state(v_flow) == _clean_tree_state(r_flow)
 
 def _hydrate_hint(source_root: Path, repo: Path) -> str:
     return f"请运行 jstack hydrate（可执行：{shlex.quote(str(source_root / 'jstack'))} hydrate --repo {shlex.quote(str(repo))}）"
@@ -1223,7 +1237,7 @@ def _stage_vendor_from_git(source_root: Path, lock: dict[str, object], dest: Pat
                         try: p.resolve(strict=False).relative_to(root_r)
                         except ValueError:
                             rmtree_force(dest); return False
-        except (tarfile.TarError, OSError):
+        except (tarfile.TarError, OSError, RuntimeError):
             rmtree_force(dest); return False
         return True
     return False
@@ -1252,10 +1266,15 @@ def hydrate(repo: Path, source_root: Path, dry: bool, inventory) -> None:
                     staged, built_tree, src_kind = git_staged, expected_tree, "Git 历史还原"
                 else:
                     raise ProjectError(f"CAS 缓存缺失 {expected_tree[:12]}，且当前 jstack 构建产物不匹配（{built_tree[:12]}）；请检出 lock 对应的 jstack 提交/标签，或运行 jstack refresh --repo {repo}")
-            if vendor_mode == "flow":
-                vendor_target = checked_path(repo, VENDOR)
-                if _is_partial_flow_vendor(vendor_target) and not _flow_vendor_matches(vendor_target, staged):
-                    raise ProjectError("vendor/plugins/flow 内容与 lock 不一致，拒绝覆盖")
+            vendor_target = checked_path(repo, VENDOR)
+            _, _, cur_tree_pre = vendor_snapshot(vendor_target)
+            if cur_tree_pre is not None and cur_tree_pre != expected_tree:
+                empty_ok = vendor_mode in ("cas", "flow") and _clean_tree_state(vendor_target) == ([], {})
+                partial_ok = vendor_mode == "flow" and _is_partial_flow_vendor(vendor_target) and _flow_vendor_matches(vendor_target, staged)
+                prior_cas = cas_root() / cur_tree_pre
+                prior_ok = prior_cas.is_dir() and vendor_snapshot(prior_cas)[2] == cur_tree_pre and _vendor_perms_ok(vendor_target, vendor_mode)
+                if not (empty_ok or partial_ok or prior_ok):
+                    raise ProjectError("vendor 内容与 lock 及本地 CAS 均不一致，拒绝覆盖；确认无本地改动后可删除 .jstack/vendor 再运行 jstack hydrate")
             if not dry:
                 if not lock.get("local_only"): _check_worktree_vendor_mode_conflict(repo, vendor_mode)
                 cas_dir = ensure_cas_entry(staged, expected_tree); have_valid_cas = True
@@ -1274,9 +1293,10 @@ def hydrate(repo: Path, source_root: Path, dry: bool, inventory) -> None:
         print(f"✓ .jstack/vendor 已是最新只读水合状态（{expected_tree[:12]}）"); return
     if cur_tree is not None and cur_tree != expected_tree:
         prior_cas = cas_root() / cur_tree
+        empty_ok = vendor_mode in ("cas", "flow") and _clean_tree_state(vendor_target) == ([], {})
         partial_ok = vendor_mode == "flow" and _is_partial_flow_vendor(vendor_target) and _flow_vendor_matches(vendor_target, cas_dir)
         prior_ok = prior_cas.is_dir() and vendor_snapshot(prior_cas)[2] == cur_tree and _vendor_perms_ok(vendor_target, vendor_mode)
-        if not (partial_ok or prior_ok):
+        if not (empty_ok or partial_ok or prior_ok):
             raise ProjectError("vendor 内容与 lock 及本地 CAS 均不一致，拒绝覆盖；确认无本地改动后可删除 .jstack/vendor 再运行 jstack hydrate")
     if dry:
         print(f"  水合 .jstack/vendor <- CAS {expected_tree[:12]}（命中缓存）")
@@ -1314,6 +1334,7 @@ def migrate_cas(repo: Path, dry: bool, inventory) -> None:
     for path, proof in sorted(lock["managed"].items()): verify_record(repo, path, proof)
     in_git, tracked_vendor = _git_common_dir(repo) is not None, False
     if in_git:
+        if not lock.get("local_only"): _check_worktree_vendor_mode_conflict(repo, "cas")
         if _git(repo, "status", "--porcelain", "--", VENDOR, check=True).stdout.strip():
             raise ProjectError(".jstack/vendor 在 Git 中有未提交改动，请先提交或还原后再 migrate-cas")
         tracked_vendor = bool(_git(repo, "ls-files", "-z", "--", VENDOR, check=True).stdout)
@@ -1368,7 +1389,8 @@ def doctor(repo, source, inventory):
     warn_codex_override(repo, lock.get("harnesses", {}))
     vendor_mode, expected_tree, vendor_dir = lock.get("vendor_mode", "committed"), lock.get("vendor", {}).get("tree"), checked_path(repo, VENDOR)
     integrity, files, tree = vendor_snapshot(vendor_dir)
-    if tree is None: raise ProjectError(f"vendor 尚未水合（.jstack/vendor 缺失）；{_hydrate_hint(source, repo)}" if vendor_mode in ("cas", "flow") else "vendor 树哈希与 lock 不一致")
+    if tree is None or (vendor_mode in ("cas", "flow") and _clean_tree_state(vendor_dir) == ([], {})):
+        raise ProjectError(f"vendor 尚未水合（.jstack/vendor 缺失）；{_hydrate_hint(source, repo)}" if vendor_mode in ("cas", "flow") else "vendor 树哈希与 lock 不一致")
     if vendor_mode == "flow" and _is_partial_flow_vendor(vendor_dir): raise ProjectError(f"vendor 尚未水合（仅含 plugins/flow，缺少 pstack/spec）；{_hydrate_hint(source, repo)}")
     if tree != expected_tree: raise ProjectError("vendor 树哈希与 lock 不一致")
     if integrity != lock["vendor"].get("integrity"): raise ProjectError("vendor 完整性指纹与 lock 不一致")

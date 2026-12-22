@@ -669,13 +669,16 @@ esac
         self.assertEqual((v_map["pstack"], v_map["spec"]), ("missing", "missing"))
         self.assertNotEqual(v_map["flow"], "missing")
 
-        # .DS_Store inside partial flow vendor still counts as unhydrated (not drift)
+        # .DS_Store inside partial flow vendor (including plugins/flow/) still counts as unhydrated and hydrates cleanly
         ds = clone / ".jstack/vendor/.DS_Store"; ds.write_bytes(b"")
+        ds_flow = clone / ".jstack/vendor/plugins/flow/.DS_Store"; ds_flow.write_bytes(b"")
         ds_doc = json.loads(self._run_js("doctor", "--structured", "--repo", str(clone), cli=src_git / "jstack").stdout)
         self.assertTrue(any(d["status"] == "unhydrated" for d in ds_doc["diagnostics"]))
         mig_p = self._run_js("migrate-cas", "--repo", str(clone), cli=src_git / "jstack")
         self.assertNotEqual(mig_p.returncode, 0); self.assertIn("hydrate", mig_p.stderr)
-        ds.unlink()
+        ds_dry = self._run_js("hydrate", "--dry-run", "--repo", str(clone), cli=src_git / "jstack")
+        self.assertEqual(ds_dry.returncode, 0, ds_dry.stdout + ds_dry.stderr)
+        ds.unlink(); ds_flow.unlink()
 
         # Tampered plugins/flow in cold clone refuses overwrite on hydrate
         cf = clone / ".jstack/vendor" / sk_flow; saved_cf = cf.read_bytes()
@@ -740,28 +743,47 @@ esac
         self.assertNotIn("/.jstack/vendor/plugins/pstack/", (tr / ".git/info/exclude").read_text())
         self.assertEqual(self._run_js("refresh", "--vendor-mode", "flow", "--repo", str(tr)).returncode, 0)
         run_cmd(["git", "-C", str(tr), "add", "-A"], env=self.env); run_cmd(["git", "-C", str(tr), "commit", "-qm", "back to flow"], env=self.env)
+        # migrate-cas refuses when a sibling worktree uses flow mode
+        mig_wt = self.iso.base / "mode-tr-mig-wt"
+        self.assertEqual(run_cmd(["git", "-C", str(tr), "worktree", "add", "-qb", "wt-flow-mig", str(mig_wt)], env=self.env).returncode, 0)
+        bad_mig = self._run_js("migrate-cas", "--repo", str(tr))
+        self.assertNotEqual(bad_mig.returncode, 0); self.assertIn("其他 worktree", bad_mig.stderr)
+        self.assertEqual(json.loads((tr / ".jstack/lock.json").read_text())["vendor_mode"], "flow")
+        run_cmd(["git", "-C", str(tr), "worktree", "remove", "--force", str(mig_wt)], env=self.env)
         mig_res = self._run_js("migrate-cas", "--repo", str(tr))
         self.assertEqual(mig_res.returncode, 0, mig_res.stdout + mig_res.stderr)
         self.assertEqual(json.loads((tr / ".jstack/lock.json").read_text())["vendor_mode"], "cas")
         self.assertEqual(run_cmd(["git", "-C", str(tr), "ls-files", ".jstack/vendor"], env=self.env).stdout.strip(), "")
         self.assertEqual(self._run_js("doctor", "--repo", str(tr)).returncode, 0)
+        # .DS_Store-only .jstack/vendor in cas mode reports unhydrated and hydrates cleanly
+        shutil.rmtree(tr / ".jstack/vendor"); (tr / ".jstack/vendor").mkdir(parents=True)
+        (tr / ".jstack/vendor/.DS_Store").write_bytes(b"")
+        ds_cas_doc = json.loads(self._run_js("doctor", "--structured", "--repo", str(tr)).stdout)
+        self.assertTrue(any(d["status"] == "unhydrated" for d in ds_cas_doc["diagnostics"]))
+        self.assertEqual(self._run_js("hydrate", "--repo", str(tr)).returncode, 0)
+        self.assertEqual(self._run_js("doctor", "--repo", str(tr)).returncode, 0)
 
-        # _stage_vendor_from_git rejects two-member symlink-order chain escape and cleans up dest
+        # _stage_vendor_from_git rejects symlink-chain escape and cyclic symlink loops, cleaning up dest
         import importlib.util, io, tarfile
         from unittest.mock import patch
         spec = importlib.util.spec_from_file_location("pi_tar", PROJECT_INSTALL); assert spec and spec.loader
         pi_tar = importlib.util.module_from_spec(spec); spec.loader.exec_module(pi_tar)
-        buf = io.BytesIO()
-        with tarfile.open(fileobj=buf, mode="w") as tf:
-            for name, tgt in (("plugins/flow/d/a", "b/../../.."), ("plugins/flow/d/b", "../..")):
-                ti = tarfile.TarInfo(name); ti.type = tarfile.SYMTYPE; ti.linkname = tgt; tf.addfile(ti)
-        dest_t = self.iso.base / "tar-escape"
-        def fake_git(_repo, *args, **_kw):
-            out = buf.getvalue() if args[0] == "archive" else (b"commit\n" if args[0] == "cat-file" else (os.fsencode(str(src_git)) + b"\n" if args[0] == "rev-parse" and args[1] == "--show-toplevel" else os.fsencode(sha_a) + b"\n"))
-            return subprocess.CompletedProcess(["git"], 0, stdout=out, stderr=b"")
-        with patch.object(pi_tar, "_git", side_effect=fake_git):
-            self.assertFalse(pi_tar._stage_vendor_from_git(src_git, {"jstack": {"commit": sha_a}}, dest_t))
-        self.assertFalse(dest_t.exists())
+        for pairs in (
+            (("plugins/flow/d/a", "b/../../.."), ("plugins/flow/d/b", "../..")),
+            (("plugins/flow/self", "self"),),
+            (("plugins/flow/loop/a", "b"), ("plugins/flow/loop/b", "a")),
+        ):
+            buf = io.BytesIO()
+            with tarfile.open(fileobj=buf, mode="w") as tf:
+                for name, tgt in pairs:
+                    ti = tarfile.TarInfo(name); ti.type = tarfile.SYMTYPE; ti.linkname = tgt; tf.addfile(ti)
+            dest_t = self.iso.base / "tar-escape"
+            def fake_git(_repo, *args, _raw=buf.getvalue(), **_kw):
+                out = _raw if args[0] == "archive" else (b"commit\n" if args[0] == "cat-file" else (os.fsencode(str(src_git)) + b"\n" if args[0] == "rev-parse" and args[1] == "--show-toplevel" else os.fsencode(sha_a) + b"\n"))
+                return subprocess.CompletedProcess(["git"], 0, stdout=out, stderr=b"")
+            with patch.object(pi_tar, "_git", side_effect=fake_git):
+                self.assertFalse(pi_tar._stage_vendor_from_git(src_git, {"jstack": {"commit": sha_a}}, dest_t))
+            self.assertFalse(dest_t.exists())
 
 
 if __name__ == "__main__":
