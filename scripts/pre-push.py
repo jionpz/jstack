@@ -7,8 +7,8 @@ from pathlib import Path
 from typing import Iterable
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "src/flow/skills/route"))
-import config  # noqa: E402
+sys.path.insert(0, str(ROOT / "scripts"))
+import _legacy_config as config  # noqa: E402
 
 ZERO_OIDS = {"0" * 40, "0" * 64}
 BEGIN_MARKER, END_MARKER = "# BEGIN jstack:pre-push", "# END jstack:pre-push"

@@ -149,7 +149,7 @@ def full_inventory() -> dict[str, set[str]]:
     return inv
 
 def _repo_capabilities(repo: Path, source_root: Path | None = None) -> dict[str, list[dict[str, object]]]:
-    cfg_p = (source_root or Path(__file__).resolve().parent.parent) / "src/flow/skills/route/config.py"
+    cfg_p = (source_root or Path(__file__).resolve().parent.parent) / "scripts/_legacy_config.py"
     if not cfg_p.is_file() or not (repo / ".jstack/config.json").is_file():
         return {k: [] for k in ("skills", "agents", "mcp", "settings")}
     import importlib.util  # noqa: PLC0415
