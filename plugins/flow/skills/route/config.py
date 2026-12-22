@@ -215,8 +215,8 @@ def validate_repo_config(repo: Path) -> list[str]:
                 errs.append(f"{field} 必须是目录而非文件：{raw}"); return
             if key == "glossary" and tgt.is_dir():
                 errs.append(f"{field} 必须是文件而非目录：{raw}"); return
-            if key == "conventions" and raw.endswith("/") and tgt.is_file():
-                errs.append(f"{field} 以 / 结尾，不能指向普通文件：{raw}"); return
+            if key == "conventions" and tgt.is_file() and (raw.endswith("/") or raw.endswith("/.")):
+                errs.append(f"{field} 表示目录，不能指向普通文件：{raw}"); return
             resolved[key] = tgt
         _check_dd_path("adr", "docs/adr")
         _check_dd_path("glossary", "GLOSSARY.md")

@@ -73,6 +73,7 @@ class DoctorAndCliTests(unittest.TestCase):
         (ft / "glodir").mkdir(); (ft / "adrfile.md").write_text("a\n")
         for cfg_obj in (
             {"domain_docs": {"conventions": "docs/conv.md/"}},
+            {"domain_docs": {"conventions": "docs/conv.md/."}},
             {"domain_docs": {"glossary": "glodir"}},
             {"domain_docs": {"adr": "adrfile.md"}},
         ):
