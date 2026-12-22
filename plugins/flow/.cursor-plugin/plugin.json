@@ -1,8 +1,8 @@
 {
   "name": "flow",
   "displayName": "flow",
-  "version": "4.0.0+jstack.67cde2a",
-  "description": "jstack 精简工作流入口：以薄 route 路由原生 spec 与 pstack 工程技能，守住独立验收、PR-ready 交付边界与两段式归档。",
+  "version": "4.0.0+jstack.fcd042c",
+  "description": "JStack 独立判断与交付技能包：提供按缺口分流的 route、先验规约基线再验行为的 verify 与高价值事实收尾 archive，单独安装即可用。",
   "author": {
     "name": "jionpz"
   },

@@ -173,7 +173,7 @@ def main(argv: list[str] | None = None) -> int:
     args, extra = parser.parse_known_args(argv)
     if extra: print(f"jstack: 未知参数：{extra[0]}（用法：./jstack doctor [--json] [--structured] [--probe-mcp <id>] [--no-fail] [--updates] [--repo <dir>]）", file=sys.stderr); return 1
     if args.updates and (args.json or args.structured): print("jstack: --updates 不能与 --json 或 --structured 同时用", file=sys.stderr); return 1
-    pi_mod, cfg_mod = _load_mod("jstack_project_install", ROOT / "scripts/project-install.py"), _load_mod("jstack_flow_config", ROOT / "src/flow/skills/route/config.py")
+    pi_mod, cfg_mod = _load_mod("jstack_project_install", ROOT / "scripts/project-install.py"), _load_mod("jstack_flow_config", ROOT / "scripts/_legacy_config.py")
     if args.repo is not None:
         if not Path(args.repo).is_dir(): print(f"jstack: --repo 指向的目录不存在：{args.repo}", file=sys.stderr); return 1
         repo: Path | None = Path(args.repo).resolve()

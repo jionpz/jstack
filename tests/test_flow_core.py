@@ -1,4 +1,4 @@
-"""Unit and integration tests for v4 core: pre-push/verify, gbrain_sink, and curated skills."""
+"""Unit and integration tests for v5 standalone flow skills and legacy pre-push bridge."""
 from __future__ import annotations
 
 import json
@@ -149,38 +149,89 @@ class FlowCoreTests(unittest.TestCase):
         self.assertNotEqual(bad_non_posix.returncode, 0)
         self.assertIn("POSIX sh", bad_non_posix.stderr)
 
-    def test_gbrain_sink_opt_in_and_degraded_fallback(self) -> None:
-        sink = FLOW_BUILT / "skills/archive/gbrain_sink.py"
-        repo = self.iso.base / "gb-repo"
-        init_git_repo(repo)
-        # Default false: skips silently
-        st = run_cmd([sys.executable, "-IB", str(sink), "status", "--repo", str(repo), "--json"], env=self.env)
-        self.assertEqual(st.returncode, 0, st.stderr)
-        self.assertEqual(json.loads(st.stdout), {"enabled": False, "source": "default"})
-        w_skip = run_cmd([sys.executable, "-IB", str(sink), "write", "--slug", "project/x/state", "--stdin", "--repo", str(repo)], env=self.env, input="# State\n")
-        self.assertEqual(w_skip.returncode, 0)
-        self.assertIn("已跳过", w_skip.stdout)
+    def test_flow_plugin_is_standalone_markdown_only_without_config_or_gbrain_scripts(self) -> None:
+        expected_files = {
+            ".claude-plugin/plugin.json",
+            ".cursor-plugin/plugin.json",
+            "skills/route/SKILL.md",
+            "skills/verify/SKILL.md",
+            "skills/archive/SKILL.md",
+        }
+        for root in (REPO / "src/flow", FLOW_BUILT):
+            actual = {p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file() or p.is_symlink()}
+            self.assertEqual(actual, expected_files, str(root))
+            self.assertFalse(any(p.endswith(".py") for p in actual), str(root))
 
-        # User enabled, repo false overrides
-        self.iso.user_cfg.write_text('{"memory":{"gbrain":true}}\n', encoding="utf-8")
-        (repo / ".jstack").mkdir()
-        (repo / ".jstack/config.json").write_text('{"memory":{"gbrain":false}}\n', encoding="utf-8")
-        st2 = json.loads(run_cmd([sys.executable, "-IB", str(sink), "status", "--repo", str(repo), "--json"], env=self.env).stdout)
-        self.assertEqual(st2, {"enabled": False, "source": "repo"})
+        forbidden = (
+            ".jstack/config.json",
+            ".jstack/vendor",
+            "jstack verify",
+            "pre-push",
+            "gbrain_sink",
+            "memory.gbrain",
+            "conventions_mode",
+            "domain_docs.",
+            "disable-model-invocation",
+            "XS",
+            "XL",
+        )
+        route_txt = (FLOW_BUILT / "skills/route/SKILL.md").read_text(encoding="utf-8")
+        verify_txt = (FLOW_BUILT / "skills/verify/SKILL.md").read_text(encoding="utf-8")
+        archive_txt = (FLOW_BUILT / "skills/archive/SKILL.md").read_text(encoding="utf-8")
+        for name, txt in (("route", route_txt), ("verify", verify_txt), ("archive", archive_txt)):
+            for tok in forbidden:
+                self.assertNotIn(tok, txt, f"{name} must not contain {tok!r}")
 
-        # Enabled without gbrain CLI prints degraded page content
-        (repo / ".jstack/config.json").write_text('{"memory":{"gbrain":true}}\n', encoding="utf-8")
-        w_deg = run_cmd([sys.executable, "-IB", str(sink), "write", "--slug", "project/x/state", "--stdin", "--repo", str(repo)], env=self.iso.env(inherit_path=False), input="## Keep Me\n")
-        self.assertEqual(w_deg.returncode, 0)
-        self.assertIn("## Keep Me", w_deg.stdout)
+        for tok in (
+            "Read-only question",
+            "Known-approach small fix",
+            "Missing product or policy decision",
+            "Needs design or breakdown",
+            "Real defect or regression",
+            "Picking up existing work",
+            "When `spec` or `pstack` are absent",
+            "write permissions or auth scope",
+            "authoritative data or metric sources",
+            "persistent models or schemas",
+            "external dependencies or services",
+            "public contracts",
+            "accepted ADRs",
+            "2 consecutive failures",
+            "flow:verify",
+            "PR-ready",
+        ):
+            self.assertIn(tok, route_txt)
 
-        # Enabled with working mock gbrain CLI writes cleanly
-        log = self.iso.base / "gb.log"
-        self.iso.write_shim("gbrain", f"#!/bin/sh\necho \"$@\" >> {log}\nif [ \"$1\" = get ]; then echo '{{\"revision\":\"r1\"}}'; fi\nexit 0\n")
-        w_ok = run_cmd([sys.executable, "-IB", str(sink), "write", "--slug", "project/x/state", "--stdin", "--repo", str(repo)], env=self.env, input="## Saved\n")
-        self.assertEqual(w_ok.returncode, 0, w_ok.stderr)
-        self.assertIn("已写回 gbrain", w_ok.stdout)
-        self.assertIn("--expected-revision r1", log.read_text(encoding="utf-8"))
+        for tok in (
+            "target-branch baseline",
+            "propose",
+            "never** self-certify compliance",
+            "Bounded local change",
+            "combined/integration check",
+            "2 mutually blinded independent reviews with distinct proof duties",
+            "Verdict: <pass|fail|blocked> | HEAD: <sha>",
+            "do not claim `PR-ready`",
+            "已答复",
+            "等待决定",
+            "验证失败或证据不足",
+            "本地完成",
+            "no CI configured",
+            "已合并并收尾",
+        ):
+            self.assertIn(tok, verify_txt)
+
+        for tok in (
+            "Before final verification",
+            "regression or counterexample test",
+            "pointer link",
+            "propose",
+            "After verified merge",
+            "gh issue comment",
+            "task-created",
+            "no built-in memory writer",
+            "without explicit user approval",
+        ):
+            self.assertIn(tok, archive_txt)
 
     def test_curated_native_skills_and_pstack_playbooks_reachable(self) -> None:
         repo = self.iso.base / "curated"
@@ -201,25 +252,21 @@ class FlowCoreTests(unittest.TestCase):
         # No hooks or extensions created on fresh v4 install
         for obsolete in (".claude/settings.json", ".cursor/hooks.json", ".codex/hooks.json", ".pi/extensions/jstack-flow-gates.ts", ".omp/extensions/jstack-flow-gates.ts"):
             self.assertFalse((repo / obsolete).exists(), f"unexpected legacy file {obsolete}")
-        # Flow skill invariants: single-source verify tiers, explicit precedence, safe archive closeout
+        # Flow skill invariants: standalone gap-driven route, baseline-first verify, high-value archive
         route_txt = (FLOW_BUILT / "skills/route/SKILL.md").read_text(encoding="utf-8")
         verify_txt = (FLOW_BUILT / "skills/verify/SKILL.md").read_text(encoding="utf-8")
         archive_txt = (FLOW_BUILT / "skills/archive/SKILL.md").read_text(encoding="utf-8")
         self.assertNotIn("XS / Clear S", route_txt)
-        for token in ("Precedence", "flow:verify", "pstack:architect", "playbooks/perf-issue.md", "disable-model-invocation", "allow_implicit_invocation"):
+        for token in ("Ownership", "flow:verify", "flow:archive", "Attention Protocol", "2 consecutive failures", "needs-human", "PR-ready"):
             self.assertIn(token, route_txt)
         self.assertIn("single source of truth", verify_txt)
         self.assertIn("distinct proof duties", verify_txt)
         self.assertIn("Verdict: <pass|fail|blocked> | HEAD: <sha>", verify_txt)
-        self.assertIn("domain_docs.conventions", verify_txt)
-        self.assertIn("active convention or accepted ADR", verify_txt)
-        self.assertIn("before final verification", archive_txt)
+        self.assertIn("target-branch baseline", verify_txt)
+        self.assertIn("Before final verification", archive_txt)
         self.assertIn("without explicit user approval", archive_txt)
-        self.assertIn("conventions_mode", archive_txt)
         self.assertIn("propose", archive_txt)
-        self.assertIn("single `.md` file", archive_txt)
-        for token in ("write-permission", "new persistent models/tables", "overturning an accepted ADR", "pre-code sign-off", "domain_docs", "unhydrated"):
-            self.assertIn(token, route_txt)
+        self.assertIn("no built-in memory writer", archive_txt)
 
 
 if __name__ == "__main__":

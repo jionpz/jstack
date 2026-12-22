@@ -62,8 +62,8 @@ tree_hash() {
 }
 
 project_install_tool() { python3 -I -B "$ROOT/scripts/project-install.py" "$@"; }
-repo_config_errors() { python3 -IB "$ROOT/src/flow/skills/route/config.py" validate-repo "$1"; }
-user_config_errors() { python3 -IB "$ROOT/src/flow/skills/route/config.py" validate-user ${1:+"$1"}; }
+repo_config_errors() { python3 -IB "$ROOT/scripts/_legacy_config.py" validate-repo "$1"; }
+user_config_errors() { python3 -IB "$ROOT/scripts/_legacy_config.py" validate-user ${1:+"$1"}; }
 
 cmd_check() {
 	local rc=0 smoke= failed= p bash_bin=/bin/bash

@@ -321,7 +321,7 @@ except mod.TerminatedError: sys.exit(143)
         self.assertEqual((st["schema_version"], st["ok"]), ("2.0", True))
         by_h = {h["harness"]: h for h in st["harnesses"]}
         self.assertEqual((by_h["codex"]["catalog_visible_skills"], by_h["codex"]["explicit_only_skills"]), (12, 6))
-        self.assertEqual((by_h["claude-code"]["catalog_visible_skills"], by_h["claude-code"]["explicit_only_skills"]), (3, 15))
+        self.assertEqual((by_h["claude-code"]["catalog_visible_skills"], by_h["claude-code"]["explicit_only_skills"]), (5, 13))
         self.assertFalse(by_h["pi"]["native_subagents"])
         self.assertTrue(any(d["code"] == "HARNESS_DIRECT_VERIFY_ONLY" and d["harness"] == "pi" for d in st["diagnostics"]))
         self.assertTrue(any(d["code"] == "HARNESS_EXPLICIT_ONLY_SKILLS" and d["harness"] == "codex" for d in st["diagnostics"]))
