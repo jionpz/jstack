@@ -1,11 +1,3 @@
 @AGENTS.md
 
-## Agent skills
-
-### Issue tracker
-
-Issues and specs live as GitHub issues in this repo. See `docs/agents/issue-tracker.md`.
-
-### Domain docs
-
-Single-context: `GLOSSARY.md` + `docs/adr/` at the repo root. See `docs/agents/domain.md`.
+Issues live in GitHub (`docs/agents/issue-tracker.md`). Domain docs live in `GLOSSARY.md` + `docs/adr/` (`docs/agents/domain.md`).

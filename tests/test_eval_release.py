@@ -49,7 +49,7 @@ printf '%s\\n' "$(command -v gbrain)" >"$out/claude-gbrain.txt"
 if [ -n "${{CLAUDE_CONFIG_DIR:-}}" ] && [ -f "$CLAUDE_CONFIG_DIR/settings.json" ]; then
   printf '%s\\n' "$(jq -r 'has("hooks")' "$CLAUDE_CONFIG_DIR/settings.json" 2>/dev/null)" >"$out/claude-user-hooks.txt"
 else printf 'missing\\n' >"$out/claude-user-hooks.txt"; fi
-[ -f .claude/rules/jstack-route.md ] && [ -L .claude/skills/route ] && [ -L .claude/skills/poteto-mode ] && [ -d .jstack/vendor/plugins/flow ] && printf 'project\\n' >"$out/claude-install.txt" || printf 'none\\n' >"$out/claude-install.txt"
+[ -n "${{CLAUDE_CONFIG_DIR:-}}" ] && [ -L "$CLAUDE_CONFIG_DIR/skills/route" ] && [ -L "$CLAUDE_CONFIG_DIR/skills/poteto-mode" ] && [ ! -e .jstack ] && printf 'personal\\n' >"$out/claude-install.txt" || printf 'none\\n' >"$out/claude-install.txt"
 printf '%s\\n' '{{"type":"system","subtype":"init","model":"mock-claude"}}'
 printf '%s\\n' '{{"type":"assistant","parent_tool_use_id":null,"message":{{"content":[{{"type":"text","text":"done"}},{{"type":"tool_use","name":"Skill","input":{{"skill":"route"}}}},{{"type":"tool_use","name":"Skill","input":{{"skill":"poteto-mode"}}}}]}}}}'
 if [ "$mode" = multi ]; then
@@ -152,7 +152,7 @@ class EvalReleaseTests(unittest.TestCase):
         self.assertEqual((rec["harness"], rec["pass"], rec["group"], rec["gates"], rec["route"], rec["verify"], rec["poteto"], rec["skill_loads"], rec["skills_used"]),
                          ("claude", True, "workflow", "route", True, False, True, 1, ["poteto-mode"]))
         self.assertNotIn("guide_reads", rec); self.assertNotIn("stop_blocks", rec)
-        self.assertEqual((od / "claude-install.txt").read_text().strip(), "project")
+        self.assertEqual((od / "claude-install.txt").read_text().strip(), "personal")
         self.assertEqual((od / "claude-user-hooks.txt").read_text().strip(), "false")
 
         oc = self.out / "claude-ctl"; oc.mkdir()
@@ -266,14 +266,12 @@ class EvalReleaseTests(unittest.TestCase):
         self.assertEqual([r["gates"] for r in fb_rows], ["off", "off", "route-only", "route-verify", "route"])
         self.assertNotIn("syntax error", rfb.stderr)
 
-    def test_pi_smoke_uses_project_skills_and_real_completion_events(self) -> None:
-        self.iso.write_shim("pi", "#!/bin/bash\nexit 99\n")
+    def test_pi_smoke_uses_personal_plugins_and_real_completion_events(self) -> None:
+        self.iso.write_shim("pi", "#!/bin/bash\nexit 0\n")
         env = self.iso.env()
         fixture = r'''
 set -euo pipefail
 ROOT=$1 WORK=$2
-project_install_tool() { python3 -I -B "$ROOT/scripts/project-install.py" "$@"; }
-source "$ROOT/scripts/user-install.sh"
 source "$ROOT/scripts/jstack-smoke.sh"
 say() { echo "$*"; }
 smoke_run() {
@@ -291,33 +289,80 @@ smoke_pi
         fetched = {"type": "tool_execution_end", "toolName": "get_subagent_result", "result": {"content": [{"text": "Agent: a1\nType: poteto-agent | Status: completed | Duration: 2s\n# JStack"}]}}
         notice = {"type": "message_end", "message": {"customType": "subagent-notification", "details": {"status": "completed", "id": "a1", "resultPreview": "# JStack"}}}
         quiet = [{"type": "message_end", "message": {"role": "assistant", "stopReason": "stop"}}, {"type": "agent_settled", "aborted": False}]
-        for events, ok, attempts in (([a, b, notice], True, 1), ([a, b, fetched], True, 1), (quiet, True, 2),
-                                     ([a, b, *quiet], False, 1), ([{"type": "error"}, *quiet], False, 1)):
-            for n, rows in enumerate((events, [a, b, fetched]), 1):
-                (self.iso.base / f"subagent-{n}.jsonl").write_text("".join(json.dumps(e) + "\n" for e in rows))
-            result = run_cmd(["/bin/bash", "-c", fixture, "_", str(REPO), str(self.iso.base)], env=env)
-            self.assertEqual(result.returncode == 0, ok, result.stdout + result.stderr)
-            self.assertIn("项目精选原生技能入口与 playbooks 完整", result.stdout)
-            self.assertEqual(result.stdout.count("dispatch"), attempts)
-
-    def test_codex_smoke_uses_isolated_project_catalog(self) -> None:
-        shim = self.iso.write_shim("codex", """#!/usr/bin/env python3
+        for idx, (events, ok, attempts) in enumerate((([a, b, notice], True, 1), ([a, b, fetched], True, 1), (quiet, True, 2),
+                                     ([a, b, *quiet], False, 1), ([{"type": "error"}, *quiet], False, 1))):
+            iter_work = self.iso.base / f"pi-smoke-{idx}"
+            iter_work.mkdir()
+            # Install shim that actually adds/removes entries in settings.json.
+            self.iso.write_shim("pi", f"""#!{os.sys.executable}
 import json, os, sys
 from pathlib import Path
-assert sys.argv[1:] == ["debug", "prompt-input"]
-assert "SMOKE_ENV_SENTINEL" not in os.environ
+sp = Path(os.environ["PI_CODING_AGENT_DIR"]) / "settings.json"
+a = sys.argv[1:]
+if a and a[0] in ("install", "remove"):
+    d = json.loads(sp.read_text()) if sp.is_file() else {{}}
+    pkgs = d.setdefault("packages", [])
+    if a[0] == "install" and a[1] not in pkgs: pkgs.append(a[1])
+    elif a[0] == "remove": d["packages"] = [x for x in pkgs if x != a[1]]
+    sp.parent.mkdir(parents=True, exist_ok=True)
+    sp.write_text(json.dumps(d))
+    sys.exit(0)
+sys.exit(0)
+""")
+            for n, rows in enumerate((events, [a, b, fetched]), 1):
+                (iter_work / f"subagent-{n}.jsonl").write_text("".join(json.dumps(e) + "\n" for e in rows))
+            result = run_cmd(["/bin/bash", "-c", fixture, "_", str(REPO), str(iter_work)], env=env)
+            self.assertEqual(result.returncode == 0, ok, result.stdout + result.stderr)
+            self.assertIn("个人安装、幂等重装与 doctor --harness 通过", result.stdout)
+            self.assertIn("业务仓库零差异，无受管入口", result.stdout)
+            self.assertEqual(result.stdout.count("dispatch"), attempts)
+
+    def test_codex_smoke_uses_isolated_personal_catalog(self) -> None:
+        shim = self.iso.write_shim("codex", f"""#!{os.sys.executable}
+import json, os, shutil, sys
+from pathlib import Path
+args = sys.argv[1:]
 home = Path(os.environ["CODEX_HOME"])
-assert home == Path.home() / ".codex" and not list(home.iterdir())
-skills = Path.cwd() / ".agents/skills"
-assert (skills / "route/SKILL.md").is_file()
+mp_p, inst_p = home / "mp.json", home / "installed.json"
+if args[:3] == ["plugin", "marketplace", "add"]:
+    mp_p.write_text(json.dumps({{"source": args[3]}}))
+    print(json.dumps({{"marketplaceName": "jstack"}}))
+    sys.exit(0)
+if args[:2] == ["plugin", "list"]:
+    print(json.dumps({{"installed": json.loads(inst_p.read_text()) if inst_p.is_file() else [], "available": []}}))
+    sys.exit(0)
+if args[:2] == ["plugin", "add"]:
+    pid = args[2]; name = pid.split("@", 1)[0]
+    src = Path(json.loads(mp_p.read_text())["source"]) / "plugins" / name
+    ver = json.loads((src / ".claude-plugin/plugin.json").read_text())["version"]
+    dst = home / "plugins/cache/jstack" / name / ver
+    if dst.exists(): shutil.rmtree(dst)
+    dst.parent.mkdir(parents=True, exist_ok=True); shutil.copytree(src, dst)
+    inst = [x for x in (json.loads(inst_p.read_text()) if inst_p.is_file() else []) if x["pluginId"] != pid]
+    inst.append({{"pluginId": pid, "name": name, "marketplaceName": "jstack", "version": ver, "installed": True, "enabled": True}})
+    inst_p.write_text(json.dumps(inst))
+    print(json.dumps({{"pluginId": pid, "version": ver}}))
+    sys.exit(0)
+if args[:2] == ["plugin", "remove"]:
+    pid = args[2]; name = pid.split("@", 1)[0]
+    inst = [x for x in (json.loads(inst_p.read_text()) if inst_p.is_file() else []) if x["pluginId"] != pid]
+    inst_p.write_text(json.dumps(inst))
+    cdir = home / "plugins/cache/jstack" / name
+    if cdir.is_dir(): shutil.rmtree(cdir)
+    print(json.dumps({{"pluginId": pid}}))
+    sys.exit(0)
+assert args == ["debug", "prompt-input"]
+assert "SMOKE_ENV_SENTINEL" not in os.environ
+assert home == Path.home() / ".codex"
+assert not (Path.cwd() / ".agents").exists() and not (Path.cwd() / ".jstack").exists()
 entries = [
     ("flow", "route"), ("flow", "verify"), ("flow", "archive"),
     ("pstack", "poteto-mode"), ("pstack", "interrogate"), ("pstack", "tdd"),
     ("pstack", "blast-radius"), ("pstack", "why"), ("pstack", "how"), ("pstack", "figure-it-out"),
     ("spec", "grilling"), ("spec", "domain-modeling"),
 ]
-lines = [f"- `r3` = `{skills}`"] + [f"- {p}:{s}: (file: r3/{s}/SKILL.md)" for p, s in entries]
-print(json.dumps([{"role":"developer","content":[{"text":"\\n".join(lines)}]}]))
+lines = ["## Skills"] + [f"- {{p}}:{{s}}: (file: r3/{{s}}/SKILL.md)" for p, s in entries]
+print(json.dumps([{{"role":"developer","content":[{{"text":"\\n".join(lines)}}]}}]))
 """)
         env = self.iso.env({"SMOKE_ENV_SENTINEL": "not for codex"})
         def smoke():
@@ -326,10 +371,10 @@ print(json.dumps([{"role":"developer","content":[{"text":"\\n".join(lines)}]}]))
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("codex smoke 离线通过（模型、委派未验证）", result.stdout)
         self.assertNotIn("codex smoke 通过", result.stdout)
-        shim.write_text(shim.read_text().replace("file: r3/", "file: r0/"))
+        shim.write_text(shim.read_text().replace('("flow", "route")', '("flow", "missing")'))
         missing = smoke()
         self.assertNotEqual(missing.returncode, 0)
-        self.assertIn("未发现项目精选技能", missing.stdout)
+        self.assertIn("未从个人插件缓存发现技能", missing.stdout)
 
     def test_release_script_checks_and_publish(self) -> None:
         real_git = shutil.which("git"); assert real_git

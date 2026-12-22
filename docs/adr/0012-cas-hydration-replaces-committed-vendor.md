@@ -1,6 +1,6 @@
 # ADR-0012：CAS 全局缓存水合替代业务仓库提交 vendor tree
 
-状态：已采纳（2026-12-03，修订 ADR-0006 第 2 节，关联 Spec #164、Ticket #169）
+状态：已被 [ADR-0021](0021-self-contained-repo-and-personal-plugins.md) 取代（v5 移除 `.jstack/vendor/`、全局 CAS、`hydrate` 与 `migrate-cas`；原采纳记录：2026-12-03，修订 ADR-0006 第 2 节，关联 Spec #164、Ticket #169）
 
 ## 背景
 

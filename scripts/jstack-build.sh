@@ -176,6 +176,125 @@ build_cursor_plugin() {
 	say "✓ 已生成 plugins/pstack-cursor，版本 $(json_get version "$PSTACK_CURSOR/.cursor-plugin/plugin.json")，$(cursor_rules | wc -l | tr -d ' ') 条转换规则"
 }
 
+write_release_manifest() {
+	local dest=${1:-$ROOT/plugins/release-manifest.json}
+	local flow_src_hash flow_out_hash spec_out_hash pstack_out_hash pstack_cursor_hash
+	flow_src_hash=$(tree_hash "$ROOT/src/flow") || return 1
+	flow_out_hash=$(tree_hash "$ROOT/plugins/flow") || return 1
+	spec_out_hash=$(tree_hash "$ROOT/plugins/spec") || return 1
+	pstack_out_hash=$(tree_hash "$ROOT/plugins/pstack") || return 1
+	pstack_cursor_hash=$(tree_hash "$PSTACK_CURSOR") || return 1
+	mkdir -p "$(dirname "$dest")"
+	python3 -IB - "$ROOT" "$dest" "$flow_src_hash" "$flow_out_hash" "$spec_out_hash" "$pstack_out_hash" "$pstack_cursor_hash" <<'PY'
+import hashlib, json, sys
+from pathlib import Path
+
+root = Path(sys.argv[1])
+dest = Path(sys.argv[2])
+flow_src_h, flow_out_h, spec_out_h, pstack_out_h, pstack_cursor_h = sys.argv[3:]
+
+def read_json(p: Path) -> dict:
+    return json.loads(p.read_text(encoding="utf-8"))
+
+def sha256_file(p: Path) -> str:
+    return hashlib.sha256(p.read_bytes()).hexdigest()
+
+def patch_list(plugin: str) -> list[dict[str, str]]:
+    pdir = root / "patches" / plugin
+    if not pdir.is_dir():
+        return []
+    return [
+        {"file": p.relative_to(root).as_posix(), "sha256": sha256_file(p)}
+        for p in sorted(pdir.glob("*.patch"))
+    ]
+
+def upstream_source(plugin: str) -> dict[str, str]:
+    lk = read_json(root / "upstream" / f"{plugin}.lock.json")
+    return {
+        "kind": "upstream",
+        "repo": lk["repo"],
+        "path": lk["path"],
+        "ref": lk["ref"],
+        "commit": lk["sha"],
+        "upstream_version": lk["version"],
+        "tree_sha256": lk["tree"],
+    }
+
+pkg_ver = read_json(root / "package.json")["version"]
+flow_ver = read_json(root / "plugins/flow/.claude-plugin/plugin.json")["version"]
+spec_ver = read_json(root / "plugins/spec/.claude-plugin/plugin.json")["version"]
+pstack_ver = read_json(root / "plugins/pstack/.claude-plugin/plugin.json")["version"]
+pstack_cursor_ver = read_json(root / "plugins/pstack-cursor/.cursor-plugin/plugin.json")["version"]
+cursor_rules_path = root / "patches/pstack-cursor/rules.tsv"
+
+manifest = {
+    "schema_version": "1.0",
+    "package_version": pkg_ver,
+    "plugins": {
+        "flow": {
+            "name": "flow",
+            "version": flow_ver,
+            "source": {
+                "kind": "in-repo",
+                "path": "src/flow",
+                "tree_sha256": flow_src_h,
+            },
+            "patches": [],
+            "artifacts": {
+                "default": {
+                    "path": "plugins/flow",
+                    "manifest": ".claude-plugin/plugin.json",
+                    "cursor_manifest": ".cursor-plugin/plugin.json",
+                    "tree_sha256": flow_out_h,
+                }
+            },
+        },
+        "spec": {
+            "name": "spec",
+            "version": spec_ver,
+            "source": upstream_source("spec"),
+            "patches": patch_list("spec"),
+            "artifacts": {
+                "default": {
+                    "path": "plugins/spec",
+                    "manifest": ".claude-plugin/plugin.json",
+                    "cursor_manifest": ".cursor-plugin/plugin.json",
+                    "tree_sha256": spec_out_h,
+                }
+            },
+        },
+        "pstack": {
+            "name": "pstack",
+            "version": pstack_ver,
+            "source": upstream_source("pstack"),
+            "patches": patch_list("pstack"),
+            "cursor_rules": {
+                "file": cursor_rules_path.relative_to(root).as_posix(),
+                "sha256": sha256_file(cursor_rules_path),
+            },
+            "artifacts": {
+                "default": {
+                    "path": "plugins/pstack",
+                    "manifest": ".claude-plugin/plugin.json",
+                    "tree_sha256": pstack_out_h,
+                },
+                "cursor": {
+                    "path": "plugins/pstack-cursor",
+                    "manifest": ".cursor-plugin/plugin.json",
+                    "version": pstack_cursor_ver,
+                    "tree_sha256": pstack_cursor_h,
+                },
+            },
+        },
+    },
+}
+
+tmp = dest.with_suffix(dest.suffix + ".tmp")
+tmp.write_text(json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+tmp.replace(dest)
+PY
+}
+
 cmd_build() {
 	local p
 	for p in $PLUGINS; do
@@ -183,6 +302,8 @@ cmd_build() {
 		build_plugin
 	done
 	build_cursor_plugin
+	write_release_manifest "$ROOT/plugins/release-manifest.json"
+	say "✓ 已生成 plugins/release-manifest.json"
 	warn_claude_cache
 }
 
@@ -193,7 +314,7 @@ warn_claude_cache() {
 	for p in $PLUGINS; do
 		version=$(json_get version "$ROOT/plugins/$p/.claude-plugin/plugin.json")
 		stale=$(jq -r --arg id "$p@$MARKETPLACE" --arg v "$version" '.plugins[$id][]? | select((.version // "") != $v) | "\(.scope // "unknown"): \(.version // "unknown")"' "$file" 2>/dev/null || true)
-		[ -z "$stale" ] || say "! Claude $p 缓存版本落后于构建版本 ${version}（${stale}）；运行 ./jstack install 更新。"
+		[ -z "$stale" ] || say "! Claude $p 缓存版本落后于构建版本 ${version}（${stale}）；运行 ./jstack install --harness claude-code --plugins $p 更新。"
 	done
 }
 
@@ -263,11 +384,16 @@ EOF
 }
 
 cmd_sync() {
-	local p
+	local p synced=0
 	[ $# -le 2 ] || die "用法：./jstack sync [插件 [ref]]"
 	for p in ${1:-$PLUGINS}; do
 		use_plugin "$p"
 		[ -z "$OWN" ] || { [ -z "${1:-}" ] || die "$p 没有上游，直接改 src/$p"; continue; }
 		sync_plugin "${2:-main}"
+		synced=1
 	done
+	if [ "$synced" -eq 1 ]; then
+		write_release_manifest "$ROOT/plugins/release-manifest.json"
+		say "✓ 已更新 plugins/release-manifest.json"
+	fi
 }
