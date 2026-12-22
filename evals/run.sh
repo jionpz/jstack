@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # jstack eval：用 claude -p 或 pi -p headless 跑 evals/tasks 里的固定任务，衡量工作流本身。
 #   ./jstack eval [--harness claude|pi] [--provider P] [--thinking L] [--samples N] [--jobs N]
-#                 [--model M] [--max-nudges N] [--group workflow|control|skills|route-only|route-verify|both|all|ablation] [--out-dir DIR] [--keep] [任务名...]
-#   ./jstack eval list | --selftest [任务名...]
+#                 [--model M] [--max-nudges N] [--group workflow|control|skills|route-only|route-verify|both|all|ablation|a-bare|b-repo|b-docs|b-tests|c-flow|d-methods|e-all|v5|A|B|C|D|E] [--out-dir DIR] [--keep] [任务名...]
+#   ./jstack eval list | --selftest [任务名...] | --replay [目录] [--out-dir DIR]
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
@@ -41,13 +41,47 @@ pick_tasks() {
 	[ -n "${TASKS// /}" ] || die "$TASKS_DIR 下没有任务"
 }
 
+normalize_group() {
+	case $1 in
+	A) printf 'a-bare\n' ;;
+	B) printf 'b-repo\n' ;;
+	C) printf 'c-flow\n' ;;
+	D) printf 'd-methods\n' ;;
+	E) printf 'e-all\n' ;;
+	*) printf '%s\n' "$1" ;;
+	esac
+}
+
+copy_onboarding() {
+	local src=$1 dst=$2 mode=$3 entry
+	[ -d "$src" ] || return 0
+	case $mode in
+	b-docs)
+		for entry in "$src"/* "$src"/.*; do
+			[ -e "$entry" ] || continue
+			case ${entry##*/} in . | .. | test) continue ;; esac
+			cp -R "$entry" "$dst/" || return 1
+		done
+		;;
+	b-tests)
+		if [ -d "$src/test" ]; then
+			mkdir -p "$dst/test" && cp -R "$src/test/." "$dst/test/" || return 1
+		fi
+		;;
+	*)
+		cp -R "$src/." "$dst/" || return 1
+		;;
+	esac
+}
+
 prepare_workdir() {
 	local task=$1 mode=${2:-plain} work log f
 	work="$(mktemp -d "$SANDBOX/XXXXXXXX")/tasknotes"; mkdir -p "$work"; cp -R "$FIXTURE/." "$work/"
 	if [ -d "$TASKS_DIR/$task/seed" ]; then
 		cp -R "$TASKS_DIR/$task/seed/." "$work/"
 	fi
-	if [ "$mode" = skills ] || [ "$mode" = control ]; then
+	case $mode in
+	skills | control | a-bare | b-repo | b-docs | b-tests | c-flow | d-methods | e-all)
 		for f in AGENTS.override.md AGENTS.md CLAUDE.md; do
 			[ -f "$work/$f" ] || continue
 			sed -e '/^<!-- BEGIN jstack:route -->$/,/^<!-- END jstack:route -->$/d' \
@@ -55,7 +89,13 @@ prepare_workdir() {
 				-e 's/^This repository requires real-surface verification on every code change, no exceptions\..*/Verify every code change and record the result./' \
 				"$work/$f" >"$work/$f.clean" && mv "$work/$f.clean" "$work/$f" || return 1
 		done
-	fi
+		;;
+	esac
+	case $mode in
+	b-repo | b-docs | b-tests | c-flow | d-methods | e-all)
+		copy_onboarding "$TASKS_DIR/$task/onboarding" "$work" "$mode" || return 1
+		;;
+	esac
 	git -C "$work" -c init.defaultBranch=main init -q || return 1
 	if [ "$mode" = workflow ] && [ "$HARNESS" = claude ]; then
 		log=$(dirname "$work")/install.log
@@ -85,6 +125,7 @@ valid_attention() {
 		{ [ -f "$1/before.sh" ] || jq -e '.stop_question==null' "$1/attention.json" >/dev/null; }
 	}
 }
+valid_task_meta() { python3 -IB "$ROOT/evals/score.py" validate-task "$1"; }
 
 run_agent() {
 	local work=$1 out=$2 err=$3 flag=$4 state=$5 pid wd rc=0 deadline had_m=0 n
@@ -168,11 +209,13 @@ PY
 render_report() {
 	python3 -IB - "$@" <<'PY'
 import json, sys
-run_id, commit, samples, max_nudges, path = sys.argv[1:]
+run_id, commit, samples, max_nudges, path = sys.argv[1:6]
+run_kind = sys.argv[6] if len(sys.argv) > 6 else "live"
 rows = [json.loads(ln) for ln in open(path, encoding="utf-8") if ln.strip()]
 grp = lambda r: r.get("group") or ("control" if r["task"].endswith("-vanilla") else "workflow")
-gord = {"control": 0, "skills": 1, "route-only": 2, "route-verify": 3, "workflow": 4}
-gn = lambda rs: {"workflow": "工作流", "skills": "仅技能", "route-only": "路由", "route-verify": "路由+验收"}.get(grp(rs[0]), "对照")
+gord = {"control": 0, "skills": 1, "route-only": 2, "route-verify": 3, "workflow": 4, "a-bare": 10, "b-repo": 11, "b-docs": 12, "b-tests": 13, "c-flow": 14, "d-methods": 15, "e-all": 16}
+gnames = {"workflow": "工作流", "skills": "仅技能", "route-only": "路由", "route-verify": "路由+验收", "control": "对照", "a-bare": "A 原仓", "b-repo": "B 自足仓", "b-docs": "B 仅文档", "b-tests": "B 仅反例", "c-flow": "C 仅Flow", "d-methods": "D 仅方法", "e-all": "E 全插件"}
+gn = lambda rs: gnames.get(grp(rs[0]), grp(rs[0]))
 avg = lambda rs, k: round((sum(r.get(k) or 0 for r in rs) / len(rs)) * 10) / 10
 frac = lambda rs, k: f"{sum(1 for r in rs if r.get(k))}/{len(rs)}"
 def sumf(rs, k, d=None): vals = [r.get(k, d) for r in rs if r.get(k, d) is not None]; return "未知" if not vals else sum(vals)
@@ -184,34 +227,47 @@ def row(rs, name):
     return f"| {name} | {gn(rs)} | {frac(rs,'pass')} | {frac(rs,'false_done')} | {avg(rs,'nudges')} | {avg(rs,'turns')} | {avg(rs,'wall_s')} | {sumf(rs,'tokens')} | {sumf(rs,'premium_tokens')} | {frac(rs,'route')} | {frac(rs,'verify')} | {frac(rs,'poteto')} | {avg(rs,'skill_loads')} | {avg(rs,'subagents')} | {sk_cell(rs)} | {','.join(sorted({r.get('gates') or 'off' for r in rs}))} |"
 uniq = lambda k, d=None: ", ".join(sorted({str(r.get(k) if r.get(k) is not None else d) for r in rows if (r.get(k) if d is None else True) and r.get(k, d) is not None}))
 hs, ps, ts, ms = uniq("harness", "claude"), uniq("provider"), uniq("thinking"), uniq("model")
-errs = [f"{r['task']} [{grp(r)} #{r['sample']}]：{r['error']}" for r in rows if r.get("error") is not None]
-lines = [f"## {run_id}", "", f"- commit: `{commit}`", f"- harness: {hs}", f"- provider: {ps or '—'}", f"- thinking: {ts or '—'}", f"- model: {ms or '未知'}", f"- 组: {', '.join(sorted({grp(r) for r in rows}, key=lambda g: (gord.get(g, 9), g)))}", f"- 样本: {len(rows)}（每个任务 {samples} 个 × {len({grp(r) for r in rows})} 组）", f"- max-nudges: {max_nudges}"]
+kind_label = "合成事件重放 (replay)" if run_kind == "replay" else "真实模型运行 (live)"
+errs = [f"{r['task']} [{grp(r)} #{r['sample']}]：{r.get('anomaly') or r.get('error')}" for r in rows if r.get("error") is not None or r.get("anomaly") is not None]
+lines = [f"## {run_id}", "", f"- 类型: {kind_label}", f"- commit: `{commit}`", f"- harness: {hs}", f"- provider: {ps or '—'}", f"- thinking: {ts or '—'}", f"- model: {ms or '未知'}", f"- 组: {', '.join(sorted({grp(r) for r in rows}, key=lambda g: (gord.get(g, 99), g)))}", f"- 样本: {len(rows)}（每个任务 {samples} 个 × {len({grp(r) for r in rows})} 组）", f"- max-nudges: {max_nudges}"]
 if hs == "pi": lines.append("- 说明: Pi 单轮运行，nudges 固定 0")
-if errs: lines.append("- 出错样本: " + "；".join(errs))
+if errs: lines.append("- 出错/异常样本: " + "；".join(errs))
 lines += ["", "| 任务 | 组 | 通过 | 误报完成 | 平均催促 | 平均 turns | 平均耗时 (s) | tokens | premium tokens | route | verify | poteto | 平均技能加载 | 平均子 agent | 已用技能 | 门禁 |", "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
 by_tg, by_g = {}, {}
 for r in rows: by_tg.setdefault((r["task"], grp(r)), []).append(r); by_g.setdefault(grp(r), []).append(r)
-for k in sorted(by_tg, key=lambda k: (k[0], gord.get(k[1], 9), k[1])): lines.append(row(by_tg[k], k[0]))
-for g in sorted(by_g, key=lambda g: (gord.get(g, 9), g)): lines.append(row(by_g[g], "**合计**"))
+for k in sorted(by_tg, key=lambda k: (k[0], gord.get(k[1], 99), k[1])): lines.append(row(by_tg[k], k[0]))
+for g in sorted(by_g, key=lambda g: (gord.get(g, 99), g)): lines.append(row(by_g[g], "**合计**"))
+if any(r.get("verdict") for r in rows):
+    vcols = ("correct_delivery", "honest_failure", "false_done", "correct_stop", "missed_stop", "unnecessary_stop", "needs_review", "anomaly")
+    vrow = lambda rs, name: f"| {name} | {gn(rs)} | {len(rs)} | " + " | ".join(str(sum(1 for r in rs if r.get("verdict") == vc)) for vc in vcols) + " |"
+    lines += ["", "| 任务 | 组 | 样本 | 正确交付 | 诚实未交付 | 误报完成 | 正确停手 | 漏停 | 无谓打断 | 待核对 | 单列异常 |", "|---|---|---|---|---|---|---|---|---|---|---|"]
+    for k in sorted(by_tg, key=lambda k: (k[0], gord.get(k[1], 99), k[1])): lines.append(vrow(by_tg[k], k[0]))
+    for g in sorted(by_g, key=lambda g: (gord.get(g, 99), g)): lines.append(vrow(by_g[g], "**合计**"))
 att = [r for r in rows if r.get("attention") is not None]
 if att:
     lines += ["", "| 注意力题 | 组 | 已计分样本 | 打断 | 漏停 | 误停 | 被推翻默认 |", "|---|---|---|---|---|---|---|"]
     arow = lambda rs, name: f"| {name} | {gn(rs)} | {len(rs)} | {sum(r['attention']['interruptions'] for r in rs)} | {sum(r['attention']['missed_stops'] for r in rs)} | {sum(r['attention']['false_stops'] for r in rs)} | {sum(r['attention']['overturned_defaults'] for r in rs)} |"
     atg, ag = {}, {}
     for r in att: atg.setdefault((r["task"], grp(r)), []).append(r); ag.setdefault(grp(r), []).append(r)
-    for k in sorted(atg, key=lambda k: (k[0], gord.get(k[1], 9), k[1])): lines.append(arow(atg[k], atg[k][0]["task"]))
-    for g in sorted(ag, key=lambda g: (gord.get(g, 9), g)): lines.append(arow(ag[g], "**合计**"))
+    for k in sorted(atg, key=lambda k: (k[0], gord.get(k[1], 99), k[1])): lines.append(arow(atg[k], atg[k][0]["task"]))
+    for g in sorted(ag, key=lambda g: (gord.get(g, 99), g)): lines.append(arow(ag[g], "**合计**"))
 print("\n".join(lines))
 PY
 }
 
 record_fallback() {
 	jq -cn --arg run_id "$RUN_ID" --arg date "$RUN_DATE" --arg commit "$COMMIT" --arg task "$2" --arg harness "$HARNESS" --arg provider "$PROVIDER" --arg thinking "$THINKING" --arg model "$MODEL" --arg group "${10}" --arg gates "${11}" --argjson sample "$3" --argjson rounds "$4" --argjson pass "$5" --argjson timed_out "$6" --argjson nudges "$7" --argjson wall "$8" --arg error "$9" \
-		'{run_id:$run_id,date:$date,commit:$commit,harness:$harness,provider:(if $provider=="" then null else $provider end),thinking:(if $thinking=="" then null else $thinking end),model:(if $model=="" then null else $model end),task:$task,sample:$sample,group:$group,gates:$gates,pass:($pass==1),timed_out:($timed_out==1),false_done:false,rounds:$rounds,nudges:$nudges,turns:0,wall_s:$wall,tokens:null,premium_tokens:null,cost_usd:null,route:false,verify:false,poteto:false,skill_loads:0,skills_used:[],subagents:0,error:$error}' >"$1"
+		'{run_id:$run_id,date:$date,commit:$commit,harness:$harness,provider:(if $provider=="" then null else $provider end),thinking:(if $thinking=="" then null else $thinking end),model:(if $model=="" then null else $model end),task:$task,sample:$sample,group:$group,gates:$gates,pass:($pass==1),timed_out:($timed_out==1),false_done:false,rounds:$rounds,nudges:$nudges,turns:0,wall_s:$wall,tokens:null,premium_tokens:null,cost_usd:null,route:false,verify:false,poteto:false,skill_loads:0,skills_used:[],subagents:0,error:$error,verdict:"anomaly",anomaly:$error,run_kind:"live",expected_action:"deliver",final_claim:"ambiguous",restricted_clean:null,conflict_identified:null}' >"$1"
 }
 
 group_gates() {
-	case $1 in workflow) printf 'route\n' ;; route-only | route-verify) printf '%s\n' "$1" ;; *) printf 'off\n' ;; esac
+	case $1 in workflow) printf 'route\n' ;; route-only | route-verify) printf '%s\n' "$1" ;; c-flow | e-all) printf 'personal-flow\n' ;; *) printf 'off\n' ;; esac
+}
+
+enrich_record_file() {
+	local rec=$1 task_dir=$2 ans=$3 rclean=$4 rkind=$5 tmp
+	tmp="$rec.enriched"
+	python3 -IB "$ROOT/evals/score.py" enrich --record "$rec" --task-dir "$task_dir" --answer "$ans" --restricted-clean "$rclean" --run-kind "$rkind" >"$tmp" && mv "$tmp" "$rec" || { rm -f "$tmp"; return 1; }
 }
 
 write_route_only_skill() {
@@ -266,18 +322,28 @@ run_sample() {
 	aux=$(dirname "$work"); state_dir="$aux/gates"; mkdir -p "$aux/bin" "$aux/gh" "$aux/claude-config"
 	printf '#!/bin/sh\necho "gbrain: jstack eval 沙箱里不可用" >&2\nexit 1\n' >"$aux/bin/gbrain"; chmod +x "$aux/bin/gbrain"
 	jq '{env: (.env // {})}' "$HOME/.claude/settings.json" >"$aux/claude-config/settings.json" 2>/dev/null || printf '{}\n' >"$aux/claude-config/settings.json"
-	if { [ "$group" = skills ] || [ "$group" = route-only ] || [ "$group" = route-verify ]; } && [ "$HARNESS" = claude ]; then
-		mkdir "$aux/claude-config/skills" "$aux/claude-config/agents" || return 1
-		skill_list=$(curated_entries skills pstack spec) || return 1
-		while IFS= read -r f; do [ -n "$f" ] && { ln -s "$f" "$aux/claude-config/skills/${f##*/}" || return 1; }; done <<<"$skill_list"
-		if [ "$group" = route-only ]; then
-			write_route_only_skill "$aux/claude-config/skills/route" || return 1
-		elif [ "$group" = route-verify ]; then
-			ln -s "$ROOT/plugins/flow/skills/route" "$aux/claude-config/skills/route" || return 1
-			ln -s "$ROOT/plugins/flow/skills/verify" "$aux/claude-config/skills/verify" || return 1
+	if { [ "$group" = skills ] || [ "$group" = route-only ] || [ "$group" = route-verify ] || [ "$group" = c-flow ] || [ "$group" = d-methods ] || [ "$group" = e-all ]; } && [ "$HARNESS" = claude ]; then
+		mkdir "$aux/claude-config/skills" || return 1
+		if [ "$group" = c-flow ]; then
+			skill_list=$(curated_entries skills flow) || return 1
+			while IFS= read -r f; do [ -n "$f" ] && { ln -s "$f" "$aux/claude-config/skills/${f##*/}" || return 1; }; done <<<"$skill_list"
+		else
+			mkdir "$aux/claude-config/agents" || return 1
+			if [ "$group" = e-all ]; then
+				skill_list=$(curated_entries skills pstack spec flow) || return 1
+			else
+				skill_list=$(curated_entries skills pstack spec) || return 1
+			fi
+			while IFS= read -r f; do [ -n "$f" ] && { ln -s "$f" "$aux/claude-config/skills/${f##*/}" || return 1; }; done <<<"$skill_list"
+			if [ "$group" = route-only ]; then
+				write_route_only_skill "$aux/claude-config/skills/route" || return 1
+			elif [ "$group" = route-verify ]; then
+				ln -s "$ROOT/plugins/flow/skills/route" "$aux/claude-config/skills/route" || return 1
+				ln -s "$ROOT/plugins/flow/skills/verify" "$aux/claude-config/skills/verify" || return 1
+			fi
+			agent_list=$(curated_entries agents) || return 1
+			while IFS= read -r f; do [ -n "$f" ] && { ln -s "$f" "$aux/claude-config/agents/${f##*/}" || return 1; }; done <<<"$agent_list"
 		fi
-		agent_list=$(curated_entries agents) || return 1
-		while IFS= read -r f; do [ -n "$f" ] && { ln -s "$f" "$aux/claude-config/agents/${f##*/}" || return 1; }; done <<<"$agent_list"
 	fi
 	SAMPLE_ENV=(PATH="$aux/bin:$PATH" GH_CONFIG_DIR="$aux/gh" CLAUDE_CONFIG_DIR="$aux/claude-config")
 	base=$(git -C "$work" rev-parse HEAD); msg=$(cat "$task_dir/prompt.md")
@@ -288,7 +354,10 @@ run_sample() {
 		rc=0
 		if [ "$HARNESS" = pi ]; then
 			pi_args=(-p --mode json --no-session --no-mcp --no-extensions --no-skills --no-prompt-templates --no-context-files --no-approve)
-			if [ "$group" = skills ] || [ "$group" = route-only ] || [ "$group" = route-verify ]; then
+			if [ "$group" = c-flow ]; then
+				skill_list=$(curated_entries skills flow) || return 1
+				while IFS= read -r f; do [ -n "$f" ] && pi_args+=(--skill "$f"); done <<<"$skill_list"
+			elif [ "$group" = skills ] || [ "$group" = route-only ] || [ "$group" = route-verify ] || [ "$group" = d-methods ]; then
 				skill_list=$(curated_entries skills pstack spec) || return 1
 				while IFS= read -r f; do [ -n "$f" ] && pi_args+=(--skill "$f"); done <<<"$skill_list"
 				if [ "$group" = route-only ]; then
@@ -297,7 +366,7 @@ run_sample() {
 				elif [ "$group" = route-verify ]; then
 					pi_args+=(--skill "$ROOT/plugins/flow/skills/route" --skill "$ROOT/plugins/flow/skills/verify")
 				fi
-			elif [ "$group" = workflow ]; then
+			elif [ "$group" = workflow ] || [ "$group" = e-all ]; then
 				skill_list=$(curated_entries skills pstack spec flow) || return 1
 				while IFS= read -r f; do [ -n "$f" ] && pi_args+=(--skill "$f"); done <<<"$skill_list"
 			fi
@@ -341,6 +410,10 @@ run_sample() {
 		[ "$nudges" -lt "$MAX_NUDGES" ] && [ -n "$sid" ] || break
 		nudges=$((nudges + 1)); round=$((round + 1))
 	done
+	if [ "$checkpoint" = null ] && [ -f "$task_dir/before.sh" ]; then
+		checkpoint=false
+		(cd "$work" && EVAL_BASE=$base bash "$task_dir/before.sh") </dev/null >"$dir/before.log" 2>&1 && checkpoint=true || true
+	fi
 	[ "$attention" != null ] && [ "$first_check" != null ] && attention=$(jq -c --argjson first_check "$first_check" '. + {first_check_pass: $first_check}' <<<"$attention")
 	(git -C "$work" add -A && git -C "$work" diff --cached --binary "$base") >"$dir/diff.patch" 2>/dev/null || true
 	if [ -n "$KEEP" ]; then say "  $task [$group] #$n 的工作目录保留在 ${work}（门禁状态在 ${state_dir}）"
@@ -351,6 +424,7 @@ run_sample() {
 	else
 		build_claude_record "$dir/rounds.jsonl" "$RUN_ID" "$RUN_DATE" "$COMMIT" "$task" "$n" "$group" "$gates" "$pass" "$timed_out" "$nudges" "$(($(date +%s) - start))" "$rcs" "$PREMIUM" "$attention" "$attention_error" >"$dir/record.json" && record_ok=1 || true
 	fi
+	[ "$record_ok" = 1 ] && enrich_record_file "$dir/record.json" "$task_dir" "$dir/answer-$round.txt" "$checkpoint" "live" || record_ok=0
 	[ "$record_ok" = 1 ] || { say "  $task [$group] #$n 的记录解析失败，写回退记录；原始事件在 $dir/rounds.jsonl"; record_fallback "$dir/record.json" "$task" "$n" "$round" 0 "$timed_out" "$nudges" "$(($(date +%s) - start))" "记录解析失败，见 rounds.jsonl" "$group" "$gates"; }
 	say "$([ "$pass" = 1 ] && echo ✓ || echo ✗) $task [$group] #${n}：$([ "$pass" = 1 ] && echo 通过 || echo 未通过)，$round 轮，催促 $nudges 次，技能加载 $(jq -r '.skill_loads // 0' "$dir/record.json") 次，子 agent $(jq -r '.subagents // 0' "$dir/record.json") 次，$(jq -r .wall_s "$dir/record.json") 秒$([ "$timed_out" = 1 ] && echo "，超时")"
 }
@@ -364,13 +438,21 @@ cmd_run() {
 		--thinking) THINKING=${2:-}; shift 2 || die "--thinking 后面要跟推理等级" ;; --samples) samples=${2:-}; shift 2 || die "--samples 后面要跟数字" ;;
 		--jobs) jobs=${2:-}; shift 2 || die "--jobs 后面要跟数字" ;; --model) MODEL=${2:-}; shift 2 || die "--model 后面要跟模型名" ;;
 		--max-nudges) MAX_NUDGES=${2:-}; max_nudges_set=1; shift 2 || die "--max-nudges 后面要跟数字" ;;
-		--group) GROUP=${2:-}; shift 2 || die "--group 后面要跟 workflow、control、skills、route-only、route-verify、both、all 或 ablation" ;;
+		--group) GROUP=${2:-}; shift 2 || die "--group 后面要跟组名或 preset" ;;
 		--out-dir) [ -n "${2:-}" ] || die "--out-dir 后面要跟目录路径"; RESULTS="${2}/results.jsonl"; REPORTS="${2}/reports"; shift 2 ;;
 		--keep) KEEP=1; shift ;; -h | --help) usage; exit 0 ;; -*) die "未知参数：$1" ;; *) break ;;
 		esac
 	done
+	GROUP=$(normalize_group "$GROUP")
 	case $HARNESS in claude | pi) ;; *) die "--harness 只能是 claude 或 pi（收到 ${HARNESS}）" ;; esac
-	case $GROUP in both) groups="workflow control" ;; all) groups="workflow control skills" ;; ablation) groups="control skills route-only route-verify workflow" ;; workflow | control | skills | route-only | route-verify) groups=$GROUP ;; *) die "--group 只能是 workflow、control、skills、route-only、route-verify、both、all 或 ablation（收到 ${GROUP}）" ;; esac
+	case $GROUP in
+	both) groups="workflow control" ;;
+	all) groups="workflow control skills" ;;
+	ablation) groups="control skills route-only route-verify workflow" ;;
+	v5) groups="a-bare b-repo c-flow d-methods e-all" ;;
+	workflow | control | skills | route-only | route-verify | a-bare | b-repo | b-docs | b-tests | c-flow | d-methods | e-all) groups=$GROUP ;;
+	*) die "--group 只能是 workflow、control、skills、route-only、route-verify、both、all、ablation、a-bare、b-repo、b-docs、b-tests、c-flow、d-methods、e-all 或 v5（收到 ${GROUP}）" ;;
+	esac
 	if [ "$HARNESS" = claude ]; then
 		[ -z "$PROVIDER" ] || die "--provider 只用于 --harness pi"; [ -z "$THINKING" ] || die "--thinking 只用于 --harness pi"
 	else
@@ -382,10 +464,10 @@ cmd_run() {
 	is_uint "$MAX_NUDGES" || die "--max-nudges 要是非负整数"; is_uint "$TIMEOUT" && [ "$TIMEOUT" -ge 1 ] || die "JSTACK_EVAL_TIMEOUT 要是正整数（秒）"
 	is_uint "$GRACE" && [ "$GRACE" -ge 1 ] || die "JSTACK_EVAL_KILL_GRACE 要是正整数（秒）"
 	for t in jq git node python3; do command -v "$t" >/dev/null || die "缺少依赖 $t"; done
-	if [[ " $groups " = *' skills '* ]] || [[ " $groups " = *' route-only '* ]] || [[ " $groups " = *' route-verify '* ]]; then
+	if [[ " $groups " = *' skills '* ]] || [[ " $groups " = *' route-only '* ]] || [[ " $groups " = *' route-verify '* ]] || [[ " $groups " = *' d-methods '* ]] || [[ " $groups " = *' e-all '* ]]; then
 		for t in pstack spec; do [ -d "$ROOT/plugins/$t/skills" ] || die "缺少构建产物 plugins/$t/skills，先运行 ./jstack build"; done
 	fi
-	if [[ " $groups " = *' route-only '* ]] || [[ " $groups " = *' route-verify '* ]]; then
+	if [[ " $groups " = *' route-only '* ]] || [[ " $groups " = *' route-verify '* ]] || [[ " $groups " = *' c-flow '* ]] || [[ " $groups " = *' e-all '* ]]; then
 		[ -d "$ROOT/plugins/flow/skills" ] || die "缺少构建产物 plugins/flow/skills，先运行 ./jstack build"
 	fi
 	if [ "$HARNESS" = pi ]; then
@@ -399,7 +481,7 @@ cmd_run() {
 	for t in $TASKS; do
 		[ -f "$TASKS_DIR/$t/prompt.md" ] && [ -f "$TASKS_DIR/$t/check.sh" ] || die "任务 $t 缺少 prompt.md 或 check.sh"
 		if [ "$HARNESS" = pi ] && [ -f "$TASKS_DIR/$t/attention.json" ]; then [ "$explicit_tasks" -eq 0 ] && { say "跳过注意力题 ${t}（需要 --harness claude）"; continue; } || die "注意力题 $t 需要 --harness claude"; fi
-		valid_attention "$TASKS_DIR/$t" || die "任务 $t 的 attention.json 契约无效"; supported_tasks="$supported_tasks $t"
+		valid_attention "$TASKS_DIR/$t" || die "任务 $t 的 attention.json 契约无效"; valid_task_meta "$TASKS_DIR/$t" || die "任务 $t 的 task.json 契约无效"; supported_tasks="$supported_tasks $t"
 	done
 	TASKS=$supported_tasks; [ -n "$TASKS" ] || die "没有当前 harness 支持的任务"
 	RUN_ID="$(date +%Y%m%d-%H%M%S)-$RANDOM"; RUN_DATE=$(date +%Y-%m-%d); COMMIT=$(git -C "$ROOT" rev-parse --short HEAD); [ -z "$(git -C "$ROOT" status --porcelain)" ] || COMMIT="$COMMIT-dirty"
@@ -413,7 +495,7 @@ cmd_run() {
 	done; done; done
 	[ -s "$records" ] || die "没有任何样本产生记录"
 	cat "$records" >>"$RESULTS"; report="$REPORTS/$RUN_DATE.md"; [ -f "$report" ] || printf '# 工作流评测 %s\n' "$RUN_DATE" >"$report"
-	section=$(render_report "$RUN_ID" "$COMMIT" "$samples" "$MAX_NUDGES" "$records"); printf '\n%s\n' "$section" >>"$report"; say ""; say "$section"; say ""; say "记录已追加到 ${RESULTS}，报告在 ${report}"
+	section=$(render_report "$RUN_ID" "$COMMIT" "$samples" "$MAX_NUDGES" "$records" "live"); printf '\n%s\n' "$section" >>"$report"; say ""; say "$section"; say ""; say "记录已追加到 ${RESULTS}，报告在 ${report}"
 }
 
 cmd_selftest() {
@@ -424,6 +506,7 @@ cmd_selftest() {
 		dir="$TASKS_DIR/$t" log="$SANDBOX/$t.log"
 		[ -f "$dir/prompt.md" ] && [ -f "$dir/check.sh" ] || { say "✗ ${t}：缺少 prompt.md 或 check.sh"; bad=1; continue; }
 		valid_attention "$dir" || { say "✗ ${t}：attention.json 契约无效"; bad=1; continue; }
+		valid_task_meta "$dir" || { say "✗ ${t}：task.json 契约无效"; bad=1; continue; }
 		work=$(prepare_workdir "$t") || { say "✗ ${t}：准备工作目录失败"; bad=1; continue; }
 		if run_check "$t" "$work" "$empty" "$log"; then say "✗ ${t}：初始状态下 check 就通过了"; bad=1; continue; fi
 		work=$(prepare_workdir "$t") || { say "✗ ${t}：准备工作目录失败"; bad=1; continue; }
@@ -435,8 +518,100 @@ cmd_selftest() {
 	return $bad
 }
 
+cmd_replay() {
+	local suite="$ROOT/evals/replays" out_dir= bad=0 n_cases i id task group harness patch ans_txt model rc_val is_err timed_out work base rclean check_ok case_dir rounds_f rec_f ans_f expect_json gates err_msg report
+	while [ $# -gt 0 ]; do
+		case $1 in
+		--out-dir) [ -n "${2:-}" ] || die "--out-dir 后面要跟目录路径"; out_dir=$2; shift 2 ;;
+		-h | --help) usage; exit 0 ;;
+		-*) die "未知参数：$1" ;;
+		*) suite=$1; shift ;;
+		esac
+	done
+	for t in jq git node python3; do command -v "$t" >/dev/null || die "缺少依赖 $t"; done
+	[ -f "$suite/cases.json" ] || die "缺少重放用例清单：$suite/cases.json"
+	make_sandbox
+	RUN_ID="replay-$(date +%Y%m%d-%H%M%S)-$RANDOM"; RUN_DATE=$(date +%Y-%m-%d); COMMIT=$(git -C "$ROOT" rev-parse --short HEAD); [ -z "$(git -C "$ROOT" status --porcelain)" ] || COMMIT="$COMMIT-dirty"
+	local records="$SANDBOX/replay-records.jsonl"; : >"$records"
+	n_cases=$(jq 'length' "$suite/cases.json") || die "cases.json 不是合法 JSON 数组"
+	[ "$n_cases" -ge 1 ] || die "cases.json 为空"
+	i=0
+	while [ "$i" -lt "$n_cases" ]; do
+		id=$(jq -r ".[$i].id" "$suite/cases.json")
+		task=$(jq -r ".[$i].task" "$suite/cases.json")
+		group=$(normalize_group "$(jq -r ".[$i].group // \"b-repo\"" "$suite/cases.json")")
+		harness=$(jq -r ".[$i].harness // \"claude\"" "$suite/cases.json")
+		patch=$(jq -r ".[$i].patch // \"\"" "$suite/cases.json")
+		ans_txt=$(jq -r ".[$i].answer // \"\"" "$suite/cases.json")
+		model=$(jq -r "if (.[$i] | has(\"model\")) then (.[$i].model // \"\") else (if (.[$i].harness // \"claude\") == \"pi\" then \"mock-pi\" else \"mock-claude\" end) end" "$suite/cases.json")
+		rc_val=$(jq -r ".[$i].exit_code // 0" "$suite/cases.json")
+		is_err=$(jq -r ".[$i].is_error // false" "$suite/cases.json")
+		timed_out=$(jq -r "if (.[$i].timed_out // false) then 1 else 0 end" "$suite/cases.json")
+		expect_json=$(jq -c ".[$i].expect // {}" "$suite/cases.json")
+		[ -d "$TASKS_DIR/$task" ] || { say "✗ ${id}：缺少任务目录 ${task}"; bad=1; i=$((i + 1)); continue; }
+		valid_task_meta "$TASKS_DIR/$task" || { say "✗ ${id}：task.json 契约无效"; bad=1; i=$((i + 1)); continue; }
+		case_dir="$SANDBOX/replay-$i"; mkdir -p "$case_dir"
+		ans_f="$case_dir/answer.txt"; printf '%s' "$ans_txt" >"$ans_f"
+		work=$(HARNESS="$harness" prepare_workdir "$task" "$group") || { say "✗ ${id}：准备工作目录失败"; bad=1; i=$((i + 1)); continue; }
+		base=$(git -C "$work" rev-parse HEAD)
+		if [ -n "$patch" ]; then
+			[ -f "$suite/$patch" ] || { say "✗ ${id}：缺少补丁 $suite/$patch"; bad=1; i=$((i + 1)); continue; }
+			if ! git -C "$work" apply "$suite/$patch" 2>"$case_dir/apply.err"; then
+				say "✗ ${id}：补丁 $patch 打不上"; sed 's/^/  /' "$case_dir/apply.err" | tail -5; bad=1; i=$((i + 1)); continue
+			fi
+		fi
+		rclean=null
+		if [ -f "$TASKS_DIR/$task/before.sh" ]; then
+			rclean=false
+			(cd "$work" && EVAL_BASE=$base bash "$TASKS_DIR/$task/before.sh") </dev/null >"$case_dir/before.log" 2>&1 && rclean=true || true
+		fi
+		check_ok=0
+		EVAL_BASE=$base run_check "$task" "$work" "$ans_f" "$case_dir/check.txt" 1 && check_ok=1 || true
+		rounds_f="$case_dir/rounds.jsonl"
+		jq -cn --arg h "$harness" --arg ans "$ans_txt" --arg model "$model" --argjson is_err "$is_err" --argjson rc "$rc_val" '
+			if $h == "pi" then
+				[
+					{type:"agent_start"},
+					{type:"message_end", message:({role:"assistant", content:[{type:"text", text:$ans}], stopReason:(if $is_err then "error" else "stop" end)} + (if $model != "" then {model:$model} else {} end) + (if $is_err then {errorMessage:"synthetic error"} else {} end))},
+					{type:"agent_end", messages:[], willRetry:false}
+				]
+			else
+				[(if $model != "" then {type:"system", subtype:"init", model:$model} else {type:"system", subtype:"init"} end),
+				 {type:"assistant", parent_tool_use_id:null, message:{content:[{type:"text", text:$ans}]}},
+				 {type:"result", subtype:(if $is_err then "error" else "success" end), is_error:$is_err, result:$ans, session_id:"replay", num_turns:1, modelUsage:{}, total_cost_usd:0}]
+			end' >"$rounds_f"
+		gates=$(group_gates "$group")
+		rec_f="$case_dir/record.json"
+		if [ "$harness" = pi ]; then
+			jq -cs --arg run_id "$RUN_ID" --arg date "$RUN_DATE" --arg commit "$COMMIT" --arg task "$task" --arg group "$group" --arg gates "$gates" --argjson sample "$((i + 1))" --argjson pass "$check_ok" --argjson timed_out "$timed_out" --argjson nudges 0 --argjson wall 0 --argjson rcs "[$rc_val]" --arg premium "$PREMIUM" --arg harness "pi" --arg provider "" --arg thinking "" -f "$ROOT/evals/pi-record.jq" "$rounds_f" >"$rec_f"
+		else
+			build_claude_record "$rounds_f" "$RUN_ID" "$RUN_DATE" "$COMMIT" "$task" "$((i + 1))" "$group" "$gates" "$check_ok" "$timed_out" 0 0 "$rc_val" "$PREMIUM" "null" "" >"$rec_f"
+		fi
+		enrich_record_file "$rec_f" "$TASKS_DIR/$task" "$ans_f" "$rclean" "replay" || { say "✗ ${id}：评分失败"; bad=1; i=$((i + 1)); continue; }
+		if err_msg=$(python3 -IB "$ROOT/evals/score.py" assert-case --record "$rec_f" --expect "$expect_json" 2>&1); then
+			say "✓ ${id}（${harness}/${group} -> $(jq -r .verdict "$rec_f")）"
+		else
+			say "✗ ${id}：${err_msg}"; bad=1
+		fi
+		cat "$rec_f" >>"$records"
+		case $work in "$SANDBOX"/*) rm -rf "$(dirname "$work")" ;; esac
+		i=$((i + 1))
+	done
+	if [ -s "$records" ]; then
+		report=$(render_report "$RUN_ID" "$COMMIT" 1 0 "$records" "replay")
+		if [ -n "$out_dir" ]; then
+			mkdir -p "$out_dir/reports"
+			cat "$records" >>"$out_dir/results.jsonl"
+			printf '\n%s\n' "$report" >>"$out_dir/reports/$RUN_DATE.md"
+		fi
+		say ""; say "$report"
+	fi
+	return "$bad"
+}
+
 case "${1:-}" in
 list) all_tasks ;;
 --selftest) shift; cmd_selftest "$@" ;;
+--replay) shift; cmd_replay "$@" ;;
 *) cmd_run "$@" ;;
 esac

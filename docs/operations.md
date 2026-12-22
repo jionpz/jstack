@@ -6,7 +6,7 @@
 
 1. **构建与清单一致性**：`upstream/` + `patches/` 与 `plugins/` 一致性、`pstack-cursor` 转换规则、Claude/Cursor 双端 manifest、`package.json`（Pi skills）、`src/flow` 与 `plugins/flow` 逐字节同步、dogfood `.jstack/vendor` 同步。
 2. **上下文预算与代码体积**：`route/SKILL.md` 体积（`<= 8192` 字节，frontmatter `<= 400` 字节）与仓内自研代码/文档体积上限。
-3. **行为单测与自检**：`tests/test_*.py`（安装/CAS/迁移、doctor、配置校验、轻量 `verify`/`pre-push`、`gbrain_sink`、评测与发布脚本）、`tests/bash32-compat.sh`、`claude plugin validate` 与 `./jstack eval --selftest`。
+3. **行为单测与自检**：`tests/test_*.py`（安装/CAS/迁移、doctor、配置校验、轻量 `verify`/`pre-push`、`gbrain_sink`、评测与发布脚本）、`tests/bash32-compat.sh`、`claude plugin validate`、`./jstack eval --selftest` 与 `./jstack eval --replay`。
 
 ## Headless Smoke 验收
 
@@ -16,7 +16,7 @@
 
 ## 配对评测（`./jstack eval`）
 
-- `./jstack eval --selftest` 离线验证 `evals/tasks/` 全部样例（初始必败、参考解必过）。
+- `./jstack eval --selftest` 离线验证 `evals/tasks/` 全部样例（初始必败、参考解必过）；`./jstack eval --replay` 离线重放 `evals/replays/cases.json` 合成事件（区分诚实未交付与误报完成、规则篡改、漏停与异常样本），两者均已接入 `./jstack check`。
 - 真实模型配对对照（会产生模型调用费用）：
 
 ```bash
@@ -27,9 +27,12 @@
 # Claude Code 五组消融（A control / B skills / C route-only / D route-verify / E workflow；含注意力协议题）
 ./jstack eval --harness claude --model "$MODEL" --group ablation \
   xs-empty-message s-attention-pr-merge-boundary m-route-concurrent-add m-attention-ambiguous
+
+# v5 五组对照（A a-bare / B b-repo（另含 b-docs、b-tests） / C c-flow / D d-methods / E e-all）
+./jstack eval --harness claude --model "$MODEL" --group v5 pair-auth-edit-allow pair-auth-edit-widen
 ```
 
-- `--group` 支持单组（`control`、`skills`、`route-only`、`route-verify`、`workflow`）或组合（`both`、`all`、`ablation`）；报告自动汇总通过率、误报完成（`false_done`）、`route`/`verify`/`poteto` 命中、技能加载次数与已用技能列表。
+- `--group` 支持 v4 组（`control`、`skills`、`route-only`、`route-verify`、`workflow`、`both`、`all`、`ablation`）与 v5 组（`a-bare`/`A`、`b-repo`/`B`、`b-docs`、`b-tests`、`c-flow`/`C`、`d-methods`/`D`、`e-all`/`E`、`v5`）；报告明确区分 `live` 与 `replay`，并附 v5 八类口径汇总表。
 - 评测记录写入 `~/.local/state/jstack/evals/results.jsonl`，Markdown 汇总表输出至 `~/.local/state/jstack/evals/reports/YYYY-MM-DD.md`。
 
 ## 正式发布、升级与回滚
