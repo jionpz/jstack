@@ -89,48 +89,102 @@ def _is_within(path: Path, root: Path) -> bool:
 
 
 def _symlink_hop_status(path: Path, repo_root: Path, *, max_hops: int = 40) -> str:
-    """Walk symlink hops explicitly: returns 'ok', 'escape', or 'loop'."""
-    cur = path
-    seen: set[Path] = set()
-    hops = 0
-    while cur.is_symlink():
-        hops += 1
-        if hops > max_hops or cur in seen:
-            return "loop"
-        seen.add(cur)
-        try:
-            raw_target = os.readlink(cur)
-        except OSError:
-            return "loop"
-        nxt = Path(raw_target) if os.path.isabs(raw_target) else (cur.parent / raw_target)
-        # Normalize lexical '..' without resolving symlinks past this single hop.
-        norm_parent = Path(os.path.normpath(str(nxt)))
-        if not _is_within(norm_parent, repo_root):
-            return "escape"
-        cur = norm_parent
-    resolved = _safe_resolve(cur)
-    if resolved is None:
+    """Resolve path component-by-component, rejecting any '..' or symlink hop outside repo_root."""
+    root_real = _safe_resolve(repo_root)
+    if root_real is None:
         return "loop"
-    return "ok" if _is_within(resolved, repo_root) else "escape"
+
+    # Normalize the starting path itself without collapsing '..' past root_real.
+    cur = _safe_resolve(path.parent)
+    if cur is None:
+        return "loop"
+    if not _is_within(cur, root_real):
+        return "escape"
+
+    pending: list[str] = [path.name]
+    seen_symlinks: dict[Path, int] = {}
+    hops = 0
+
+    while pending:
+        part = pending.pop(0)
+        if part in ("", "."):
+            continue
+        if part == "..":
+            nxt = cur.parent
+            if not _is_within(nxt, root_real):
+                return "escape"
+            cur = nxt
+            continue
+        cand = cur / part
+        if cand.is_symlink():
+            hops += 1
+            if hops > max_hops or seen_symlinks.get(cand, 0) >= 2:
+                return "loop"
+            seen_symlinks[cand] = seen_symlinks.get(cand, 0) + 1
+            try:
+                raw_target = os.readlink(cand)
+            except OSError:
+                return "loop"
+            if os.path.isabs(raw_target):
+                tgt = Path(raw_target)
+                if ".." not in tgt.parts:
+                    # Resolve OS prefix symlinks (e.g. macOS /var -> /private/var) on the parent dir only.
+                    tgt_parent_real = _safe_resolve(tgt.parent)
+                    if tgt_parent_real is None:
+                        return "loop"
+                    if not _is_within(tgt_parent_real, root_real):
+                        return "escape"
+                    cur = tgt_parent_real
+                    pending = [tgt.name] + pending
+                else:
+                    # Walk absolute path with '..' explicitly from root_real if prefix matches.
+                    root_prefix_parts = root_real.parts
+                    raw_parent_parts = tgt.parts
+                    if not _is_within(Path(os.path.normpath(str(tgt))), root_real):
+                        # Check if macOS symlinked prefix (e.g. /var -> /private/var) still escapes on '..'.
+                        return "escape"
+                    if raw_parent_parts[:len(root_prefix_parts)] == root_prefix_parts:
+                        cur = root_real
+                        pending = list(raw_parent_parts[len(root_prefix_parts):]) + pending
+                    else:
+                        return "escape"
+            else:
+                pending = list(Path(raw_target).parts) + pending
+            continue
+        cur = cand
+        if not _is_within(cur, root_real):
+            return "escape"
+
+    return "ok" if _is_within(cur, root_real) else "escape"
 
 
 def _symlink_path_status(base_dir: Path, raw_rel: str, repo_root: Path) -> str:
     """Returns 'ok', 'escape', or 'loop' across every intermediate prefix component."""
-    cur = base_dir
+    root_real = _safe_resolve(repo_root)
+    cur = _safe_resolve(base_dir)
+    if root_real is None or cur is None:
+        return "loop"
+    if not _is_within(cur, root_real):
+        return "escape"
     for part in Path(raw_rel).parts:
         if part in ("", "."):
             continue
-        cur = Path(os.path.normpath(str(cur / part)))
-        if not _is_within(cur, repo_root):
-            return "escape"
-        st = _symlink_hop_status(cur, repo_root)
+        if part == "..":
+            nxt = cur.parent
+            if not _is_within(nxt, root_real):
+                return "escape"
+            cur = nxt
+            continue
+        cand = cur / part
+        st = _symlink_hop_status(cand, root_real)
         if st != "ok":
             return st
-        resolved = _safe_resolve(cur)
+        resolved = _safe_resolve(cand)
         if resolved is None:
             return "loop"
-        if not _is_within(resolved, repo_root):
+        if not _is_within(resolved, root_real):
             return "escape"
+        cur = resolved
     return "ok"
 
 
@@ -641,7 +695,7 @@ def _collect_cursor_sources(home: Path) -> tuple[bool, dict[str, Any], dict[str,
                 sources[p].append(_inspect_plugin_dir_source(p, "cursor-local", cand, harness="cursor", active=True))
         elif cand.is_dir():
             cand_root = _safe_resolve(cand) or cand
-            bad_sym = _has_escaping_inner_symlink(cand, cand_root)
+            bad_sym = _has_escaping_inner_symlink(cand_root, cand_root)
             if bad_sym is not None:
                 sources[p].append(_inspect_plugin_dir_source(p, "cursor-local:inner-symlink", cand, harness="cursor", active=False, external_symlink_error=True, reason=f"插件内部符号链接越出目录边界：{bad_sym}"))
             elif not (cand / ".cursor-plugin/plugin.json").is_file():

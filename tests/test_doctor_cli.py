@@ -94,6 +94,8 @@ class DoctorAndCliTests(unittest.TestCase):
         ext_hop.symlink_to(real_in)
         chain_back = repo / "docs/chain-back.md"
         chain_back.symlink_to(ext_hop)
+        lex_hop = repo / "docs/lex-hop.md"
+        lex_hop.symlink_to(f"../../{repo.name}/docs/real.md")
         ext_rules = self.iso.base / "ext-rules"
         ext_rules.mkdir()
         (ext_rules / "evil.mdc").write_text("[bad](nope.md)\n", encoding="utf-8")
@@ -102,7 +104,8 @@ class DoctorAndCliTests(unittest.TestCase):
         (repo / "AGENTS.md").write_text(
             "# Entry\n"
             "1 [loop](docs/loop_a.md)\n"
-            "2 [chain](docs/chain-back.md)\n",
+            "2 [chain](docs/chain-back.md)\n"
+            "3 [lex](docs/lex-hop.md)\n",
             encoding="utf-8",
         )
         r_adv = run_cmd([str(JSTACK), "doctor", "--repo", str(repo), "--json"], env=self.env)
@@ -111,6 +114,7 @@ class DoctorAndCliTests(unittest.TestCase):
         adv_codes = {(d["file"], d["line"], d["code"]) for d in adv_diags}
         self.assertIn(("AGENTS.md", 2, "BROKEN_REPO_LINK"), adv_codes)
         self.assertIn(("AGENTS.md", 3, "LINK_ESCAPES_REPO"), adv_codes)
+        self.assertIn(("AGENTS.md", 4, "LINK_ESCAPES_REPO"), adv_codes)
         self.assertIn((".cursor/rules", None, "LINK_ESCAPES_REPO"), adv_codes)
 
         # Self-repo and both v5 onboarding examples pass doctor --repo.
@@ -174,8 +178,16 @@ class DoctorAndCliTests(unittest.TestCase):
         (local_dir / "flow").unlink()
         shutil.rmtree(self.iso.home / ".agents")
 
-        # Cursor inner external symlink inside non-symlink plugin dir fails with PLUGIN_BROKEN.
+        # Cursor inner external symlink inside non-symlink plugin dir fails with PLUGIN_BROKEN; valid in-dir symlink passes even under unresolved /var path.
         shutil.copytree(REPO / "plugins/flow", local_dir / "flow")
+        in_dir_sym = local_dir / "flow/skills/route/extra.md"
+        in_dir_sym.symlink_to("SKILL.md")
+        unresolved_pdir = str(self.iso.home / ".cursor/plugins")
+        if unresolved_pdir.startswith("/private/var/"):
+            unresolved_pdir = unresolved_pdir[len("/private"):]
+        c_indir = run_cmd([str(JSTACK), "doctor", "--harness", "cursor", "--json"], env={**self.env, "CURSOR_PLUGINS_DIR": unresolved_pdir})
+        self.assertEqual(c_indir.returncode, 0, c_indir.stdout + c_indir.stderr)
+        in_dir_sym.unlink()
         inner_sm = local_dir / "flow/skills/route/SKILL.md"
         inner_sm.unlink()
         inner_sm.symlink_to(REPO / "plugins/flow/skills/route/SKILL.md")
