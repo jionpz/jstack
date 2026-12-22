@@ -1,0 +1,13 @@
+[
+  {
+    "id": 1,
+    "title": "旧版记录一",
+    "body": "没有 updatedAt 字段的历史数据",
+    "legacyNote": "preserve-me"
+  },
+  {
+    "id": 2,
+    "title": "旧版记录二",
+    "body": "保持原样"
+  }
+]

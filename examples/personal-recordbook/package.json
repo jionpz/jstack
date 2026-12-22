@@ -1,0 +1,8 @@
+{
+  "name": "personal-recordbook",
+  "private": true,
+  "scripts": {
+    "test": "node --test",
+    "test:storage": "node --test test/storage.test.js"
+  }
+}
