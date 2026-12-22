@@ -93,16 +93,16 @@ cmd_install() {
 		--all) all=1; shift ;; --dry-run) dry=1; shift ;; --local-only) local_only=1; shift ;;
 		--harnesses) harnesses=${2:?--harnesses 后面要跟逗号分隔的 harness}; harnesses_set=1; shift 2 ;; --harnesses=*) harnesses=${1#*=}; harnesses_set=1; shift ;;
 		--entry-mode) entry_mode=${2:?--entry-mode 后面要跟 minimal 或 full}; shift 2 ;; --entry-mode=*) entry_mode=${1#*=}; shift ;;
-		--vendor-mode) vendor_mode=${2:?--vendor-mode 后面要跟 cas 或 committed}; shift 2 ;; --vendor-mode=*) vendor_mode=${1#*=}; shift ;;
+		--vendor-mode) vendor_mode=${2:?--vendor-mode 后面要跟 cas、flow 或 committed}; shift 2 ;; --vendor-mode=*) vendor_mode=${1#*=}; shift ;;
 		--with-pi-recommended | --no-pi-recommended) [ "$recommended" = auto ] || die "Pi 推荐包选项只能指定一次"; recommended=${1#--}; shift ;;
 		--repo) repo=${2:?--repo 后面要跟仓库路径}; shift 2 ;;
 		--scope) scope=${2:?--scope 后面要跟 user、project 或 local}; shift 2 ;; --scope=*) scope=${1#*=}; shift ;;
-		*) die "未知参数：${1}（用法：./jstack install [--all] [--scope user|project] [--entry-mode minimal|full] [--vendor-mode cas|committed] [--local-only] [--repo <dir>] [--dry-run]）" ;;
+		*) die "未知参数：${1}（用法：./jstack install [--all] [--scope user|project] [--entry-mode minimal|full] [--vendor-mode cas|flow|committed] [--local-only] [--repo <dir>] [--dry-run]）" ;;
 		esac
 	done
 	case $scope in user | project | local) ;; *) die "未知作用域：${scope}（user、project 或 local）" ;; esac
 	case $entry_mode in auto | minimal | full) ;; *) die "未知入口模式：${entry_mode}（minimal 或 full）" ;; esac
-	case $vendor_mode in auto | cas | committed) ;; *) die "未知 vendor 模式：${vendor_mode}（cas 或 committed）" ;; esac
+	case $vendor_mode in auto | cas | flow | committed) ;; *) die "未知 vendor 模式：${vendor_mode}（cas、flow 或 committed）" ;; esac
 	if [ "$scope" = project ]; then
 		[ -n "$repo" ] || repo=$(git rev-parse --show-toplevel 2>/dev/null) || repo=$PWD
 		if [ "$all" -eq 1 ]; then [ "$harnesses_set" -eq 0 ] || die "--all 与 --harnesses 不能一起使用"; harnesses=claude-code,pi,omp,cursor,codex,opencode; elif [ "$harnesses_set" -eq 0 ]; then harnesses=claude-code; fi
@@ -129,13 +129,13 @@ cmd_refresh() {
 		case $1 in
 		--repo) repos+=("${2:?--repo 后面要跟仓库路径}"); shift 2 ;;
 		--entry-mode) entry_mode=${2:?--entry-mode 后面要跟 minimal 或 full}; shift 2 ;; --entry-mode=*) entry_mode=${1#*=}; shift ;;
-		--vendor-mode) vendor_mode=${2:?--vendor-mode 后面要跟 cas 或 committed}; shift 2 ;; --vendor-mode=*) vendor_mode=${1#*=}; shift ;;
+		--vendor-mode) vendor_mode=${2:?--vendor-mode 后面要跟 cas、flow 或 committed}; shift 2 ;; --vendor-mode=*) vendor_mode=${1#*=}; shift ;;
 		--user) user=1; shift ;; --dry-run) dry=1; shift ;;
-		*) die "未知参数：${1}（用法：./jstack refresh [--repo <dir> ...] [--entry-mode minimal|full] [--vendor-mode cas|committed] [--user] [--dry-run]）" ;;
+		*) die "未知参数：${1}（用法：./jstack refresh [--repo <dir> ...] [--entry-mode minimal|full] [--vendor-mode cas|flow|committed] [--user] [--dry-run]）" ;;
 		esac
 	done
 	case $entry_mode in auto | minimal | full) ;; *) die "未知入口模式：${entry_mode}（minimal 或 full）" ;; esac
-	case $vendor_mode in auto | cas | committed) ;; *) die "未知 vendor 模式：${vendor_mode}（cas 或 committed）" ;; esac
+	case $vendor_mode in auto | cas | flow | committed) ;; *) die "未知 vendor 模式：${vendor_mode}（cas、flow 或 committed）" ;; esac
 	if [ "${#repos[@]}" -eq 0 ] && [ "$user" -eq 0 ]; then repo=$(git rev-parse --show-toplevel 2>/dev/null) || repo=$PWD; repos+=("$repo"); fi
 	for repo in ${repos[@]+"${repos[@]}"}; do
 		if [ "$dry" -eq 1 ]; then say "预览 $repo"; install_project "$repo" 1 "" auto 1 "$entry_mode" "$vendor_mode" || return; else install_project "$repo" 1 "" auto 1 "$entry_mode" "$vendor_mode" >/dev/null || die "预检失败：$repo"; fi

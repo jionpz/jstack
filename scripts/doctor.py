@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 from __future__ import annotations
-import argparse, importlib.util, json, os, re, shutil, subprocess, sys, time
+import argparse, importlib.util, json, os, re, shlex, shutil, subprocess, sys, time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -86,13 +86,16 @@ def _collect_rows(repo: Path | None) -> list[tuple[str, str, str, str, str, str,
             rows.append(("codex", "cache", plugin, v, str(pdir), "codex-cache", 0, int(_is_stale("codex", plugin, v))))
     if repo is not None:
         jdir = repo / ".jstack"; vplugins = jdir / "vendor/plugins"
+        lock_doc = _read_json(jdir / "lock.json") if not jdir.is_symlink() and not (jdir / "lock.json").is_symlink() and (jdir / "lock.json").is_file() else None
+        lock_plugins = lock_doc.get("plugins") if isinstance(lock_doc, dict) and isinstance(lock_doc.get("plugins"), dict) else {}
+        found_plugins: set[str] = set()
         if not jdir.is_symlink() and not (jdir / "vendor").is_symlink() and not vplugins.is_symlink() and vplugins.is_dir():
             for pdir in sorted(vplugins.iterdir()):
                 if not pdir.is_symlink() and pdir.is_dir() and (v := _manifest_version(pdir)):
+                    found_plugins.add(pdir.name)
                     rows.append(("vendor", "project", pdir.name, v, str(pdir), "vendor", 1, 0))
-        elif not jdir.is_symlink() and not (jdir / "lock.json").is_symlink() and (jdir / "lock.json").is_file():
-            lock_doc = _read_json(jdir / "lock.json")
-            for plugin in (lock_doc.get("plugins") if isinstance(lock_doc, dict) and isinstance(lock_doc.get("plugins"), dict) else {}):
+        for plugin in lock_plugins:
+            if str(plugin) not in found_plugins:
                 rows.append(("vendor", "project", str(plugin), "missing", str(vplugins / str(plugin)), "vendor", 1, 0))
     return rows
 
@@ -186,7 +189,7 @@ def main(argv: list[str] | None = None) -> int:
             for msg in str(exc).splitlines():
                 clean = msg.lstrip("! ").strip()
                 st = "unhydrated" if ("未水合" in clean or "CAS 缓存" in clean) else ("conflict" if "冲突" in clean else "drift")
-                diagnostics.append({"code": "INSTALL_CHECK_FAILED", "severity": "error", "harness": None, "capability_id": None, "path": None, "status": st, "configured": True, "runtime_verified": False, "message": clean, "remediation": "运行 ./jstack hydrate 或 ./jstack refresh --repo ."})
+                diagnostics.append({"code": "INSTALL_CHECK_FAILED", "severity": "error", "harness": None, "capability_id": None, "path": None, "status": st, "configured": True, "runtime_verified": False, "message": clean, "remediation": f"运行 {shlex.quote(str(ROOT / 'jstack'))} hydrate --repo {shlex.quote(str(repo))} 或 refresh --repo {shlex.quote(str(repo))}"})
         lock_file = repo / ".jstack/lock.json"
         if not (repo / ".jstack").is_symlink() and not lock_file.is_symlink() and lock_file.is_file():
             has_lock = True; loaded = _read_json(lock_file)
@@ -215,10 +218,15 @@ def main(argv: list[str] | None = None) -> int:
             diagnostics.append({"code": "DUPLICATE_USER_PROJECT_WIRING", "severity": "warning", "harness": h, "capability_id": None, "path": None, "status": "conflict", "configured": True, "runtime_verified": False, "message": f"{h} 同时存在用户级和项目级接线（不自动覆盖）", "remediation": "确认期望的作用域，必要时用 uninstall 退役多余一侧"})
         harness_caps, h_diags = _harness_capabilities(repo, lock_doc, pi_mod, home)
         diagnostics.extend(h_diags)
+        cap_err_msgs: set[str] = set()
         try: cfg_caps = cfg_mod.capabilities_settings(repo)
         except ValueError as exc:
-            cfg_caps = {k: [] for k in ("skills", "agents", "mcp", "settings")}; rc = 1
+            cfg_caps = {k: [] for k in ("skills", "agents", "mcp", "settings")}; rc = 1; cap_err_msgs.add(str(exc))
             diagnostics.append({"code": "CAPABILITY_CONFIG_INVALID", "severity": "error", "harness": None, "capability_id": None, "path": ".jstack/config.json", "status": "drift", "configured": False, "runtime_verified": False, "message": str(exc), "remediation": "修复 .jstack/config.json 中的 capabilities 配置"})
+        for rerr in cfg_mod.validate_repo_config(repo):
+            if rerr in cap_err_msgs or (cap_err_msgs and "不是合法的 JSON 对象" in rerr): continue
+            rc = 1
+            diagnostics.append({"code": "REPO_CONFIG_INVALID", "severity": "error", "harness": None, "capability_id": None, "path": ".jstack/config.json", "status": "drift", "configured": False, "runtime_verified": False, "message": rerr, "remediation": "修复 .jstack/config.json（字段说明见 docs/agents/jstack-config.md）"})
         lock_caps = {(c.get("kind"), c.get("id")): c for c in (lock_doc.get("capabilities") or []) if isinstance(c, dict)}
         for gname, ckind in {"skills": "skill", "agents": "agent", "mcp": "mcp", "settings": "settings"}.items():
             for c in cfg_caps.get(gname, []):
