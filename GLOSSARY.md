@@ -57,7 +57,7 @@ An installation that lives inside the repository (vendor tree, project entry lin
 _Avoid_: local install, per-repo mode
 
 **vendor tree**:
-`<repo>/.jstack/vendor/`: the complete plugin trees plus marketplace manifest a project-scope install runs from (by default hydrated read-only from the **CAS store** and excluded via git-common-dir `info/exclude`).
+`<repo>/.jstack/vendor/`: the complete plugin trees plus marketplace manifest a project-scope install runs from (by default `--vendor-mode cas` hydrates read-only from the **CAS store** and excludes via git-common-dir `info/exclude`; `--vendor-mode flow` commits only writable `plugins/flow/` while hydrating `pstack`/`spec` from CAS; `--vendor-mode committed` commits the full tree).
 _Avoid_: copy, mirror
 
 **lock file**:

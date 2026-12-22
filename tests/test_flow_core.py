@@ -210,8 +210,16 @@ class FlowCoreTests(unittest.TestCase):
             self.assertIn(token, route_txt)
         self.assertIn("single source of truth", verify_txt)
         self.assertIn("distinct proof duties", verify_txt)
+        self.assertIn("Verdict: <pass|fail|blocked> | HEAD: <sha>", verify_txt)
+        self.assertIn("domain_docs.conventions", verify_txt)
+        self.assertIn("active convention or accepted ADR", verify_txt)
         self.assertIn("before final verification", archive_txt)
         self.assertIn("without explicit user approval", archive_txt)
+        self.assertIn("conventions_mode", archive_txt)
+        self.assertIn("propose", archive_txt)
+        self.assertIn("single `.md` file", archive_txt)
+        for token in ("write-permission", "new persistent models/tables", "overturning an accepted ADR", "pre-code sign-off", "domain_docs", "unhydrated"):
+            self.assertIn(token, route_txt)
 
 
 if __name__ == "__main__":

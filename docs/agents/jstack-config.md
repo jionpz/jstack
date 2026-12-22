@@ -14,8 +14,10 @@
 | 用户级 | `memory.gbrain` | boolean (`false`) | 归档期可选 gbrain 写回；仓库级可覆盖 |
 | 仓库级 | `tracker.type` | `"github"` \| `"local"`（有 GitHub remote 则 `github`） | `flow:archive`（见 `docs/agents/issue-tracker.md`） |
 | 仓库级 | `tracker.local_dir` / `label` | `docs/agents/tickets` + `.scratch/<slug>/issues/`；`ready-for-agent` | 本地 ticket 目录与可派发标签 |
-| 仓库级 | `domain_docs.glossary` / `conventions` | `GLOSSARY.md` / `docs/agents/conventions` | `flow:archive`、`spec:domain-modeling` |
-| 仓库级 | `domain_docs.adr` / `adr_max` | `docs/adr` / 正整数 (`50`) | `flow:archive`、`jstack doctor` 活跃 ADR 水位检查 |
+| 仓库级 | `domain_docs.glossary` | `GLOSSARY.md`（仓内文件路径） | `flow:route`、`flow:verify`、`flow:archive`、`spec:domain-modeling` |
+| 仓库级 | `domain_docs.conventions` | `docs/agents/conventions`（目录或单个 `.md` 文件，不得覆盖 `adr`/`glossary` 父目录） | `flow:route`、`flow:verify`、`flow:archive`（`spec:domain-modeling` 仅管理术语表与 ADR，不读取此字段） |
+| 仓库级 | `domain_docs.conventions_mode` | `"write"` \| `"propose"` \| `"off"`（默认 `"write"`） | `flow:archive`：`write` 直接写单文件或 `<dir>/<topic>.md`；`propose` 仅在 PR 摘要提议候选；`off` 跳过 |
+| 仓库级 | `domain_docs.adr` / `adr_max` | `docs/adr` / 正整数 (`50`) | `flow:route`、`flow:verify`、`flow:archive`、`jstack doctor` 活跃 ADR 水位检查 |
 | 仓库级 | `verify.command` / `timeout_s` | string \| null / 正数 (`600`) | 配合 `jstack verify` 与可选 `jstack pre-push` 执行 |
 | 仓库级 | `memory.gbrain` | boolean (`false`) | 覆盖用户级；显式为 `true` 时在归档期写回 gbrain |
 | 仓库级 | `capabilities.{skills,agents,mcp,settings}` | object / 数组 | 项目级自定义能力投影（由 `project-install.py` 与 `doctor` 校验；`mcp`/`settings` 冻结为仅维护兼容，不新增扩展） |

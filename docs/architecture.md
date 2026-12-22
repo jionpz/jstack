@@ -18,10 +18,11 @@ JStack 是一套面向五端宿主（Claude Code、Pi、OMP、Cursor、Codex）�
 - 宿主通过原生 skill 发现按需加载正文；`poteto-mode` 软链直指 `.jstack/vendor/plugins/pstack/skills/poteto-mode`，其内部相对路径（`playbooks/*.md`、`../principle-*/SKILL.md`、`../../docs/harness/agents.md`）全部自然解析。
 - 仅在 `AGENTS.md`（受管标记块）与 `.claude/rules/jstack-route.md` 写入 4 行路由指引；**不安装任何每轮 prompt hook 或 Pi/OMP 扩展**。
 
-## 3. 项目级 CAS 只读水合（`--vendor-mode cas`）
+## 3. 项目级 CAS 只读水合（`--vendor-mode cas|flow|committed`）
 
-- 业务仓仅提交 `.jstack/lock.json` 与最小入口链接，插件正文按内容树哈希缓存于 `~/.cache/jstack/cas/`，水合到 `.jstack/vendor/` 时优先以 `0444`/`0555` 只读硬链落盘，并写入 `<git-common-dir>/info/exclude` 排除 Git 跟踪（兼容 `git worktree`，[ADR-0012](adr/0012-cas-hydration-replaces-committed-vendor.md)）。
-- 协作者冷克隆后运行 `./jstack hydrate` 恢复完整本地环境；支持受管自定义 `capabilities`（项目级 skill/agent/MCP/非敏感 settings）投影与 `./jstack doctor --structured` 离线宿主能力诊断。其中 `capabilities.mcp` 与 `capabilities.settings` 冻结为仅维护现有兼容，不继续扩张为通用 harness 配置管理器。
+- 默认 `--vendor-mode cas` 仅提交 `.jstack/lock.json` 与最小入口链接，插件正文按内容树哈希缓存于 `~/.cache/jstack/cas/`，水合到 `.jstack/vendor/` 时优先以 `0444`/`0555` 只读硬链落盘，并写入 `<git-common-dir>/info/exclude` 排除 Git 跟踪（兼容 `git worktree`，[ADR-0012](adr/0012-cas-hydration-replaces-committed-vendor.md)）。
+- 多人协作仓可选 `--vendor-mode flow`（[ADR-0020](adr/0020-team-repo-flow-and-constraint-loop.md)）：仅将极薄的可写 `plugins/flow/` 提交入库，保证未装 `jstack` 的协作者开箱直读 `route`/`verify`/`archive`，上游 `pstack`/`spec` 仍走 CAS 只读水合与排除跟踪；`hydrate` 在 CAS 未命中且主干已前进时可按 `lock.jstack.commit`/`tag` 通过 `git archive` 还原精确树。
+- 支持受管自定义 `capabilities`（项目级 skill/agent/MCP/非敏感 settings）投影与 `./jstack doctor --structured` 离线宿主能力及仓库配置诊断。其中 `capabilities.mcp` 与 `capabilities.settings` 冻结为仅维护现有兼容，不继续扩张为通用 harness 配置管理器（项目 rules 亦由仓库自管）。
 
 ## 4. 轻量可选验证与 `pre-push` 防线
 
