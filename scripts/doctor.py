@@ -152,7 +152,7 @@ def _harness_capabilities(repo: Path, lock_doc: dict[str, object], pi_mod, home:
 
 def _probe_mcp_stdio(command: str, args: list[str], cwd: Path) -> tuple[bool, float, str]:
     t0 = time.monotonic()
-    req = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "jstack-doctor", "version": "4.0.0"}}}) + "\n"
+    req = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "jstack-doctor", "version": "4.1.0"}}}) + "\n"
     try: proc = subprocess.Popen([command, *args], cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     except OSError as exc: return False, round((time.monotonic() - t0) * 1000, 2), f"无法启动 MCP 服务：{exc}"
     try: out, err = proc.communicate(input=req, timeout=5)
