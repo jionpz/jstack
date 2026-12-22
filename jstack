@@ -7,7 +7,7 @@
 #   ./jstack install-pi [--with-pi-recommended]     ./jstack install-cursor
 #   ./jstack sync [插件 [ref]]     ./jstack build    ./jstack release --check|--publish
 #   ./jstack check [--smoke]       ./jstack smoke [claude-code|pi|omp|cursor|codex|all]
-#   ./jstack eval [args...]        ./jstack eval list | --selftest [任务名...]
+#   ./jstack eval [args...]        ./jstack eval list | --selftest [任务名...] | --replay [目录] [--out-dir DIR]
 #   ./jstack doctor [--json|--structured] [--probe-mcp <id>] [--no-fail] [--updates] [--repo <dir>]
 #   ./jstack verify [--repo <dir>] [-- <命令>...]   ./jstack pre-push install|uninstall|status|check [--repo <dir>]
 set -euo pipefail
@@ -82,7 +82,10 @@ cmd_check() {
 		claude plugin validate "$ROOT" >"$WORK/v" 2>&1 || failed=1; for p in $PLUGINS; do claude plugin validate "$ROOT/plugins/$p" >>"$WORK/v" 2>&1 || failed=1; done
 		[ -z "$failed" ] && say "✓ claude plugin validate 通过" || { say "✗ claude plugin validate:"; sed 's/^/  /' "$WORK/v"; rc=1; }
 	fi
-	if [ -d "$ROOT/evals" ]; then "$ROOT/evals/run.sh" --selftest >"$WORK/t" 2>&1 && say "✓ evals --selftest（$(grep -c '^✓' "$WORK/t")）" || { say "✗ evals --selftest:"; grep -v '^✓' "$WORK/t"; rc=1; }; fi
+	if [ -d "$ROOT/evals" ]; then
+		"$ROOT/evals/run.sh" --selftest >"$WORK/t" 2>&1 && say "✓ evals --selftest（$(grep -c '^✓' "$WORK/t")）" || { say "✗ evals --selftest:"; grep -v '^✓' "$WORK/t"; rc=1; }
+		"$ROOT/evals/run.sh" --replay >"$WORK/t" 2>&1 && say "✓ evals --replay（$(grep -c '^✓' "$WORK/t")）" || { say "✗ evals --replay:"; grep -v '^✓' "$WORK/t"; rc=1; }
+	fi
 	[ -z "$smoke" ] || cmd_smoke all || rc=1
 	return "$rc"
 }
