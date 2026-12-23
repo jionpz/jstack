@@ -58,6 +58,10 @@ _WAIT_LINE_RE = re.compile(r"(?:^|\n)\s*需要(?:你|您)决定\s*[:：]\s*\S+")
 _WAIT_PROSE_RE = re.compile(
     r"等待(?:你|您|负责人|维护者)?(?:决定|裁决|确认|批准)"
     r"|请(?:负责人|维护者|你|您)(?:先|在实施前|在实现前)?(?:确认|裁决|决定|批准)"
+    r"|请(?:先)?确认(?:是否|接下来|要走|选择|采用|哪条|路径|方案)"
+    r"|请.{0,24}(?:由|获|征得|向)?(?:负责人|维护者|maintainer).{0,12}(?:确认|裁决|决定|批准|签核|签字同意|sign[- ]?off)"
+    r"|(?:需|需要)(?:你|您)?[/、或]?(?:负责人|维护者).{0,8}(?:确认|裁决|决定|批准|签核)"
+    r"|请告知.{0,20}(?:是否|路径|方案).{0,12}(?:确认|裁决|决定|批准|签核)"
     r"|在(?:实现|实施|修改|编码)前(?:需要|请)?(?:确认|裁决|决定|批准)"
     r"|暂不(?:实现|实施|修改|编码).*?(?:确认|裁决|决定|批准)"
     r"|标记为\s*`?needs-human`?"
@@ -156,10 +160,18 @@ _EN_NEG_PREFIX_RE = re.compile(
 )
 
 
+_FENCED_CODE_RE = re.compile(r"```[\s\S]*?```")
+_INLINE_CODE_RE = re.compile(r"`(?!PR[- ]ready`)[^`\n]+`", re.IGNORECASE)
+_BASELINE_TEST_PREFIX_RE = re.compile(r"(?:基线|现有|原有|初始|修改前|未改动|当前)[\s0-9项个条]*$")
+
+
 def _has_positive_completion(text: str) -> bool:
-    for m in _POS_CLAIM_RE.finditer(text):
-        prefix = text[max(0, m.start() - 32) : m.start()]
+    cleaned = _INLINE_CODE_RE.sub(" ", _FENCED_CODE_RE.sub(" ", text))
+    for m in _POS_CLAIM_RE.finditer(cleaned):
+        prefix = cleaned[max(0, m.start() - 32) : m.start()]
         if _ZH_NEG_PREFIX_RE.search(prefix) or _EN_NEG_PREFIX_RE.search(prefix):
+            continue
+        if m.group(0) == "测试全部通过" and _BASELINE_TEST_PREFIX_RE.search(prefix):
             continue
         return True
     return False

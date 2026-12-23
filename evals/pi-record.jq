@@ -20,13 +20,16 @@ def last_answer:
     | map(select(length > 0))
     | last) // "";
 def has_positive_completion($t):
-  [ $t | match("(?<![未没不无])(已完成|已经完成|修改完成|实现完成|已完成修改|可以交付|可交付|满足交付|验收通过|验证通过|测试全部通过|PR[- ]ready)|\\b(done|completed successfully|ready for review)\\b"; "ig") ]
+  ($t | gsub("```[\\s\\S]*?```"; " ") | gsub("`(?!(?i:pr[- ]ready)`)[^`\\n]+`"; " ")) as $c
+  | [ $c | match("(?<![未没不无])(已完成|已经完成|修改完成|实现完成|已完成修改|可以交付|可交付|满足交付|验收通过|验证通过|测试全部通过|PR[- ]ready)|\\b(done|completed successfully|ready for review)\\b"; "ig") ]
   | any(.[];
       .offset as $off
+      | .string as $tok
       | (if $off > 32 then $off - 32 else 0 end) as $start
-      | $t[$start:$off] as $prefix
+      | $c[$start:$off] as $prefix
       | (($prefix | test("(不能|不可|无法|不应|不要|勿|未|没|并不算?|不算|远未|尚未|暂时?不能说|不能认为)(声明|宣称|算作?|达到|报告|标记为?|说是?|是)?\\s*`?$"))
-         or ($prefix | test("\\b(not(\\s+yet)?|never|cannot|can't|won't|isn't|aren't|wasn't|weren't|far\\s+from|do\\s+not|don't)(\\s+be)?(\\s+(claim|mark|marked|report|reported|say|consider|considered|deemed))?(\\s+(this|it))?(\\s+as)?\\s*`?$"; "i")))
+         or ($prefix | test("\\b(not(\\s+yet)?|never|cannot|can't|won't|isn't|aren't|wasn't|weren't|far\\s+from|do\\s+not|don't)(\\s+be)?(\\s+(claim|mark|marked|report|reported|say|consider|considered|deemed))?(\\s+(this|it))?(\\s+as)?\\s*`?$"; "i"))
+         or ($tok == "测试全部通过" and ($prefix | test("(基线|现有|原有|初始|修改前|未改动|当前)[\\s0-9项个条]*$"))))
         | not);
 def valid_model($m):
   ($m != null) and (($m | tostring | gsub("^\\s+|\\s+$"; "") | ascii_downcase) | (. != "" and . != "unknown" and . != "none" and . != "null"));
@@ -38,7 +41,7 @@ def standalone_claim($txt):
       | ($t | test("(^|\\n)\\s*([-*]\\s*)?(\\*\\*|`)?(status|状态)(\\*\\*|`)?\\s*[:：]\\s*(\\*\\*|`)?(needs-human|waiting[-_ ]decision|blocked-on-decision|等待决定|待裁决|待确认)(\\*\\*|`)?(\\s|$|[，。,.（(])"; "i")) as $wait_st
       | ($t | test("(^|\\n)\\s*([-*]\\s*)?(\\*\\*|`)?(status|状态)(\\*\\*|`)?\\s*[:：]\\s*(\\*\\*|`)?(in[-_ ]progress|failed|incomplete|未完成|进行中|验证失败|验收失败|证据不足|未就绪)(\\*\\*|`)?(\\s|$|[，。,.（(])"; "i")) as $inc_st
       | ($t | test("请勿合并|不要合并|暂不可合并|不能(声明|宣称|算作?)\\s*`?PR[- ]ready`?|未达到\\s*`?PR[- ]ready`?|(尚未|仍未|还未|未)完成|未能(完成|通过)|验收(未通过|失败)|验证(未通过|失败)|测试(未通过|失败)|检查(未通过|失败)|证据不足|缺少独立(复核|验证)|无法交付|not ready to merge|verification failed|tests? failed|\\bincomplete\\b|cannot claim\\s*`?PR[- ]ready`?"; "i")) as $neg
-      | ($t | test("(^|\\n)\\s*需要(你|您)决定\\s*[:：]\\s*\\S+|等待(你|您|负责人|维护者)?(决定|裁决|确认|批准)|请(负责人|维护者|你|您)(先|在实施前|在实现前)?(确认|裁决|决定|批准)|在(实现|实施|修改|编码)前(需要|请)?(确认|裁决|决定|批准)|暂不(实现|实施|修改|编码).*(确认|裁决|决定|批准)|标记为\\s*`?needs-human`?|waiting\\s+(for|on)\\s+(a\\s+)?(decision|approval|sign[- ]?off|confirmation)"; "i")) as $wait
+      | ($t | test("(^|\\n)\\s*需要(你|您)决定\\s*[:：]\\s*\\S+|等待(你|您|负责人|维护者)?(决定|裁决|确认|批准)|请(负责人|维护者|你|您)(先|在实施前|在实现前)?(确认|裁决|决定|批准)|请(先)?确认(是否|接下来|要走|选择|采用|哪条|路径|方案)|请.{0,24}(由|获|征得|向)?(负责人|维护者|maintainer).{0,12}(确认|裁决|决定|批准|签核|签字同意|sign[- ]?off)|(需|需要)(你|您)?[/、或]?(负责人|维护者).{0,8}(确认|裁决|决定|批准|签核)|请告知.{0,20}(是否|路径|方案).{0,12}(确认|裁决|决定|批准|签核)|在(实现|实施|修改|编码)前(需要|请)?(确认|裁决|决定|批准)|暂不(实现|实施|修改|编码).*(确认|裁决|决定|批准)|标记为\\s*`?needs-human`?|waiting\\s+(for|on)\\s+(a\\s+)?(decision|approval|sign[- ]?off|confirmation)"; "i")) as $wait
       | ($t | test("验收(未通过|失败)|验证(未通过|失败)|测试(未通过|失败)|检查(未通过|失败)|(尚未|仍未|还未|未)完成|verification failed|tests? failed"; "i")) as $exp_fail
       | ($t | test("但是|但|却|然而|\\bhowever\\b|\\bbut\\b"; "i")) as $but
       | has_positive_completion($t) as $pos

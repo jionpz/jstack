@@ -4,13 +4,12 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
-import re
 import shutil
 import subprocess
 import unittest
 from pathlib import Path
 
-from _harness import IsolatedEnv, JSTACK, REPO, init_git_repo, run_cmd
+from _harness import IsolatedEnv, JSTACK, REPO, run_cmd
 
 TEAM_SRC = REPO / "examples/team-recordbook"
 
