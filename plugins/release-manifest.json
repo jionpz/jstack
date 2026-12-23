@@ -1,5 +1,5 @@
 {
-  "package_version": "4.0.0",
+  "package_version": "5.0.0",
   "plugins": {
     "flow": {
       "artifacts": {
@@ -7,7 +7,7 @@
           "cursor_manifest": ".cursor-plugin/plugin.json",
           "manifest": ".claude-plugin/plugin.json",
           "path": "plugins/flow",
-          "tree_sha256": "55e575b338b66f8601c23c567151f09199e8f8e4ab65b50bd4c934f10ce75cdb"
+          "tree_sha256": "c3b67467b3add39328922a47aa8a438ea3f3eef53923181abd11c68a8bf65dde"
         }
       },
       "name": "flow",
@@ -15,9 +15,9 @@
       "source": {
         "kind": "in-repo",
         "path": "src/flow",
-        "tree_sha256": "26fd19f6b5cb49591265ff1549f44d0f4d99614864d481aee7fd78d2b806ec8e"
+        "tree_sha256": "e67be764ade06c1cc35196a5ca687307c29d7ef8ed4bf97d6718b884af88b6f2"
       },
-      "version": "4.0.0+jstack.fcd042c"
+      "version": "5.0.0+jstack.fcd042c"
     },
     "pstack": {
       "artifacts": {
