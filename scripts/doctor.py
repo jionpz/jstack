@@ -1,287 +1,972 @@
 #!/usr/bin/env python3
+"""JStack v5 dual-mode offline read-only doctor (--repo | --harness)."""
 from __future__ import annotations
-import argparse, importlib.util, json, os, re, shlex, shutil, subprocess, sys, time
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
 from pathlib import Path
+from typing import Any
+from urllib.parse import unquote
 
 ROOT = Path(__file__).resolve().parent.parent
-PLUGINS = ("pstack", "spec", "flow")
+PLUGINS = ("flow", "spec", "pstack")
+SUPPORTED_HARNESSES = ("claude-code", "pi", "omp", "cursor", "codex")
+PLUGIN_CORE_SKILLS: dict[str, tuple[str, ...]] = {
+    "flow": ("route", "verify", "archive"),
+    "spec": (
+        "grill-with-docs", "to-spec", "to-tickets", "wayfinder", "handoff",
+        "grilling", "domain-modeling", "research", "prototype", "setup-matt-pocock-skills",
+    ),
+    "pstack": ("poteto-mode",),
+}
+STATE_LABELS = {
+    "not_installed": "没装",
+    "disk_readable": "磁盘可读",
+    "discovered": "已在宿主目录发现",
+    "broken": "安装损坏",
+}
+EXTERNAL_SCHEMES = {"http", "https", "mailto", "tel", "data"}
+REMOVED_FLAGS = {"--updates", "--probe-mcp", "--no-fail"}
 
-def _load_mod(name: str, path: Path):
-    spec = importlib.util.spec_from_file_location(name, path)
-    assert spec and spec.loader
-    mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod); return mod
+FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
+INLINE_CODE_RE = re.compile(r"(`+)(?:(?!\1).)+?\1")
+INLINE_LINK_RE = re.compile(r"!?\[[^\]]*\]\(\s*(?:<([^>\n]+)>|([^\s)\"']+))(?:\s+[\"'][^\"']*[\"'])?\s*\)")
+REF_LINK_RE = re.compile(r"^ {0,3}\[[^\]]+\]:\s*<?([^\s>]+)>?")
+AT_INCLUDE_RE = re.compile(r"^@([^\s]+)")
+SCHEME_RE = re.compile(r"^([a-zA-Z][a-zA-Z0-9+.-]*):")
 
-def _read_json(path: Path) -> object:
-    try: return json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError): return None
+USAGE = """用法：
+  jstack doctor --repo <dir> [--json]
+  jstack doctor --harness <claude-code|pi|omp|cursor|codex> [--json]
+
+说明：
+  - --repo 与 --harness 互斥，均为只读、离线检查，不执行文档内命令，也不触发付费模型运行。
+  - --repo 缺少根 AGENTS.md 时报告“未采用”（退出码 0）。
+  - --harness 分开报告“没装”“磁盘可读”“已在宿主目录发现”“运行未验证（未知）”。
+"""
+
+
+def _read_json(path: Path) -> Any:
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def _read_json_text(raw: str) -> Any:
+    try:
+        return json.loads(raw)
+    except ValueError:
+        return None
+
 
 def _manifest_version(plugin_dir: Path) -> str | None:
-    for rel in (".claude-plugin/plugin.json", ".cursor-plugin/plugin.json", ".omp-plugin/plugin.json"):
+    for rel in (".claude-plugin/plugin.json", ".cursor-plugin/plugin.json", ".omp-plugin/plugin.json", "package.json"):
         data = _read_json(plugin_dir / rel)
-        if isinstance(data, dict) and isinstance(data.get("version"), str) and data["version"]: return data["version"]
+        if isinstance(data, dict) and isinstance(data.get("version"), str) and data["version"]:
+            return data["version"]
     return None
 
-def _is_stale(harness: str, plugin: str, version: str) -> bool:
-    exp = _manifest_version(ROOT / "plugins" / ("pstack-cursor" if harness == "cursor" and plugin == "pstack" else plugin))
-    return bool(exp and version != exp)
 
-def _adr_watermark(repo: Path, config_mod) -> str | None:
-    adr_rel, adr_max = config_mod.adr_settings(repo)
-    if Path(adr_rel).is_absolute(): return None
-    target = (repo / adr_rel).resolve(strict=False)
-    try: target.relative_to(repo)
-    except ValueError: return None
-    if not target.is_dir(): return None
-    skip = {"readme.md", "template.md", "index.md"}
-    active = [p for p in target.iterdir() if p.is_file() and not p.is_symlink() and p.suffix.lower() == ".md" and p.name.lower() not in skip]
-    if len(active) <= adr_max: return None
-    clean = adr_rel.rstrip("/")
-    return f"! 活跃 ADR 水位提醒：{clean} 下有 {len(active)} 篇活跃 ADR（阈值 {adr_max}），建议将已取代或陈旧的早期 ADR 移入 {clean}/archive/（保持免冲突文件名，无需维护集中式 INDEX.md）"
-
-def _collect_rows(repo: Path | None) -> list[tuple[str, str, str, str, str, str, int, int]]:
-    rows: list[tuple[str, str, str, str, str, str, int, int]] = []; home = Path.home()
+def _safe_resolve(path: Path) -> Path | None:
     try:
-        proc = subprocess.run(["claude", "plugin", "list", "--json"], text=True, capture_output=True, check=False, timeout=15)
-        items = json.loads(proc.stdout) if proc.returncode == 0 and proc.stdout.strip() else []
-    except (OSError, subprocess.SubprocessError, ValueError): items = []
-    for it in items if isinstance(items, list) else []:
-        if not isinstance(it, dict) or not str(it.get("id") or "").endswith("@jstack"): continue
-        plugin, scope, version = str(it["id"]).rsplit("@", 1)[0], str(it.get("scope") or ""), str(it.get("version") or "")
-        fold, proj = str(it.get("folderVersion") or ""), str(it.get("projectPath") or "")
-        try: inrepo = int(bool(repo is not None and scope == "project" and proj and Path(proj).resolve() == repo))
-        except OSError: inrepo = 0
-        src = str(it.get("readFromFolder") or "marketplace:jstack") + (f" project:{proj}" if proj else "")
-        rows.append(("claude-code", scope, plugin, version, str(it.get("installPath") or ""), src, inrepo, int(bool(fold and fold != version))))
+        return path.resolve(strict=False)
+    except (RuntimeError, OSError):
+        return None
 
-    pi_agent, seen_pi = Path(os.environ.get("PI_AGENT_DIR") or home / ".pi/agent"), set()
-    def add_pi_tree(pkg_dir: Path) -> None:
-        if not pkg_dir.is_dir(): return
-        try: pkg = pkg_dir.resolve()
-        except OSError: return
-        pkg_json = _read_json(pkg / "package.json")
-        if not isinstance(pkg_json, dict) or pkg_json.get("name") != "jstack" or pkg in seen_pi: return
-        seen_pi.add(pkg)
-        for plugin in PLUGINS:
-            if (pdir := pkg / "plugins" / plugin).is_dir():
-                v = _manifest_version(pdir) or (pkg_json.get("version") if isinstance(pkg_json.get("version"), str) else None) or "-"
-                rows.append(("pi", "package", plugin, v, str(pdir), f"path:{pkg}", 0, int(_is_stale("pi", plugin, v))))
-    add_pi_tree(pi_agent / "npm/node_modules/jstack")
-    pi_cfg = _read_json(pi_agent / "settings.json")
-    for entry in (pi_cfg.get("packages") if isinstance(pi_cfg, dict) and isinstance(pi_cfg.get("packages"), list) else []):
-        if isinstance(entry, str) and entry and not entry.startswith("npm:"):
-            add_pi_tree(Path(entry) if Path(entry).is_absolute() else pi_agent / entry)
 
-    for pdir in sorted((Path(os.environ.get("OMP_PLUGINS_DIR") or home / ".omp/plugins") / "cache/plugins").glob("jstack___*")):
-        parts = pdir.name.split("___")
-        if not pdir.is_dir() or len(parts) < 3 or not parts[1] or not parts[-1]: continue
-        plugin, version = parts[1], parts[-1]
-        rows.append(("omp", "cache", plugin, version, str(pdir), "omp-cache", 0, int(_is_stale("omp", plugin, version))))
-
-    for pdir in sorted((Path(os.environ.get("CURSOR_PLUGINS_DIR") or home / ".cursor/plugins") / "local").glob("*")):
-        if pdir.is_dir() and (v := _manifest_version(pdir)):
-            rows.append(("cursor", "local", pdir.name, v, str(pdir), "cursor-local", 0, int(_is_stale("cursor", pdir.name, v))))
-    for pdir in sorted((Path(os.environ.get("CODEX_HOME") or home / ".codex") / "plugins/cache/jstack").glob("*/*")):
-        if pdir.is_dir():
-            plugin, v = pdir.parent.name, _manifest_version(pdir) or "unknown"
-            rows.append(("codex", "cache", plugin, v, str(pdir), "codex-cache", 0, int(_is_stale("codex", plugin, v))))
-    if repo is not None:
-        jdir = repo / ".jstack"; vplugins = jdir / "vendor/plugins"
-        lock_doc = _read_json(jdir / "lock.json") if not jdir.is_symlink() and not (jdir / "lock.json").is_symlink() and (jdir / "lock.json").is_file() else None
-        lock_plugins = lock_doc.get("plugins") if isinstance(lock_doc, dict) and isinstance(lock_doc.get("plugins"), dict) else {}
-        found_plugins: set[str] = set()
-        if not jdir.is_symlink() and not (jdir / "vendor").is_symlink() and not vplugins.is_symlink() and vplugins.is_dir():
-            for pdir in sorted(vplugins.iterdir()):
-                if not pdir.is_symlink() and pdir.is_dir() and (v := _manifest_version(pdir)):
-                    found_plugins.add(pdir.name)
-                    rows.append(("vendor", "project", pdir.name, v, str(pdir), "vendor", 1, 0))
-        for plugin in lock_plugins:
-            if str(plugin) not in found_plugins:
-                rows.append(("vendor", "project", str(plugin), "missing", str(vplugins / str(plugin)), "vendor", 1, 0))
-    return rows
-
-def _skill_explicit_only(skill_dir: Path, harness: str) -> bool:
-    if harness == "codex":
-        oy = skill_dir / "agents/openai.yaml"
-        if oy.is_file():
-            try: return bool(re.search(r"^\s*allow_implicit_invocation\s*:\s*false\b", oy.read_text(encoding="utf-8", errors="ignore"), re.M))
-            except OSError: return False
+def _is_within(path: Path, root: Path) -> bool:
+    try:
+        path.relative_to(root)
+        return True
+    except ValueError:
         return False
-    sm = skill_dir / "SKILL.md"
-    if not sm.is_file(): return False
-    try: lines = sm.read_text(encoding="utf-8", errors="ignore").splitlines()
-    except OSError: return False
-    if not lines or lines[0].strip() != "---": return False
+
+
+def _symlink_hop_status(path: Path, repo_root: Path, *, max_hops: int = 40) -> str:
+    """Resolve path component-by-component, rejecting any '..' or symlink hop outside repo_root."""
+    root_real = _safe_resolve(repo_root)
+    if root_real is None:
+        return "loop"
+
+    # Normalize the starting path itself without collapsing '..' past root_real.
+    cur = _safe_resolve(path.parent)
+    if cur is None:
+        return "loop"
+    if not _is_within(cur, root_real):
+        return "escape"
+
+    pending: list[str] = [path.name]
+    seen_symlinks: dict[Path, int] = {}
+    hops = 0
+
+    while pending:
+        part = pending.pop(0)
+        if part in ("", "."):
+            continue
+        if part == "..":
+            nxt = cur.parent
+            if not _is_within(nxt, root_real):
+                return "escape"
+            cur = nxt
+            continue
+        cand = cur / part
+        if cand.is_symlink():
+            hops += 1
+            if hops > max_hops or seen_symlinks.get(cand, 0) >= 2:
+                return "loop"
+            seen_symlinks[cand] = seen_symlinks.get(cand, 0) + 1
+            try:
+                raw_target = os.readlink(cand)
+            except OSError:
+                return "loop"
+            if os.path.isabs(raw_target):
+                tgt = Path(raw_target)
+                if ".." not in tgt.parts:
+                    # Resolve OS prefix symlinks (e.g. macOS /var -> /private/var) on the parent dir only.
+                    tgt_parent_real = _safe_resolve(tgt.parent)
+                    if tgt_parent_real is None:
+                        return "loop"
+                    if not _is_within(tgt_parent_real, root_real):
+                        return "escape"
+                    cur = tgt_parent_real
+                    pending = [tgt.name] + pending
+                else:
+                    # Walk absolute path with '..' explicitly from root_real if prefix matches.
+                    root_prefix_parts = root_real.parts
+                    raw_parent_parts = tgt.parts
+                    if not _is_within(Path(os.path.normpath(str(tgt))), root_real):
+                        # Check if macOS symlinked prefix (e.g. /var -> /private/var) still escapes on '..'.
+                        return "escape"
+                    if raw_parent_parts[:len(root_prefix_parts)] == root_prefix_parts:
+                        cur = root_real
+                        pending = list(raw_parent_parts[len(root_prefix_parts):]) + pending
+                    else:
+                        return "escape"
+            else:
+                pending = list(Path(raw_target).parts) + pending
+            continue
+        cur = cand
+        if not _is_within(cur, root_real):
+            return "escape"
+
+    return "ok" if _is_within(cur, root_real) else "escape"
+
+
+def _symlink_path_status(base_dir: Path, raw_rel: str, repo_root: Path) -> str:
+    """Returns 'ok', 'escape', or 'loop' across every intermediate prefix component."""
+    root_real = _safe_resolve(repo_root)
+    cur = _safe_resolve(base_dir)
+    if root_real is None or cur is None:
+        return "loop"
+    if not _is_within(cur, root_real):
+        return "escape"
+    for part in Path(raw_rel).parts:
+        if part in ("", "."):
+            continue
+        if part == "..":
+            nxt = cur.parent
+            if not _is_within(nxt, root_real):
+                return "escape"
+            cur = nxt
+            continue
+        cand = cur / part
+        st = _symlink_hop_status(cand, root_real)
+        if st != "ok":
+            return st
+        resolved = _safe_resolve(cand)
+        if resolved is None:
+            return "loop"
+        if not _is_within(resolved, root_real):
+            return "escape"
+        cur = resolved
+    return "ok"
+
+
+def _find_skill_files(plugin_dir: Path) -> dict[str, Path]:
+    found: dict[str, Path] = {}
+    sdir = plugin_dir / "skills"
+    if not sdir.is_dir():
+        return found
+    for sm in sorted(sdir.rglob("SKILL.md")):
+        if sm.is_file() and os.access(sm, os.R_OK):
+            found[sm.parent.name] = sm
+    return found
+
+
+def _skill_explicit_only(skill_file: Path, harness: str) -> bool:
+    if harness == "codex":
+        oy = skill_file.parent / "agents/openai.yaml"
+        if oy.is_file():
+            try:
+                return bool(re.search(r"^\s*allow_implicit_invocation\s*:\s*false\b", oy.read_text(encoding="utf-8", errors="ignore"), re.M))
+            except OSError:
+                return False
+        return False
+    try:
+        lines = skill_file.read_text(encoding="utf-8", errors="ignore").splitlines()
+    except OSError:
+        return False
+    if not lines or lines[0].strip() != "---":
+        return False
     for ln in lines[1:40]:
-        if ln.strip() == "---": break
-        if re.match(r"^\s*disable-model-invocation\s*:\s*true\b", ln): return True
+        if ln.strip() == "---":
+            break
+        if re.match(r"^\s*disable-model-invocation\s*:\s*true\b", ln):
+            return True
     return False
 
-def _pi_has_subagents(repo: Path, home: Path) -> bool:
-    pi_agent = Path(os.environ.get("PI_AGENT_DIR") or home / ".pi/agent")
-    for cfg_p in (repo / ".pi/settings.json", pi_agent / "settings.json"):
-        doc = _read_json(cfg_p)
-        pkgs = doc.get("packages") if isinstance(doc, dict) and isinstance(doc.get("packages"), list) else []
-        if any(isinstance(p, str) and "@tintinweb/pi-subagents" in p for p in pkgs): return True
-    return False
 
-def _harness_capabilities(repo: Path, lock_doc: dict[str, object], pi_mod, home: Path) -> tuple[list[dict[str, object]], list[dict[str, object]]]:
-    harnesses_doc = lock_doc.get("harnesses")
-    if not isinstance(harnesses_doc, dict) or not harnesses_doc: return [], []
-    cli_map = {"claude-code": "claude", "pi": "pi", "omp": "omp", "cursor": "cursor", "codex": "codex", "opencode": "opencode"}
-    caps: list[dict[str, object]] = []; diags: list[dict[str, object]] = []
-    for h in sorted(harnesses_doc):
-        if h not in pi_mod.HARNESS_SPECS: continue
-        spec = pi_mod.HARNESS_SPECS[h]
-        recs = harnesses_doc[h].get("records") if isinstance(harnesses_doc[h], dict) else []
-        sdir = spec["skills_dir"] + "/"
-        skill_recs = [p for p in (recs or []) if isinstance(p, str) and p.startswith(sdir)]
-        cli_ok = bool(shutil.which(cli_map[h]) or (h == "cursor" and Path("/Applications/Cursor.app").is_dir()))
-        sub_ok = False if h == "opencode" else (_pi_has_subagents(repo, home) if h == "pi" else True)
-        existing_skills = [rel for rel in skill_recs if (repo / rel / "SKILL.md").is_file()]
-        exp_n = sum(1 for rel in existing_skills if _skill_explicit_only(repo / rel, h))
-        vis_n = max(0, len(existing_skills) - exp_n)
-        caps.append({"harness": h, "cli_present": cli_ok, "native_subagents": sub_ok, "linked_skills": len(skill_recs), "catalog_visible_skills": vis_n, "explicit_only_skills": exp_n})
-        if not cli_ok:
-            diags.append({"code": "HARNESS_CLI_MISSING", "severity": "warning", "harness": h, "capability_id": None, "path": None, "status": "missing", "configured": True, "runtime_verified": False, "message": f"{h} 已登记项目入口，但本机 PATH 未检测到 {cli_map[h]} CLI", "remediation": f"安装 {cli_map[h]} 或用 uninstall 卸载不需要的宿主入口"})
-        if not sub_ok:
-            rem = f"运行 ./jstack install --scope project --harnesses pi --with-pi-recommended --repo {repo}" if h == "pi" else "OpenCode 2 无项目级子代理投影，flow:verify 将降级为 direct 验收并如实披露"
-            diags.append({"code": "HARNESS_DIRECT_VERIFY_ONLY", "severity": "info", "harness": h, "capability_id": None, "path": None, "status": "degraded", "configured": True, "runtime_verified": False, "message": f"{h} 当前缺少原生子代理委派能力，flow:verify 将降级为 direct 验收", "remediation": rem})
-        if exp_n > 0:
-            diags.append({"code": "HARNESS_EXPLICIT_ONLY_SKILLS", "severity": "info", "harness": h, "capability_id": None, "path": spec["skills_dir"], "status": "ok", "configured": True, "runtime_verified": False, "message": f"{h} 链接了 {len(skill_recs)} 个精选技能（{vis_n} 个自动目录可见，{exp_n} 个为显式调用/按路径直读）", "remediation": "由 route 按需通过 .jstack/vendor/plugins/<plugin>/skills/ 直接读取正文"})
-    return caps, diags
+# ---- Mode 1: --repo <dir> ----
+def _extract_doc_targets(text: str, *, allow_at_include: bool) -> list[tuple[int, str]]:
+    targets: list[tuple[int, str]] = []
+    in_fence: tuple[str, int] | None = None
+    for lineno, line in enumerate(text.splitlines(), 1):
+        mf = FENCE_RE.match(line)
+        if mf:
+            tok = mf.group(1)
+            if in_fence is None:
+                in_fence = (tok[0], len(tok))
+            elif tok[0] == in_fence[0] and len(tok) >= in_fence[1] and not line[mf.end():].strip():
+                in_fence = None
+            continue
+        if in_fence is not None:
+            continue
+        clean = INLINE_CODE_RE.sub("", line)
+        found_on_line = False
+        for m in INLINE_LINK_RE.finditer(clean):
+            tgt = (m.group(1) or m.group(2) or "").strip()
+            if tgt:
+                targets.append((lineno, tgt))
+                found_on_line = True
+        if not found_on_line:
+            mr = REF_LINK_RE.match(clean)
+            if mr:
+                targets.append((lineno, mr.group(1).strip()))
+        if allow_at_include:
+            ma = AT_INCLUDE_RE.match(clean.strip())
+            if ma:
+                inc = ma.group(1).strip()
+                if inc.endswith((".md", ".mdc")) or "/" in inc:
+                    targets.append((lineno, inc))
+    return targets
 
-def _probe_mcp_stdio(command: str, args: list[str], cwd: Path) -> tuple[bool, float, str]:
+
+def check_repo(repo_arg: str) -> tuple[int, dict[str, Any]]:
     t0 = time.monotonic()
-    req = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "jstack-doctor", "version": "4.0.0"}}}) + "\n"
-    try: proc = subprocess.Popen([command, *args], cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-    except OSError as exc: return False, round((time.monotonic() - t0) * 1000, 2), f"无法启动 MCP 服务：{exc}"
-    try: out, err = proc.communicate(input=req, timeout=5)
-    except subprocess.TimeoutExpired:
-        proc.kill(); proc.communicate(); return False, round((time.monotonic() - t0) * 1000, 2), "MCP stdio initialize 握手超时（5s）"
-    ms = round((time.monotonic() - t0) * 1000, 2)
-    line = next((ln.strip() for ln in out.splitlines() if ln.strip()), "")
-    if not line: return False, ms, f"MCP 服务无响应（exit={proc.returncode}）：{err.strip()}"
-    try: resp = json.loads(line)
-    except ValueError as exc: return False, ms, f"MCP 响应非合法 JSON-RPC：{exc}"
-    if not isinstance(resp, dict) or "result" not in resp: return False, ms, f"MCP initialize 返回错误或缺少 result：{resp}"
-    return True, ms, "MCP stdio initialize 握手成功"
+    raw_dir = Path(repo_arg)
+    if not raw_dir.is_dir():
+        return 1, {
+            "schema_version": "3.0",
+            "mode": "repo",
+            "ok": False,
+            "repo": repo_arg,
+            "status": "invalid_repo",
+            "label": "目录不存在",
+            "diagnostics": [{"code": "REPO_NOT_FOUND", "severity": "error", "file": None, "line": None, "target": repo_arg, "message": f"--repo 指向的目录不存在：{repo_arg}"}],
+            "timing_ms": round((time.monotonic() - t0) * 1000, 2),
+        }
+
+    repo_root = raw_dir.resolve()
+    entry_path = repo_root / "AGENTS.md"
+    diagnostics: list[dict[str, Any]] = []
+
+    if entry_path.is_symlink():
+        hop = _symlink_hop_status(entry_path, repo_root)
+        if hop == "escape":
+            diagnostics.append({"code": "ENTRY_ESCAPES_REPO", "severity": "error", "file": "AGENTS.md", "line": None, "target": os.readlink(entry_path), "message": "根入口 AGENTS.md 是越出仓库根目录的符号链接"})
+            return 1, {"schema_version": "3.0", "mode": "repo", "ok": False, "repo": str(repo_root), "status": "broken_entry", "label": "入口损坏", "entry": "AGENTS.md", "checked_files": [], "checked_links": 0, "external_links_skipped": 0, "diagnostics": diagnostics, "timing_ms": round((time.monotonic() - t0) * 1000, 2)}
+        if hop == "loop" or not entry_path.is_file() or not os.access(entry_path, os.R_OK):
+            diagnostics.append({"code": "BROKEN_ENTRY", "severity": "error", "file": "AGENTS.md", "line": None, "target": os.readlink(entry_path), "message": "根入口 AGENTS.md 符号链接失效、循环或不可读"})
+            return 1, {"schema_version": "3.0", "mode": "repo", "ok": False, "repo": str(repo_root), "status": "broken_entry", "label": "入口损坏", "entry": "AGENTS.md", "checked_files": [], "checked_links": 0, "external_links_skipped": 0, "diagnostics": diagnostics, "timing_ms": round((time.monotonic() - t0) * 1000, 2)}
+    elif not entry_path.exists():
+        return 0, {
+            "schema_version": "3.0",
+            "mode": "repo",
+            "ok": True,
+            "repo": str(repo_root),
+            "status": "not_adopted",
+            "label": "未采用",
+            "entry": None,
+            "checked_files": [],
+            "checked_links": 0,
+            "external_links_skipped": 0,
+            "diagnostics": [],
+            "timing_ms": round((time.monotonic() - t0) * 1000, 2),
+        }
+    elif not entry_path.is_file() or not os.access(entry_path, os.R_OK):
+        diagnostics.append({"code": "BROKEN_ENTRY", "severity": "error", "file": "AGENTS.md", "line": None, "target": "AGENTS.md", "message": "根入口 AGENTS.md 不是可读的普通文件"})
+        return 1, {"schema_version": "3.0", "mode": "repo", "ok": False, "repo": str(repo_root), "status": "broken_entry", "label": "入口损坏", "entry": "AGENTS.md", "checked_files": [], "checked_links": 0, "external_links_skipped": 0, "diagnostics": diagnostics, "timing_ms": round((time.monotonic() - t0) * 1000, 2)}
+
+    queue: list[Path] = [entry_path]
+    claude_md = repo_root / "CLAUDE.md"
+    if claude_md.exists() or claude_md.is_symlink():
+        queue.append(claude_md)
+    cursor_rules = repo_root / ".cursor/rules"
+    if cursor_rules.is_symlink():
+        hop = _symlink_hop_status(cursor_rules, repo_root)
+        if hop == "escape":
+            diagnostics.append({"code": "LINK_ESCAPES_REPO", "severity": "error", "file": ".cursor/rules", "line": None, "target": os.readlink(cursor_rules), "message": ".cursor/rules 符号链接越出仓库根目录"})
+        elif hop == "loop" or not cursor_rules.is_dir():
+            diagnostics.append({"code": "BROKEN_REPO_LINK", "severity": "error", "file": ".cursor/rules", "line": None, "target": os.readlink(cursor_rules), "message": ".cursor/rules 符号链接失效或循环"})
+    elif cursor_rules.is_dir():
+        for rp in sorted(cursor_rules.iterdir()):
+            if rp.suffix.lower() in (".md", ".mdc") and (rp.is_file() or rp.is_symlink()):
+                queue.append(rp)
+
+    visited: set[Path] = set()
+    checked_files: list[str] = []
+    checked_links = 0
+    external_skipped = 0
+
+    while queue:
+        cur = queue.pop(0)
+        cur_rel = cur.relative_to(repo_root).as_posix() if _is_within(cur, repo_root) else str(cur)
+        hop = _symlink_hop_status(cur, repo_root)
+        if hop == "escape":
+            diagnostics.append({"code": "LINK_ESCAPES_REPO", "severity": "error", "file": cur_rel, "line": None, "target": cur_rel, "message": f"入口或规则文件越出仓库根目录：{cur_rel}"})
+            continue
+        resolved = _safe_resolve(cur)
+        if hop == "loop" or resolved is None:
+            diagnostics.append({"code": "BROKEN_REPO_LINK", "severity": "error", "file": cur_rel, "line": None, "target": cur_rel, "message": f"入口或规则文件存在符号链接循环：{cur_rel}"})
+            continue
+        if not _is_within(resolved, repo_root):
+            diagnostics.append({"code": "LINK_ESCAPES_REPO", "severity": "error", "file": cur_rel, "line": None, "target": cur_rel, "message": f"入口或规则文件越出仓库根目录：{cur_rel}"})
+            continue
+        if resolved in visited:
+            continue
+        if not cur.is_file() or not os.access(cur, os.R_OK):
+            diagnostics.append({"code": "BROKEN_REPO_LINK", "severity": "error", "file": cur_rel, "line": None, "target": cur_rel, "message": f"入口或规则文件不可读：{cur_rel}"})
+            continue
+        visited.add(resolved)
+        checked_files.append(resolved.relative_to(repo_root).as_posix())
+        try:
+            content = cur.read_text(encoding="utf-8", errors="replace")
+        except OSError as exc:
+            diagnostics.append({"code": "BROKEN_REPO_LINK", "severity": "error", "file": cur_rel, "line": None, "target": cur_rel, "message": f"读取失败：{exc}"})
+            continue
+
+        allow_at = cur.name == "CLAUDE.md" and cur.parent == repo_root
+        for lineno, raw_target in _extract_doc_targets(content, allow_at_include=allow_at):
+            if raw_target.startswith("#"):
+                continue
+            ms = SCHEME_RE.match(raw_target)
+            if ms:
+                scheme = ms.group(1).lower()
+                if scheme in EXTERNAL_SCHEMES:
+                    external_skipped += 1
+                    continue
+                if scheme == "file":
+                    diagnostics.append({"code": "LINK_ESCAPES_REPO", "severity": "error", "file": cur_rel, "line": lineno, "target": raw_target, "message": f"禁止在仓内文档中使用 file:// 链接：{raw_target}"})
+                    continue
+                external_skipped += 1
+                continue
+
+            path_part = unquote(raw_target.split("#", 1)[0].split("?", 1)[0])
+            if not path_part:
+                continue
+            checked_links += 1
+            if Path(path_part).is_absolute():
+                diagnostics.append({"code": "LINK_ESCAPES_REPO", "severity": "error", "file": cur_rel, "line": lineno, "target": raw_target, "message": f"绝对路径链接越出仓内相对链接范围：{raw_target}"})
+                continue
+
+            pstatus = _symlink_path_status(resolved.parent, path_part, repo_root)
+            if pstatus == "escape":
+                diagnostics.append({"code": "LINK_ESCAPES_REPO", "severity": "error", "file": cur_rel, "line": lineno, "target": raw_target, "message": f"相对链接越出仓库根目录：{raw_target}"})
+                continue
+            if pstatus == "loop":
+                diagnostics.append({"code": "BROKEN_REPO_LINK", "severity": "error", "file": cur_rel, "line": lineno, "target": raw_target, "message": f"相对链接存在符号链接循环：{raw_target}"})
+                continue
+
+            cand = resolved.parent / path_part
+            if not cand.exists() or not (cand.is_file() or cand.is_dir()) or not os.access(cand, os.R_OK):
+                diagnostics.append({"code": "BROKEN_REPO_LINK", "severity": "error", "file": cur_rel, "line": lineno, "target": raw_target, "message": f"仓内链接目标不存在或不可读：{raw_target}"})
+                continue
+
+            cand_resolved = _safe_resolve(cand)
+            if cand_resolved is None:
+                diagnostics.append({"code": "BROKEN_REPO_LINK", "severity": "error", "file": cur_rel, "line": lineno, "target": raw_target, "message": f"仓内链接存在符号链接循环：{raw_target}"})
+                continue
+            if cand_resolved.is_file() and cand_resolved.suffix.lower() in (".md", ".mdc") and cand_resolved not in visited:
+                queue.append(cand_resolved)
+
+    ok = not any(d["severity"] == "error" for d in diagnostics)
+    return (0 if ok else 1), {
+        "schema_version": "3.0",
+        "mode": "repo",
+        "ok": ok,
+        "repo": str(repo_root),
+        "status": "adopted_ok" if ok else "broken_links",
+        "label": "自足入口正常" if ok else "存在断链或越界链接",
+        "entry": "AGENTS.md",
+        "checked_files": checked_files,
+        "checked_links": checked_links,
+        "external_links_skipped": external_skipped,
+        "diagnostics": diagnostics,
+        "timing_ms": round((time.monotonic() - t0) * 1000, 2),
+    }
+
+
+# ---- Mode 2: --harness <harness> ----
+def _add_personal_skill_conflicts(dirs: list[tuple[str, Path]], plugin: str, sources: list[dict[str, Any]], harness: str) -> None:
+    core = set(PLUGIN_CORE_SKILLS[plugin])
+    seen_paths: set[Path] = set()
+    for label, base in dirs:
+        if not base.is_dir():
+            continue
+        for entry in sorted(base.iterdir()):
+            if entry.name not in core:
+                continue
+            sm = entry / "SKILL.md"
+            rp = _safe_resolve(entry) or entry
+            if rp in seen_paths:
+                continue
+            seen_paths.add(rp)
+            readable = sm.is_file() and os.access(sm, os.R_OK)
+            sources.append({
+                "source": f"{label}:{entry.name}",
+                "path": str(entry),
+                "version": "unknown",
+                "active": readable,
+                "readable": readable,
+                "kind": "personal-skill",
+                "skill_name": entry.name,
+                "competing": True,
+                "skills_readable": 1 if readable else 0,
+                "catalog_visible_skills": 0 if (not readable or _skill_explicit_only(sm, harness)) else 1,
+                "explicit_only_skills": 1 if (readable and _skill_explicit_only(sm, harness)) else 0,
+                "missing_core_skills": [],
+                "reason": "" if readable else "技能目录存在但 SKILL.md 不可读",
+            })
+
+
+def _inspect_plugin_dir_source(plugin: str, source: str, pdir: Path, *, harness: str, active: bool, version_hint: str = "", reason: str = "", external_symlink_error: bool = False) -> dict[str, Any]:
+    ver = version_hint or _manifest_version(pdir) or "unknown"
+    if external_symlink_error:
+        return {
+            "source": source,
+            "path": str(pdir),
+            "version": ver,
+            "active": False,
+            "readable": False,
+            "kind": "plugin",
+            "competing": False,
+            "skills_readable": 0,
+            "catalog_visible_skills": 0,
+            "explicit_only_skills": 0,
+            "missing_core_skills": list(PLUGIN_CORE_SKILLS[plugin]),
+            "reason": reason or "外部符号链接被宿主本地加载器拒绝",
+        }
+    skill_map = _find_skill_files(pdir) if pdir.is_dir() else {}
+    missing_core = [s for s in PLUGIN_CORE_SKILLS[plugin] if s not in skill_map]
+    vis = sum(1 for sm in skill_map.values() if not _skill_explicit_only(sm, harness))
+    exp = len(skill_map) - vis
+    readable = bool(pdir.is_dir() and not missing_core)
+    if not readable and not reason:
+        reason = f"缺少可读核心技能：{', '.join(missing_core)}" if pdir.is_dir() else "安装路径不存在"
+    return {
+        "source": source,
+        "path": str(pdir),
+        "version": ver,
+        "active": active and readable,
+        "readable": readable,
+        "kind": "plugin",
+        "competing": True,
+        "skills_readable": len(skill_map),
+        "catalog_visible_skills": vis,
+        "explicit_only_skills": exp,
+        "missing_core_skills": missing_core,
+        "reason": reason,
+    }
+
+
+def _collect_claude_sources(home: Path) -> tuple[bool, dict[str, Any], dict[str, list[dict[str, Any]]]]:
+    cfg_dir = Path(os.environ.get("CLAUDE_CONFIG_DIR") or home / ".claude")
+    cli_ok = bool(shutil.which("claude"))
+    sources: dict[str, list[dict[str, Any]]] = {p: [] for p in PLUGINS}
+    settings = _read_json(cfg_dir / "settings.json")
+    enabled_map = settings.get("enabledPlugins", {}) if isinstance(settings, dict) and isinstance(settings.get("enabledPlugins"), dict) else {}
+
+    seen_ids: dict[tuple[str, str, str], dict[str, Any]] = {}
+    inst = _read_json(cfg_dir / "plugins/installed_plugins.json")
+    if isinstance(inst, dict) and isinstance(inst.get("plugins"), dict):
+        for pid, items in inst["plugins"].items():
+            name, _, mp = str(pid).partition("@")
+            target_p = "spec" if name == "mattpocock-skills" else name
+            if target_p not in sources:
+                continue
+            for it in items if isinstance(items, list) else []:
+                if not isinstance(it, dict) or it.get("scope") != "user":
+                    continue
+                ip = Path(str(it.get("installPath") or ""))
+                rp = str(_safe_resolve(ip) or ip)
+                ver = str(it.get("version") or "")
+                disabled = enabled_map.get(str(pid)) is False
+                key = (target_p, str(pid), rp)
+                entry = _inspect_plugin_dir_source(
+                    target_p, f"plugin:{pid}", ip, harness="claude-code",
+                    active=not disabled, version_hint=ver,
+                    reason="已在 settings.json 中禁用" if disabled else "",
+                )
+                seen_ids[key] = entry
+                sources[target_p].append(entry)
+
+    if cli_ok:
+        try:
+            proc = subprocess.run(["claude", "plugin", "list", "--json"], env={**os.environ, "CLAUDE_CONFIG_DIR": str(cfg_dir)}, text=True, capture_output=True, check=False, timeout=15)
+            items = _read_json_text(proc.stdout) if proc.returncode == 0 else None
+        except (OSError, subprocess.SubprocessError):
+            items = None
+        for it in items if isinstance(items, list) else []:
+            if not isinstance(it, dict) or it.get("scope") != "user":
+                continue
+            pid = str(it.get("id") or "")
+            name, _, _ = pid.partition("@")
+            target_p = "spec" if name == "mattpocock-skills" else name
+            if target_p not in sources:
+                continue
+            ip = Path(str(it.get("installPath") or ""))
+            rp = str(_safe_resolve(ip) or ip)
+            key = (target_p, pid, rp)
+            disabled = enabled_map.get(pid) is False or it.get("enabled") is False
+            if key in seen_ids:
+                if disabled:
+                    seen_ids[key]["active"] = False
+                    seen_ids[key]["reason"] = seen_ids[key]["reason"] or "已在 CLI 列表中禁用"
+                continue
+            entry = _inspect_plugin_dir_source(
+                target_p, f"plugin:{pid}", ip, harness="claude-code",
+                active=not disabled, version_hint=str(it.get("version") or ""),
+                reason="已禁用" if disabled else "",
+            )
+            seen_ids[key] = entry
+            sources[target_p].append(entry)
+
+    for p in PLUGINS:
+        _add_personal_skill_conflicts([("user-skills", cfg_dir / "skills")], p, sources[p], "claude-code")
+
+    delegation = {"status": "supported", "label": "宿主支持原生子代理（本次运行未验证）", "runtime_verified": False}
+    return cli_ok, delegation, sources
+
+
+def _collect_pi_sources(home: Path) -> tuple[bool, dict[str, Any], dict[str, list[dict[str, Any]]]]:
+    agent_val = os.environ.get("PI_CODING_AGENT_DIR") or os.environ.get("PI_AGENT_DIR")
+    agent_dir = Path(agent_val) if agent_val else home / ".pi/agent"
+    cli_ok = bool(shutil.which("pi"))
+    sources: dict[str, list[dict[str, Any]]] = {p: [] for p in PLUGINS}
+    cfg = _read_json(agent_dir / "settings.json")
+    pkgs = cfg.get("packages", []) if isinstance(cfg, dict) and isinstance(cfg.get("packages"), list) else []
+    has_subagents = any(isinstance(x, str) and "@tintinweb/pi-subagents" in x for x in pkgs)
+
+    seen_dirs: set[Path] = set()
+    for entry in pkgs:
+        if not isinstance(entry, str) or not entry or entry.startswith(("npm:", "git:", "http://", "https://", "ssh://")):
+            continue
+        cand = Path(entry) if Path(entry).is_absolute() else (agent_dir / entry)
+        rp = _safe_resolve(cand) or cand
+        pkg_json = _read_json(cand / "package.json") if cand.is_dir() else None
+        pkg_name = str(pkg_json.get("name") or "") if isinstance(pkg_json, dict) else ""
+        if pkg_name in ("jstack-flow", "jstack-spec", "jstack-pstack"):
+            plugin = pkg_name.split("-", 1)[1]
+            seen_dirs.add(rp)
+            sources[plugin].append(_inspect_plugin_dir_source(plugin, f"pi-package:{entry}", cand, harness="pi", active=True))
+        elif pkg_name == "jstack" and cand.is_dir():
+            seen_dirs.add(rp)
+            for plugin in PLUGINS:
+                pdir = cand / "plugins" / plugin
+                if pdir.is_dir():
+                    sources[plugin].append(_inspect_plugin_dir_source(plugin, f"pi-monorepo:{entry}", pdir, harness="pi", active=True))
+        elif cand.parent.name == "jstack" and cand.name in PLUGINS:
+            seen_dirs.add(rp)
+            sources[cand.name].append(_inspect_plugin_dir_source(cand.name, f"pi-package:{entry}", cand, harness="pi", active=True, reason="路径已登记在 settings.json 但目录无效或缺少 manifest" if not cand.is_dir() else ""))
+
+    for plugin in PLUGINS:
+        cand = agent_dir / "jstack" / plugin
+        if (cand.is_dir() or cand.is_symlink()) and (_safe_resolve(cand) or cand) not in seen_dirs:
+            sources[plugin].append(_inspect_plugin_dir_source(plugin, "pi-disk:unregistered", cand, harness="pi", active=False, reason="磁盘可读但未在 settings.json 的 packages 中登记"))
+
+    mono_npm = agent_dir / "npm/node_modules/jstack"
+    if mono_npm.is_dir() and (_safe_resolve(mono_npm) or mono_npm) not in seen_dirs:
+        for plugin in PLUGINS:
+            pdir = mono_npm / "plugins" / plugin
+            if pdir.is_dir():
+                sources[plugin].append(_inspect_plugin_dir_source(plugin, "pi-npm:jstack", pdir, harness="pi", active=True))
+
+    for p in PLUGINS:
+        _add_personal_skill_conflicts([("pi-skills", agent_dir / "skills"), ("agents-skills", home / ".agents/skills")], p, sources[p], "pi")
+
+    delegation = (
+        {"status": "configured", "label": "已配置 @tintinweb/pi-subagents（本次运行未验证）", "runtime_verified": False}
+        if has_subagents
+        else {"status": "direct_only", "label": "未检测到 @tintinweb/pi-subagents（仅 direct 验证）", "runtime_verified": False}
+    )
+    return cli_ok, delegation, sources
+
+
+def _collect_omp_sources(home: Path) -> tuple[bool, dict[str, Any], dict[str, list[dict[str, Any]]]]:
+    pdir = Path(os.environ.get("OMP_PLUGINS_DIR") or home / ".omp/plugins")
+    cli_ok = bool(shutil.which("omp"))
+    sources: dict[str, list[dict[str, Any]]] = {p: [] for p in PLUGINS}
+    seen_paths: set[Path] = set()
+
+    if cli_ok:
+        try:
+            proc = subprocess.run(["omp", "plugin", "list", "--json"], env={**os.environ, "OMP_PLUGINS_DIR": str(pdir)}, text=True, capture_output=True, check=False, timeout=15)
+            data = _read_json_text(proc.stdout) if proc.returncode == 0 else None
+        except (OSError, subprocess.SubprocessError):
+            data = None
+        if isinstance(data, list) and len(data) == 1 and isinstance(data[0], dict):
+            data = data[0]
+        if isinstance(data, dict) and isinstance(data.get("marketplace"), list):
+            for it in data["marketplace"]:
+                if not isinstance(it, dict):
+                    continue
+                pid = str(it.get("id") or "")
+                name, _, _ = pid.partition("@")
+                target_p = "spec" if name == "mattpocock-skills" else name
+                if target_p not in sources:
+                    continue
+                entries = it.get("entries") if isinstance(it.get("entries"), list) else [it]
+                for e in entries:
+                    if not isinstance(e, dict) or e.get("scope") != "user":
+                        continue
+                    ip = Path(str(e.get("installPath") or ""))
+                    seen_paths.add(_safe_resolve(ip) or ip)
+                    sources[target_p].append(_inspect_plugin_dir_source(target_p, f"omp-plugin:{pid}", ip, harness="omp", active=True, version_hint=str(e.get("version") or "")))
+
+    cache_root = pdir / "cache/plugins"
+    if cache_root.is_dir():
+        for entry in sorted(cache_root.iterdir()):
+            if not entry.is_dir() or "___" not in entry.name:
+                continue
+            parts = entry.name.split("___")
+            if len(parts) < 3:
+                continue
+            mp, name, ver = parts[0], parts[1], parts[-1]
+            target_p = "spec" if name == "mattpocock-skills" else name
+            er = _safe_resolve(entry) or entry
+            if target_p not in sources or er in seen_paths:
+                continue
+            seen_paths.add(er)
+            sources[target_p].append(_inspect_plugin_dir_source(target_p, f"omp-cache:{mp}/{name}", entry, harness="omp", active=True, version_hint=ver))
+
+    for p in PLUGINS:
+        _add_personal_skill_conflicts([("omp-skills", home / ".omp/agent/skills"), ("agents-skills", home / ".agents/skills")], p, sources[p], "omp")
+
+    delegation = {"status": "supported", "label": "宿主支持子代理（OMP 属尽力而为，本次运行未验证）", "runtime_verified": False}
+    return cli_ok, delegation, sources
+
+
+def _has_escaping_inner_symlink(plugin_dir: Path, boundary: Path) -> str | None:
+    for dp, dirs, files in os.walk(plugin_dir, followlinks=False):
+        cur = Path(dp)
+        for name in dirs + files:
+            p = cur / name
+            if p.is_symlink():
+                hop = _symlink_hop_status(p, boundary)
+                if hop != "ok":
+                    return p.relative_to(plugin_dir).as_posix()
+    return None
+
+
+def _collect_cursor_sources(home: Path) -> tuple[bool, dict[str, Any], dict[str, list[dict[str, Any]]]]:
+    if env_dir := os.environ.get("CURSOR_PLUGINS_DIR"):
+        pdir = Path(env_dir)
+        cursor_home = pdir.parent
+    else:
+        cursor_home = Path(os.environ.get("CURSOR_HOME") or home / ".cursor")
+        pdir = cursor_home / "plugins"
+    cli_ok = bool(shutil.which("cursor") or Path("/Applications/Cursor.app").is_dir())
+    sources: dict[str, list[dict[str, Any]]] = {p: [] for p in PLUGINS}
+    local_dir = pdir / "local"
+    local_root = _safe_resolve(local_dir) or local_dir
+
+    for p in PLUGINS:
+        cand = local_dir / p
+        if cand.is_symlink():
+            if _symlink_hop_status(cand, local_root) != "ok":
+                sources[p].append(_inspect_plugin_dir_source(p, "cursor-local:symlink", cand, harness="cursor", active=False, external_symlink_error=True))
+            else:
+                sources[p].append(_inspect_plugin_dir_source(p, "cursor-local", cand, harness="cursor", active=True))
+        elif cand.is_dir():
+            cand_root = _safe_resolve(cand) or cand
+            bad_sym = _has_escaping_inner_symlink(cand_root, cand_root)
+            if bad_sym is not None:
+                sources[p].append(_inspect_plugin_dir_source(p, "cursor-local:inner-symlink", cand, harness="cursor", active=False, external_symlink_error=True, reason=f"插件内部符号链接越出目录边界：{bad_sym}"))
+            elif not (cand / ".cursor-plugin/plugin.json").is_file():
+                sources[p].append(_inspect_plugin_dir_source(p, "cursor-local", cand, harness="cursor", active=False, reason="缺少 .cursor-plugin/plugin.json，Cursor 本地加载器无法发现"))
+            else:
+                sources[p].append(_inspect_plugin_dir_source(p, "cursor-local", cand, harness="cursor", active=True))
+        _add_personal_skill_conflicts([("cursor-skills", cursor_home / "skills"), ("agents-skills", home / ".agents/skills")], p, sources[p], "cursor")
+
+    delegation = {"status": "supported", "label": "宿主支持子代理（本次运行未验证）", "runtime_verified": False}
+    return cli_ok, delegation, sources
+
+
+def _collect_codex_sources(home: Path) -> tuple[bool, dict[str, Any], dict[str, list[dict[str, Any]]]]:
+    codex_home = Path(os.environ.get("CODEX_HOME") or home / ".codex")
+    cli_ok = bool(shutil.which("codex"))
+    sources: dict[str, list[dict[str, Any]]] = {p: [] for p in PLUGINS}
+    reg_active: dict[str, bool] = {}
+
+    if cli_ok and codex_home.is_dir():
+        try:
+            proc = subprocess.run(["codex", "plugin", "list", "--json"], env={**os.environ, "CODEX_HOME": str(codex_home)}, text=True, capture_output=True, check=False, timeout=15)
+            data = _read_json_text(proc.stdout) if proc.returncode == 0 else None
+        except (OSError, subprocess.SubprocessError):
+            data = None
+        if isinstance(data, dict) and isinstance(data.get("installed"), list):
+            for it in data["installed"]:
+                if not isinstance(it, dict):
+                    continue
+                pid = str(it.get("pluginId") or "")
+                name, _, mp = pid.partition("@")
+                target_p = "spec" if name == "mattpocock-skills" else name
+                if target_p not in sources:
+                    continue
+                reg_active[f"{mp}/{name}"] = it.get("enabled") is not False and it.get("installed") is not False
+
+    cache_root = codex_home / "plugins/cache"
+    if cache_root.is_dir():
+        for mp_dir in sorted(cache_root.iterdir()):
+            if not mp_dir.is_dir():
+                continue
+            for p_dir in sorted(mp_dir.iterdir()):
+                if not p_dir.is_dir():
+                    continue
+                target_p = "spec" if p_dir.name == "mattpocock-skills" else p_dir.name
+                if target_p not in sources:
+                    continue
+                key = f"{mp_dir.name}/{p_dir.name}"
+                for v_dir in sorted(p_dir.iterdir()):
+                    if not v_dir.is_dir() and not v_dir.is_symlink():
+                        continue
+                    active = reg_active.get(key, True)
+                    reason = "已在 Codex 配置中禁用" if not active else ""
+                    sources[target_p].append(_inspect_plugin_dir_source(target_p, f"codex-cache:{mp_dir.name}/{p_dir.name}", v_dir, harness="codex", active=active, reason=reason))
+
+    for p in PLUGINS:
+        _add_personal_skill_conflicts([("codex-skills", codex_home / "skills"), ("agents-skills", home / ".agents/skills")], p, sources[p], "codex")
+
+    delegation = {"status": "unknown", "label": "仅验证目录发现，模型与委派运行未验证", "runtime_verified": False}
+    return cli_ok, delegation, sources
+
+
+def check_harness(harness: str) -> tuple[int, dict[str, Any]]:
+    t0 = time.monotonic()
+    if harness == "opencode":
+        return 1, {
+            "schema_version": "3.0",
+            "mode": "harness",
+            "ok": False,
+            "harness": harness,
+            "status": "unsupported",
+            "cli_present": bool(shutil.which("opencode")),
+            "delegation": {"status": "unsupported", "label": "OpenCode 2 无 JStack 个人插件安装", "runtime_verified": False},
+            "plugins": {},
+            "diagnostics": [{"code": "HARNESS_UNSUPPORTED", "severity": "error", "plugin": None, "message": "opencode 不支持 JStack 个人插件安装；项目侧请直接维护根 AGENTS.md（详见 docs/harness.md）"}],
+            "timing_ms": round((time.monotonic() - t0) * 1000, 2),
+        }
+    if harness not in SUPPORTED_HARNESSES:
+        return 1, {
+            "schema_version": "3.0",
+            "mode": "harness",
+            "ok": False,
+            "harness": harness,
+            "status": "unknown_harness",
+            "diagnostics": [{"code": "UNKNOWN_HARNESS", "severity": "error", "plugin": None, "message": f"未知宿主：{harness}（可选：{', '.join(SUPPORTED_HARNESSES)}）"}],
+            "timing_ms": round((time.monotonic() - t0) * 1000, 2),
+        }
+
+    home = Path.home()
+    collectors = {
+        "claude-code": _collect_claude_sources,
+        "pi": _collect_pi_sources,
+        "omp": _collect_omp_sources,
+        "cursor": _collect_cursor_sources,
+        "codex": _collect_codex_sources,
+    }
+    cli_ok, delegation, raw_sources = collectors[harness](home)
+    diagnostics: list[dict[str, Any]] = []
+    if not cli_ok:
+        diagnostics.append({"code": "HARNESS_CLI_MISSING", "severity": "warning", "plugin": None, "message": f"本机 PATH 未检测到 {harness} CLI"})
+
+    plugins_report: dict[str, Any] = {}
+    ok = True
+    for p in PLUGINS:
+        srcs = raw_sources[p]
+        active_srcs = [s for s in srcs if s["active"]]
+        readable_srcs = [s for s in srcs if s["readable"]]
+        broken_plugins = [s for s in srcs if s["kind"] == "plugin" and not s["readable"]]
+        active_plugins = [s for s in active_srcs if s["kind"] == "plugin"]
+        active_skills = [s for s in active_srcs if s["kind"] == "personal-skill"]
+        skill_names_by_count: dict[str, list[dict[str, Any]]] = {}
+        for s in active_skills:
+            skill_names_by_count.setdefault(s.get("skill_name", ""), []).append(s)
+        dup_skill_groups = [gs for gs in skill_names_by_count.values() if len(gs) > 1]
+        competing = (
+            (active_plugins + active_skills)
+            if (len(active_plugins) > 1 or (active_plugins and active_skills))
+            else [s for gs in dup_skill_groups for s in gs]
+        )
+        conflict = len(competing) > 1
+        all_core_covered = bool(active_plugins) or set(PLUGIN_CORE_SKILLS[p]).issubset({s.get("skill_name", "") for s in active_skills})
+
+        for bp in broken_plugins:
+            ok = False
+            diagnostics.append({"code": "PLUGIN_BROKEN", "severity": "error", "plugin": p, "message": f"{harness} 中 {p} 安装损坏：{bp['reason'] or '核心 SKILL.md 不可读'}"})
+
+        if not srcs:
+            state = "not_installed"
+            eff_ver: str | None = None
+        elif active_srcs and all_core_covered:
+            state = "discovered"
+            eff_ver = "unknown" if conflict else (active_plugins[0]["version"] if active_plugins else active_srcs[0]["version"])
+        elif readable_srcs:
+            state = "disk_readable"
+            eff_ver = "unknown" if conflict else readable_srcs[0]["version"]
+        else:
+            state = "broken"
+            eff_ver = srcs[0]["version"]
+            if not broken_plugins:
+                ok = False
+                diagnostics.append({"code": "PLUGIN_BROKEN", "severity": "error", "plugin": p, "message": f"{harness} 中 {p} 安装损坏：{srcs[0]['reason'] or '核心 SKILL.md 不可读'}"})
+
+        if conflict:
+            ok = False
+            listed = "，".join(f"{s['source']}({s['path']})" for s in competing)
+            diagnostics.append({"code": "SOURCE_CONFLICT", "severity": "error", "plugin": p, "message": f"{harness} 中 {p} 存在多来源冲突，不猜测有效版本：{listed}"})
+
+        if harness == "codex" and state == "discovered" and not conflict and active_plugins:
+            exp_n = active_plugins[0]["explicit_only_skills"]
+            vis_n = active_plugins[0]["catalog_visible_skills"]
+            if exp_n > 0:
+                diagnostics.append({"code": "EXPLICIT_ONLY_SKILLS", "severity": "info", "plugin": p, "message": f"{p} 有 {vis_n} 个目录可见技能、{exp_n} 个显式调用技能（磁盘可读）"})
+
+        plugins_report[p] = {
+            "state": state,
+            "state_label": STATE_LABELS[state],
+            "effective_version": eff_ver,
+            "effective_version_label": "未知（多来源冲突）" if conflict else (eff_ver or "—"),
+            "conflict": conflict,
+            "runtime_verification": "unverified",
+            "runtime_label": "运行未验证（未知）",
+            "sources": [
+                {
+                    "source": s["source"],
+                    "path": s["path"],
+                    "version": s["version"],
+                    "active": s["active"],
+                    "readable": s["readable"],
+                    "skills_readable": s["skills_readable"],
+                    "catalog_visible_skills": s["catalog_visible_skills"],
+                    "explicit_only_skills": s["explicit_only_skills"],
+                    "reason": s["reason"],
+                }
+                for s in srcs
+            ],
+        }
+
+    return (0 if ok else 1), {
+        "schema_version": "3.0",
+        "mode": "harness",
+        "ok": ok,
+        "harness": harness,
+        "status": "ok" if ok else "issues_found",
+        "cli_present": cli_ok,
+        "delegation": delegation,
+        "plugins": plugins_report,
+        "diagnostics": diagnostics,
+        "timing_ms": round((time.monotonic() - t0) * 1000, 2),
+    }
+
+
+def _render_human(report: dict[str, Any]) -> str:
+    if report["mode"] == "repo":
+        lines = [f"仓库入口诊断：{report['repo']} — {report['label']}"]
+        if report.get("status") == "adopted_ok":
+            lines.append(f"  已检查 {len(report['checked_files'])} 个文档，{report['checked_links']} 条仓内相对链接（跳过 {report['external_links_skipped']} 条外部链接）")
+        for d in report["diagnostics"]:
+            loc = f"{d['file']}:{d['line']}" if d.get("file") and d.get("line") else (d.get("file") or "")
+            prefix = f"  ! [{d['code']}] {loc}: " if loc else f"  ! [{d['code']}] "
+            lines.append(prefix + d["message"])
+        return "\n".join(lines)
+
+    lines = [f"个人宿主诊断：{report['harness']}（CLI {'✓' if report.get('cli_present') else '✗'}）"]
+    lines.append(f"  委派能力：{report['delegation']['label']}")
+    for p in PLUGINS:
+        info = report.get("plugins", {}).get(p)
+        if not info:
+            continue
+        lines.append(f"  - {p}: {info['state_label']} | 版本 {info['effective_version_label']} | {info['runtime_label']}")
+        for s in info["sources"]:
+            extra = f"（{s['reason']}）" if s["reason"] else ""
+            lines.append(f"      来源 {s['source']}: {s['path']} [version={s['version']}, active={s['active']}, readable={s['readable']}]{extra}")
+    for d in report["diagnostics"]:
+        lines.append(f"  ! [{d['code']}] {d['message']}")
+    return "\n".join(lines)
+
 
 def main(argv: list[str] | None = None) -> int:
-    t0 = time.monotonic(); parser = argparse.ArgumentParser(add_help=False)
-    for fl in ("--json", "--structured", "--no-fail", "--updates"): parser.add_argument(fl, action="store_true")
-    parser.add_argument("--repo"); parser.add_argument("--probe-mcp", default="")
-    args, extra = parser.parse_known_args(argv)
-    if extra: print(f"jstack: 未知参数：{extra[0]}（用法：./jstack doctor [--json] [--structured] [--probe-mcp <id>] [--no-fail] [--updates] [--repo <dir>]）", file=sys.stderr); return 1
-    if args.updates and (args.json or args.structured): print("jstack: --updates 不能与 --json 或 --structured 同时用", file=sys.stderr); return 1
-    pi_mod, cfg_mod = _load_mod("jstack_project_install", ROOT / "scripts/project-install.py"), _load_mod("jstack_flow_config", ROOT / "scripts/_legacy_config.py")
-    if args.repo is not None:
-        if not Path(args.repo).is_dir(): print(f"jstack: --repo 指向的目录不存在：{args.repo}", file=sys.stderr); return 1
-        repo: Path | None = Path(args.repo).resolve()
-    else: repo = cfg_mod.find_repo_root()
+    args = sys.argv[1:] if argv is None else argv
+    if not args:
+        print(USAGE, file=sys.stderr, end="")
+        return 1
+    if any(a in ("-h", "--help") for a in args):
+        print(USAGE, end="")
+        return 0
 
-    rows, rc, has_lock, lock_doc, lock_plugins = _collect_rows(repo), 0, False, {}, {}
-    diagnostics: list[dict[str, object]] = []; cap_entries: list[dict[str, object]] = []; harness_caps: list[dict[str, object]] = []
-    if repo is not None:
-        try: pi_mod.doctor(repo, ROOT, pi_mod.full_inventory())
-        except (pi_mod.ProjectError, OSError, KeyError, TypeError, ValueError) as exc:
-            rc = 1
-            if not args.structured: print(f"jstack: {exc}", file=sys.stderr)
-            for msg in str(exc).splitlines():
-                clean = msg.lstrip("! ").strip()
-                st = "unhydrated" if ("未水合" in clean or "CAS 缓存" in clean) else ("conflict" if "冲突" in clean else "drift")
-                diagnostics.append({"code": "INSTALL_CHECK_FAILED", "severity": "error", "harness": None, "capability_id": None, "path": None, "status": st, "configured": True, "runtime_verified": False, "message": clean, "remediation": f"运行 {shlex.quote(str(ROOT / 'jstack'))} hydrate --repo {shlex.quote(str(repo))} 或 refresh --repo {shlex.quote(str(repo))}"})
-        lock_file = repo / ".jstack/lock.json"
-        if not (repo / ".jstack").is_symlink() and not lock_file.is_symlink() and lock_file.is_file():
-            has_lock = True; loaded = _read_json(lock_file)
-            if isinstance(loaded, dict):
-                lock_doc = loaded
-                if isinstance(loaded.get("plugins"), dict): lock_plugins = loaded["plugins"]
-
-    final_rows: list[tuple[str, str, str, str, str, str, str]] = []
-    for h, scope, plugin, version, path, src, inrepo, stale in sorted(rows, key=lambda r: (r[0], r[1], r[2])):
-        if stale == 1: lock_cell = "stale"
-        elif inrepo != 1: lock_cell = "-"
-        elif not has_lock: lock_cell = "no-lock"
+    repo_arg: str | None = None
+    harness_arg: str | None = None
+    as_json = False
+    i = 0
+    while i < len(args):
+        tok = args[i]
+        flag = tok.split("=", 1)[0]
+        if flag in REMOVED_FLAGS:
+            print(f"jstack: v5 已移除参数 {flag}。\n{USAGE}", file=sys.stderr)
+            return 1
+        if tok == "--repo":
+            if i + 1 >= len(args):
+                print(f"jstack: --repo 后必须指定目录路径\n{USAGE}", file=sys.stderr)
+                return 1
+            repo_arg = args[i + 1]
+            i += 2
+        elif tok.startswith("--repo="):
+            repo_arg = tok.split("=", 1)[1]
+            i += 1
+        elif tok == "--harness":
+            if i + 1 >= len(args):
+                print(f"jstack: --harness 后必须指定宿主名称\n{USAGE}", file=sys.stderr)
+                return 1
+            harness_arg = args[i + 1]
+            i += 2
+        elif tok.startswith("--harness="):
+            harness_arg = tok.split("=", 1)[1]
+            i += 1
+        elif tok in ("--json", "--structured"):
+            as_json = True
+            i += 1
         else:
-            val = lock_plugins.get(plugin); lockver = val.get("version") if isinstance(val, dict) else val
-            lock_cell = "missing" if not isinstance(lockver, str) or not lockver else (f"drift {version}!={lockver}" if lockver != version else "ok")
-        final_rows.append((h, scope, plugin, version, path, src, lock_cell))
+            print(f"jstack: 未知参数：{tok}\n{USAGE}", file=sys.stderr)
+            return 1
 
-    drift = sum(1 for r in final_rows if r[6].split()[0] in ("drift", "missing", "stale"))
-    stale_n = sum(1 for r in final_rows if r[6] == "stale")
-    if drift: rc = 1
-    home = Path.home()
-    if repo is not None:
-        proj_harnesses = set(lock_doc.get("harnesses", {})) if isinstance(lock_doc.get("harnesses"), dict) else set()
-        user_harnesses = {r[0] for r in final_rows if r[0] != "vendor" and r[1] != "project"}
-        for h in sorted(proj_harnesses & user_harnesses):
-            diagnostics.append({"code": "DUPLICATE_USER_PROJECT_WIRING", "severity": "warning", "harness": h, "capability_id": None, "path": None, "status": "conflict", "configured": True, "runtime_verified": False, "message": f"{h} 同时存在用户级和项目级接线（不自动覆盖）", "remediation": "确认期望的作用域，必要时用 uninstall 退役多余一侧"})
-        harness_caps, h_diags = _harness_capabilities(repo, lock_doc, pi_mod, home)
-        diagnostics.extend(h_diags)
-        cap_err_msgs: set[str] = set()
-        try: cfg_caps = cfg_mod.capabilities_settings(repo)
-        except ValueError as exc:
-            cfg_caps = {k: [] for k in ("skills", "agents", "mcp", "settings")}; rc = 1; cap_err_msgs.add(str(exc))
-            diagnostics.append({"code": "CAPABILITY_CONFIG_INVALID", "severity": "error", "harness": None, "capability_id": None, "path": ".jstack/config.json", "status": "drift", "configured": False, "runtime_verified": False, "message": str(exc), "remediation": "修复 .jstack/config.json 中的 capabilities 配置"})
-        for rerr in cfg_mod.validate_repo_config(repo):
-            if rerr in cap_err_msgs or (cap_err_msgs and "不是合法的 JSON 对象" in rerr): continue
-            rc = 1
-            diagnostics.append({"code": "REPO_CONFIG_INVALID", "severity": "error", "harness": None, "capability_id": None, "path": ".jstack/config.json", "status": "drift", "configured": False, "runtime_verified": False, "message": rerr, "remediation": "修复 .jstack/config.json（字段说明见 docs/agents/jstack-config.md）"})
-        lock_caps = {(c.get("kind"), c.get("id")): c for c in (lock_doc.get("capabilities") or []) if isinstance(c, dict)}
-        for gname, ckind in {"skills": "skill", "agents": "agent", "mcp": "mcp", "settings": "settings"}.items():
-            for c in cfg_caps.get(gname, []):
-                lc = lock_caps.get((ckind, c["id"]))
-                if c["enabled"] and (not lc or not lc.get("enabled") or not lc.get("paths")) and not (lc.get("unsupported", []) if lc else []):
-                    rc = 1
-                    diagnostics.append({"code": "CAPABILITY_NOT_PROJECTED", "severity": "error", "harness": None, "capability_id": c["id"], "path": None, "status": "missing", "configured": False, "runtime_verified": False, "message": f"受管能力 {ckind}:{c['id']} 已启用但尚未投影到当前项目", "remediation": f"运行 ./jstack refresh --repo {repo}"})
-                for uh in (lc.get("unsupported") or [] if lc else []):
-                    diagnostics.append({"code": "CAPABILITY_UNSUPPORTED", "severity": "warning", "harness": uh, "capability_id": c["id"], "path": None, "status": "unsupported", "configured": False, "runtime_verified": False, "message": f"{uh} 不支持原生投影 {ckind}:{c['id']}", "remediation": "仅在支持的宿主上使用该能力"})
-                cap_entries.append({"id": c["id"], "kind": ckind, "enabled": c["enabled"], "configured": bool(lc and lc.get("paths")), "runtime_verified": False, "harnesses": lc.get("harnesses", []) if lc else [], "paths": lc.get("paths", []) if lc else [], "unsupported": lc.get("unsupported", []) if lc else []})
-        if args.probe_mcp:
-            target_mcp = next((c for c in cfg_caps.get("mcp", []) if c["id"] == args.probe_mcp), None)
-            if target_mcp is None or not target_mcp["enabled"]:
-                rc = 1
-                diagnostics.append({"code": "MCP_PROBE_UNAVAILABLE", "severity": "error", "harness": None, "capability_id": args.probe_mcp, "path": None, "status": "missing", "configured": False, "runtime_verified": False, "message": f"MCP {args.probe_mcp} 未配置或未启用", "remediation": "在 .jstack/config.json 中启用并运行 ./jstack refresh"})
-            else:
-                ok_p, p_ms, p_msg = _probe_mcp_stdio(str(target_mcp["command"]), list(target_mcp["args"]), repo)
-                for ce in cap_entries:
-                    if ce["kind"] == "mcp" and ce["id"] == args.probe_mcp: ce["runtime_verified"], ce["probe_ms"] = ok_p, p_ms
-                if not ok_p: rc = 1
-                diagnostics.append({"code": "MCP_PROBE_OK" if ok_p else "MCP_PROBE_FAILED", "severity": "info" if ok_p else "error", "harness": None, "capability_id": args.probe_mcp, "path": None, "status": "ok" if ok_p else "drift", "configured": True, "runtime_verified": ok_p, "probe_ms": p_ms, "message": p_msg, "remediation": "" if ok_p else "检查 MCP command/args 及本地运行时"})
+    if bool(repo_arg) == bool(harness_arg):
+        print(f"jstack: 请在 --repo <dir> 与 --harness <h> 中二选一。\n{USAGE}", file=sys.stderr)
+        return 1
 
-    if not args.json and not args.structured:
-        old_models = [str(f) for f in (home / ".claude/rules/pstack-models.md", home / ".cursor/rules/pstack-models.mdc", home / ".omp/agent/rules/pstack-models.md") if f.is_file()]
-        for f in (home / ".omp/agent/config.yml", home / ".pi/agent/AGENTS.md"):
-            if f.is_file() and "jstack:models" in f.read_text(encoding="utf-8", errors="ignore"): old_models.append(f"{f}（jstack:models 块）")
-        if old_models: print(f"! 这些文件由旧版 jstack models 生成，已不再更新，可手动清理：{', '.join(old_models)}", file=sys.stderr)
-        cfg = _read_json(repo / ".jstack/config.json") if repo is not None else None
-        if isinstance(cfg, dict) and ("must_stop" in cfg or "must_stop_enabled" in cfg):
-            print("! 仓库配置里的 must-stop 已停用（#138）：删掉 must_stop / must_stop_enabled，命令权限交给 harness 与资源侧；接线见 docs/harness.md", file=sys.stderr)
-    if repo is not None and (msg := _adr_watermark(repo, cfg_mod)) and not args.structured: print(msg, file=sys.stderr)
-
-    inst_objs = [dict(zip(("harness", "scope", "plugin", "version", "path", "source", "lock"), r)) for r in final_rows]
-    if args.structured:
-        if rc != 0 and args.no_fail: rc = 0
-        print(json.dumps({"schema_version": "2.0", "ok": rc == 0, "repo": str(repo) if repo else None, "timing_ms": round((time.monotonic() - t0) * 1000, 2), "installations": inst_objs, "harnesses": harness_caps, "capabilities": cap_entries, "diagnostics": diagnostics}, ensure_ascii=False, indent=2)); return rc
-    if args.json:
-        print(json.dumps(inst_objs, ensure_ascii=False, indent=2))
-        if stale_n: print(f"! {stale_n} 条安装的记录与构建版本或对应扩展不一致；Claude Desktop 从缓存加载", file=sys.stderr)
-        if drift: print(f"! {drift} 条安装有版本漂移或与 lock 不一致", file=sys.stderr)
-    elif not final_rows: print("没有发现 jstack 安装。")
+    rc, report = check_repo(repo_arg) if repo_arg is not None else check_harness(harness_arg or "")
+    if as_json:
+        print(json.dumps(report, ensure_ascii=False, indent=2))
     else:
-        table = [("HARNESS", "SCOPE", "PLUGIN", "VERSION", "PATH", "SOURCE", "LOCK"), *final_rows]
-        widths = [max(len(row[i]) for row in table) for i in range(6)]
-        for row in table: print("  ".join(row[i].ljust(widths[i]) for i in range(6)) + "  " + row[6])
-        print(f"\n共 {len(final_rows)} 条安装：{drift} 条与源目录或 lock 不一致（其中 {stale_n} 条记录版本落后于源目录）。")
-        if harness_caps:
-            summary = "，".join(f"{c['harness']}(cli {'✓' if c['cli_present'] else '✗'}, 子代理 {'✓' if c['native_subagents'] else 'direct'}, 目录可见 {c['catalog_visible_skills']}/{c['linked_skills']})" for c in harness_caps)
-            print(f"宿主能力：{summary}")
-        for d in diagnostics:
-            if d["severity"] == "error" or args.probe_mcp: print(f"! [{d['code']}] {d['message']}")
-    if rc != 0 and args.no_fail: print("! 有版本漂移或 lock 不一致；--no-fail 下不返回失败。", file=sys.stderr); rc = 0
-    if args.updates:
-        if repo is None: print("jstack: --updates 需要在 Git 仓库里运行，或传 --repo", file=sys.stderr); return 1
-        _load_mod("jstack_updates", ROOT / "scripts/updates.py").check(ROOT, repo, False)
+        print(_render_human(report))
     return rc
 
-if __name__ == "__main__": raise SystemExit(main())
+
+if __name__ == "__main__":
+    raise SystemExit(main())

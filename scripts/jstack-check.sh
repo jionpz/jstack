@@ -69,24 +69,40 @@ check_route_budget() {
 	say "✓ route/SKILL.md 体积符合预算（正文 ${bytes} / 8192 字节，frontmatter ${fm_bytes} / 400 字节）"
 }
 
-check_dogfood_vendor() {
-	local vendor="$ROOT/.jstack/vendor" p drifted="" built_hash vendor_hash
-	if [ ! -d "$vendor/plugins" ]; then
-		[ -f "$ROOT/.jstack/lock.json" ] || return 0
-		say "✗ dogfood .jstack/vendor 未水合（lock 存在）；先运行 ./jstack hydrate --repo ."; return 1
+check_release_manifest() {
+	local actual="$ROOT/plugins/release-manifest.json" expected="$WORK/check/release-manifest.json"
+	[ -f "$actual" ] || { say "✗ 缺少 plugins/release-manifest.json；运行 ./jstack build"; return 1; }
+	write_release_manifest "$expected" || { say "✗ 生成校验用 release-manifest.json 失败"; return 1; }
+	if ! cmp -s "$expected" "$actual"; then
+		say "✗ plugins/release-manifest.json 与当前构建产物/来源锁/补丁不一致；运行 ./jstack build"
+		return 1
 	fi
-	for p in $PLUGINS; do
-		if [ ! -d "$ROOT/plugins/$p" ] || [ ! -d "$vendor/plugins/$p" ]; then drifted="${drifted}${drifted:+, }plugins/$p"; continue; fi
-		built_hash=$(tree_hash "$ROOT/plugins/$p") || return 1
-		vendor_hash=$(tree_hash "$vendor/plugins/$p") || return 1
-		[ "$built_hash" = "$vendor_hash" ] || drifted="${drifted}${drifted:+, }plugins/$p"
+	say "✓ plugins/release-manifest.json 与来源锁、补丁及构建树摘要一致"
+}
+
+check_self_repo_doctor() {
+	local rc=0 tracked target
+	tracked=$(git -C "$ROOT" ls-files '.jstack' '.jstack/*' '.agents/*' '.claude/*' '.codex/*' '.cursor/*' '.omp/*' '.pi/*' 2>/dev/null || true)
+	if [ -n "$tracked" ] || [ -e "$ROOT/.jstack" ]; then
+		say "✗ 本仓仍残留 dogfood 安装锁或跨目录入口："
+		[ -z "$tracked" ] || printf '%s\n' "$tracked" | head -10 | sed 's/^/  /'
+		[ ! -e "$ROOT/.jstack" ] || say "  .jstack"
+		rc=1
+	else
+		say "✓ 本仓无 dogfood 安装锁或受管入口残留"
+	fi
+	for target in "$ROOT" "$ROOT/examples/personal-recordbook" "$ROOT/examples/team-recordbook"; do
+		local label=${target#"$ROOT"/}
+		[ "$target" != "$ROOT" ] || label=.
+		if "$ROOT/jstack" doctor --repo "$target" >"$WORK/doc-repo" 2>&1; then
+			say "✓ doctor --repo 通过：${label}"
+		else
+			say "✗ doctor --repo 失败：${target}"
+			sed 's/^/  /' "$WORK/doc-repo" | head -20
+			rc=1
+		fi
 	done
-	if [ ! -f "$ROOT/.claude-plugin/marketplace.json" ] || [ ! -f "$vendor/.claude-plugin/marketplace.json" ] ||
-		! cmp -s "$ROOT/.claude-plugin/marketplace.json" "$vendor/.claude-plugin/marketplace.json"; then
-		drifted="${drifted}${drifted:+, }marketplace.json"
-	fi
-	[ -z "$drifted" ] || { say "✗ dogfood .jstack/vendor 与当前 plugins/ 构建树不一致（${drifted}）；运行 ./jstack refresh --repo . 刷新"; return 1; }
-	say "✓ dogfood .jstack/vendor 与当前 plugins/ 构建树一致"
+	return "$rc"
 }
 
 check_patch_sequence() {
@@ -156,6 +172,7 @@ check_static_artifacts() {
 	fi
 	[ -z "$hits" ] && say "✓ Pi package manifest 暴露了三个插件的 skills" || { say "✗ Pi package manifest 不完整：${hits}"; rc=1; }
 	check_flow_tree_sync "$ROOT" || rc=1
+	check_release_manifest || rc=1
 	return "$rc"
 }
 

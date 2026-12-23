@@ -1,6 +1,8 @@
 # 项目级接入与两级配置：仓库自带安装，配置按作用域分层
 
-为了消除各客户端入口、版本和门禁能力不对等的问题，jstack 把项目级安装设为团队接入的一等公民，并把配置严格分为用户级与仓库级两层（具体字段表与校验见 [`docs/agents/jstack-config.md`](../agents/jstack-config.md)）。
+> 状态：已被 [ADR-0021](0021-self-contained-repo-and-personal-plugins.md) 取代（v5 移除项目级安装器、`.jstack/lock.json`、`.jstack/config.json` 与两级配置；仅保留为历史记录）。
+
+为了消除各客户端入口、版本和门禁能力不对等的问题，jstack 曾把项目级安装设为团队接入的一等公民，并把配置严格分为用户级与仓库级两层（原字段表与校验位于已删除的 `docs/agents/jstack-config.md`）。
 
 ## 核心决策
 

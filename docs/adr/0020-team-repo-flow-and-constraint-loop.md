@@ -1,6 +1,6 @@
 # ADR-0020：团队仓零安装入口（`vendor-mode flow`）、约束闭环与规约候选模式
 
-状态：已采纳（2026-12-22，回应 Issue #225，补充 ADR-0004 / ADR-0012 / ADR-0019）
+状态：部分修订（2026-12-22，回应 Issue #225；[ADR-0021](0021-self-contained-repo-and-personal-plugins.md) 移除 `--vendor-mode flow` 与 `conventions_mode` 配置键，保留“功能 PR 默认提议规约变更”与基线核验行为）
 
 ## 背景
 

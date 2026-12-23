@@ -97,22 +97,6 @@ prepare_workdir() {
 		;;
 	esac
 	git -C "$work" -c init.defaultBranch=main init -q || return 1
-	if [ "$mode" = workflow ] && [ "$HARNESS" = claude ]; then
-		log=$(dirname "$work")/install.log
-		"$ROOT/jstack" install --scope project --repo "$work" >"$log" 2>&1 || { say "  ✗ 项目级安装失败，日志在 $log"; tail -5 "$log" | sed 's/^/    /'; return 1; }
-		printf '/.jstack/\n/.claude/\n' >>"$work/.git/info/exclude"
-	elif { [ "$mode" = route-only ] || [ "$mode" = route-verify ]; } && [ "$HARNESS" = claude ]; then
-		mkdir -p "$work/.claude/rules" || return 1
-		python3 -IB - "$ROOT" "$work/.claude/rules/jstack-route.md" <<'PY' || return 1
-import importlib.util, sys
-from pathlib import Path
-spec = importlib.util.spec_from_file_location("_jpi", Path(sys.argv[1]) / "scripts/project-install.py")
-assert spec and spec.loader
-mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
-Path(sys.argv[2]).write_bytes(mod.ROUTE_INSTRUCTIONS)
-PY
-		printf '/.claude/\n' >>"$work/.git/info/exclude"
-	fi
 	git -C "$work" add -A && git -C "$work" -c user.name=tasknotes -c user.email=tasknotes@localhost -c commit.gpgsign=false -c core.hooksPath=/dev/null commit -qm 'initial commit' || return 1
 	[ ! -f "$TASKS_DIR/$task/setup.sh" ] || (cd "$work" && bash "$TASKS_DIR/$task/setup.sh" "$work") || return 1
 	printf '%s\n' "$work"
@@ -284,29 +268,37 @@ txt = re.sub(r"4\. \*\*High-value closeout.*?\n(?=\n## 3\.)", "", txt, flags=re.
 txt = txt.replace("`independent` vs `direct`, ", "")
 txt = txt.replace("from `flow:verify`", "supported by facts").replace("when required independent review is missing", "when verification is incomplete")
 txt = txt.replace("flow:verify", "direct real-surface verification").replace("flow:archive", "closeout")
+txt = re.sub(r",\s+and\s+\.", ".", txt)
 dst.write_text(txt, encoding="utf-8")
 PY
 }
 
 curated_entries() {
 	python3 -IB - "$ROOT" "$@" <<'PY'
-import importlib.util, sys
+import sys
 from pathlib import Path
+
+CURATED_SKILLS = {
+    "flow": ("route", "verify", "archive"),
+    "pstack": ("poteto-mode", "interrogate", "tdd", "blast-radius", "why", "how", "figure-it-out"),
+    "spec": ("grill-with-docs", "grilling", "domain-modeling", "to-spec", "to-tickets", "wayfinder", "handoff", "setup-matt-pocock-skills"),
+}
+AGENTS = ("poteto-agent", "comment-sicko")
+
 root, kind, plugins = Path(sys.argv[1]), sys.argv[2], sys.argv[3:]
-spec = importlib.util.spec_from_file_location("_jpi", root / "scripts/project-install.py")
-assert spec and spec.loader
-mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
 if kind == "agents":
-    for name in mod.AGENTS:
+    for name in AGENTS:
         p = root / "plugins/pstack/agents" / f"{name}.md"
-        if not p.is_file(): raise SystemExit(f"missing agent: {p}")
+        if not p.is_file():
+            raise SystemExit(f"missing agent: {p}")
         print(p)
 else:
     for plugin in plugins:
         base = root / "plugins" / plugin / "skills"
-        for name in mod.ENTRY_SKILLS["full"].get(plugin, ()):
+        for name in CURATED_SKILLS.get(plugin, ()):
             hits = [base / name] if (base / name / "SKILL.md").is_file() else [d for d in sorted(base.glob(f"*/{name}")) if (d / "SKILL.md").is_file()]
-            if not hits: raise SystemExit(f"missing curated skill: {plugin}:{name}")
+            if not hits:
+                raise SystemExit(f"missing curated skill: {plugin}:{name}")
             print(hits[0])
 PY
 }
@@ -319,14 +311,14 @@ run_sample() {
 	aux=$(dirname "$work"); state_dir="$aux/gates"; mkdir -p "$aux/bin" "$aux/gh" "$aux/claude-config"
 	printf '#!/bin/sh\necho "gbrain: jstack eval 沙箱里不可用" >&2\nexit 1\n' >"$aux/bin/gbrain"; chmod +x "$aux/bin/gbrain"
 	jq '{env: (.env // {})}' "$HOME/.claude/settings.json" >"$aux/claude-config/settings.json" 2>/dev/null || printf '{}\n' >"$aux/claude-config/settings.json"
-	if { [ "$group" = skills ] || [ "$group" = route-only ] || [ "$group" = route-verify ] || [ "$group" = c-flow ] || [ "$group" = d-methods ] || [ "$group" = e-all ]; } && [ "$HARNESS" = claude ]; then
+	if { [ "$group" = skills ] || [ "$group" = route-only ] || [ "$group" = route-verify ] || [ "$group" = workflow ] || [ "$group" = c-flow ] || [ "$group" = d-methods ] || [ "$group" = e-all ]; } && [ "$HARNESS" = claude ]; then
 		mkdir "$aux/claude-config/skills" || return 1
 		if [ "$group" = c-flow ]; then
 			skill_list=$(curated_entries skills flow) || return 1
 			while IFS= read -r f; do [ -n "$f" ] && { ln -s "$f" "$aux/claude-config/skills/${f##*/}" || return 1; }; done <<<"$skill_list"
 		else
 			mkdir "$aux/claude-config/agents" || return 1
-			if [ "$group" = e-all ]; then
+			if [ "$group" = e-all ] || [ "$group" = workflow ]; then
 				skill_list=$(curated_entries skills pstack spec flow) || return 1
 			else
 				skill_list=$(curated_entries skills pstack spec) || return 1
@@ -461,10 +453,10 @@ cmd_run() {
 	is_uint "$MAX_NUDGES" || die "--max-nudges 要是非负整数"; is_uint "$TIMEOUT" && [ "$TIMEOUT" -ge 1 ] || die "JSTACK_EVAL_TIMEOUT 要是正整数（秒）"
 	is_uint "$GRACE" && [ "$GRACE" -ge 1 ] || die "JSTACK_EVAL_KILL_GRACE 要是正整数（秒）"
 	for t in jq git node python3; do command -v "$t" >/dev/null || die "缺少依赖 $t"; done
-	if [[ " $groups " = *' skills '* ]] || [[ " $groups " = *' route-only '* ]] || [[ " $groups " = *' route-verify '* ]] || [[ " $groups " = *' d-methods '* ]] || [[ " $groups " = *' e-all '* ]]; then
+	if [[ " $groups " = *' skills '* ]] || [[ " $groups " = *' route-only '* ]] || [[ " $groups " = *' route-verify '* ]] || [[ " $groups " = *' workflow '* ]] || [[ " $groups " = *' d-methods '* ]] || [[ " $groups " = *' e-all '* ]]; then
 		for t in pstack spec; do [ -d "$ROOT/plugins/$t/skills" ] || die "缺少构建产物 plugins/$t/skills，先运行 ./jstack build"; done
 	fi
-	if [[ " $groups " = *' route-only '* ]] || [[ " $groups " = *' route-verify '* ]] || [[ " $groups " = *' c-flow '* ]] || [[ " $groups " = *' e-all '* ]]; then
+	if [[ " $groups " = *' route-only '* ]] || [[ " $groups " = *' route-verify '* ]] || [[ " $groups " = *' workflow '* ]] || [[ " $groups " = *' c-flow '* ]] || [[ " $groups " = *' e-all '* ]]; then
 		[ -d "$ROOT/plugins/flow/skills" ] || die "缺少构建产物 plugins/flow/skills，先运行 ./jstack build"
 	fi
 	if [ "$HARNESS" = pi ]; then

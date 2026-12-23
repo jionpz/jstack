@@ -1,0 +1,119 @@
+{
+  "package_version": "4.0.0",
+  "plugins": {
+    "flow": {
+      "artifacts": {
+        "default": {
+          "cursor_manifest": ".cursor-plugin/plugin.json",
+          "manifest": ".claude-plugin/plugin.json",
+          "path": "plugins/flow",
+          "tree_sha256": "55e575b338b66f8601c23c567151f09199e8f8e4ab65b50bd4c934f10ce75cdb"
+        }
+      },
+      "name": "flow",
+      "patches": [],
+      "source": {
+        "kind": "in-repo",
+        "path": "src/flow",
+        "tree_sha256": "26fd19f6b5cb49591265ff1549f44d0f4d99614864d481aee7fd78d2b806ec8e"
+      },
+      "version": "4.0.0+jstack.fcd042c"
+    },
+    "pstack": {
+      "artifacts": {
+        "cursor": {
+          "manifest": ".cursor-plugin/plugin.json",
+          "path": "plugins/pstack-cursor",
+          "tree_sha256": "0696c06686f87057a4121c1bd0ad262501fcddb6aa7faf75f7f3f2bc61a2458f",
+          "version": "0.15.51+jstack.79c7cda"
+        },
+        "default": {
+          "manifest": ".claude-plugin/plugin.json",
+          "path": "plugins/pstack",
+          "tree_sha256": "18187af02c698f84a0ccc182b6101a2641f410391cf8336b9ee26784a1f42b16"
+        }
+      },
+      "cursor_rules": {
+        "file": "patches/pstack-cursor/rules.tsv",
+        "sha256": "783334a3a7c45382c8f6e40c728f570eb429da88df02bdfef3b7ad184947173e"
+      },
+      "name": "pstack",
+      "patches": [
+        {
+          "file": "patches/pstack/0001-worktree-audit-claude-code-transcripts.patch",
+          "sha256": "14fd99aad5fe103a901e75056bd0fa4d264a4a27e3e6895d70a028e8aefaac0c"
+        },
+        {
+          "file": "patches/pstack/0002-adapter-transcript-slug.patch",
+          "sha256": "3a20d2d45be2f6121124313cd0a9f6e41a0a7215371df7838f430331f36c4f82"
+        },
+        {
+          "file": "patches/pstack/0003-poteto-agent-background-frontmatter.patch",
+          "sha256": "0229a2698de9e205b81403dff0d4c0259b61a9d83959e3fa6f340f4dcc2e6d0c"
+        },
+        {
+          "file": "patches/pstack/0004-generic-harness-adapter.patch",
+          "sha256": "21c08ec02438f76e1d85b1e9e11b1378616015b11a0aa4a24c905bf9eb87db05"
+        },
+        {
+          "file": "patches/pstack/0005-adapter-cursor-builtins.patch",
+          "sha256": "610a581b93c524897a6e82d7a94c611e683fcc405958ecd957aab614f6adfd61"
+        },
+        {
+          "file": "patches/pstack/0006-adapter-codex.patch",
+          "sha256": "1eced138c595001e42b74c47a91510ef6705d565f54b2fa4a124da050a3765fb"
+        },
+        {
+          "file": "patches/pstack/0007-poteto-brief-and-stack.patch",
+          "sha256": "76aae4088de25e6a52ddd5c36a7476d2ee3d86a44b025227527d5fb7abb19bd5"
+        }
+      ],
+      "source": {
+        "commit": "517abfc0311ccf5c1270b638da08229cf3bf140b",
+        "kind": "upstream",
+        "path": "harness/pstack/claude-code",
+        "ref": "main",
+        "repo": "https://github.com/cursor/plugins.git",
+        "tree_sha256": "cf152d157305f897f9e277eefae2ff542ec6955c302e968a8fc1d4dd2bdaa007",
+        "upstream_version": "0.15.51"
+      },
+      "version": "0.15.51+jstack.97c13ca"
+    },
+    "spec": {
+      "artifacts": {
+        "default": {
+          "cursor_manifest": ".cursor-plugin/plugin.json",
+          "manifest": ".claude-plugin/plugin.json",
+          "path": "plugins/spec",
+          "tree_sha256": "e2b961a70483a8b2cd82ddf7b388e5c79a0d23b6fc04b16f5f42cf523d8069d1"
+        }
+      },
+      "name": "spec",
+      "patches": [
+        {
+          "file": "patches/spec/0001-plugin-manifest.patch",
+          "sha256": "0772caaa0500e566fa6350d5a1f45d016e3ee8e3e0ff44480b96e5368509704a"
+        },
+        {
+          "file": "patches/spec/0002-skill-tool-fallback.patch",
+          "sha256": "8e76bd9cf015327f78cfb74f6f286132a97cf92ca221c80d1c78f6bdeda9b49a"
+        },
+        {
+          "file": "patches/spec/0003-cursor-manifest.patch",
+          "sha256": "e5b13208f4373964fe0a18434a9f5abcc8eb130dcd147091f81d81dfe287c03f"
+        }
+      ],
+      "source": {
+        "commit": "0cf239c83ccd814b53e8d526dd7bef0e9a49aca3",
+        "kind": "upstream",
+        "path": ".",
+        "ref": "main",
+        "repo": "https://github.com/mattpocock/skills.git",
+        "tree_sha256": "b3fc1e8ad112f7c31d0628b5bd46846ae1818c031c74c1c0da2d7ce39f470842",
+        "upstream_version": "1.3.2"
+      },
+      "version": "1.3.2+jstack.fb83440"
+    }
+  },
+  "schema_version": "1.0"
+}

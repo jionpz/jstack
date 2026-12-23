@@ -1,30 +1,23 @@
-# Harness 能力、模型、权限与五端映射
+# Harness 能力、模型、权限与五端映射（v5）
 
-JStack 不再安装任何每轮运行期 Hook 或 Pi/OMP 扩展（[ADR-0019](adr/0019-thin-skill-first-flow.md)）。模型选择、权限审批、沙箱边界与回合结束均由各宿主原生承担（[ADR-0009](adr/0009-model-choice-belongs-to-the-harness.md)、[ADR-0010](adr/0010-command-permissions-belong-to-the-harness.md)、[ADR-0016](adr/0016-harness-boundary.md)）。
+模型选择、权限审批、沙箱边界与回合结束均由各宿主原生承担（[ADR-0009](adr/0009-model-choice-belongs-to-the-harness.md)、[ADR-0010](adr/0010-command-permissions-belong-to-the-harness.md)、[ADR-0016](adr/0016-harness-boundary.md)）。v5 移除全部项目级受管投影与每轮运行期 Hook（[ADR-0021](adr/0021-self-contained-repo-and-personal-plugins.md)）。
 
 ## 宿主能力对照矩阵
 
 | 维度 | Claude Code | Pi | OMP | Cursor | Codex | OpenCode 2 |
 |---|---|---|---|---|---|---|
-| **发布分级** | 一等 | 一等 | 尽力而为 | 尽力而为 | 尽力而为 | 项目级技能入口 |
-| **用户级入口** | marketplace (`/flow:route`) | package (`install-pi`, `/skill:route`) | plugin (`omp`, `/skill:route`) | 本地副本 (`install-cursor`, `/route`) | plugin cache (`$flow:route`) | 无，使用项目安装 |
-| **项目级技能目录** | `.claude/skills/` | `.agents/skills/` | `.agents/skills/` | `.agents/skills/` | `.agents/skills/` | `.agents/skills/` |
-| **项目级指令入口** | `.claude/rules/jstack-route.md` | `AGENTS.md` | `AGENTS.md` | `AGENTS.md` | `AGENTS.md` | `AGENTS.md` |
-| **项目级子代理** | `.claude/agents/*.md` | `.agents/agents/*.md` | `.omp/agents/*.md` | `.cursor/agents/*.md` | `.codex/agents/*.toml` | 不支持 |
-| **受管 MCP 投影** | `.mcp.json` | 不支持 | 不支持 | `.cursor/mcp.json` | 不支持 | 不支持 |
-| **受管 Settings 投影** | `.claude/settings.json` | `.pi/settings.json` | 不支持 | 不支持 | 不支持 | 不支持 |
-| **命令权限边界** | `.claude/settings.json` (`allow`/`ask`/`deny`) + 沙箱 | 容器/OS 与子代理边界 | 容器/OS（`--auto-approve`） | Allowlist / Denylist + 沙箱 | `approval_policy` / `sandbox_mode` | OpenCode 本身执行权限；JStack 不放宽 |
+| **发布分级** | 一等 | 一等 | 尽力而为 | 尽力而为（含团队冷克隆验收） | 原生发现 | 仅通用仓库入口 |
+| **个人插件安装** | `marketplace` (`CLAUDE_CONFIG_DIR`) | 按插件本地 package (`PI_CODING_AGENT_DIR/jstack/<p>`) | `omp plugin` (`OMP_PLUGINS_DIR`) | 本地目录副本 (`CURSOR_PLUGINS_DIR/local/<p>`) | `codex plugin` (`CODEX_HOME`) | 不支持（直接读根 `AGENTS.md`） |
+| **调用前缀** | `/flow:route` | `/skill:route` | `/skill:route` | `/route` | `$flow:route` | 按仓库说明直接工作 |
+| **委派能力** | 原生子代理 | 需用户自装 `@tintinweb/pi-subagents`，否则 `direct` | 宿主子代理（尽力而为） | 原生子代理 | 目录发现已离线验证，模型/委派运行未验证 | 宿主自身能力 |
+| **归属回执位置** | `<CLAUDE_CONFIG_DIR>/plugins/.jstack-receipts/` | `<PI_AGENT_DIR>/jstack/.receipts/` | `<OMP_PLUGINS_DIR>/.jstack-receipts/` | `<CURSOR_PLUGINS_DIR>/.jstack-receipts/` | `<CODEX_HOME>/plugins/.jstack-receipts/` | 无 |
+| **命令权限边界** | `.claude/settings.json` + 沙箱 | 容器/OS 与子代理边界 | 容器/OS（`--auto-approve`） | Allowlist / Denylist + 沙箱 | `approval_policy` / `sandbox_mode` | 宿主自身权限 |
 
-## 入口模式与旧版接线清理
+## 宿主注意事项
 
-- **默认精选模式（`--entry-mode full`）**：在各宿主项目级技能目录中直接链接 **18 个精选技能**（`flow`: `route`/`verify`/`archive`；`pstack`: `poteto-mode`/`interrogate`/`tdd`/`blast-radius`/`why`/`how`/`figure-it-out`；`spec`: `grill-with-docs`/`grilling`/`domain-modeling`/`to-spec`/`to-tickets`/`wayfinder`/`handoff`/`setup-matt-pocock-skills`）。仅链接 `route` 时传 `--entry-mode minimal`。
-- **Pi 推荐子代理包**：`./jstack install --scope project` 默认不声明第三方包；传 `--with-pi-recommended` 后按 `npm_config_ignore_scripts=true` 登记 `@tintinweb/pi-subagents@0.23.2`（`--no-pi-recommended` 移除）。
-- **旧项目自动清退**：对 `v2`/`v3` 已安装项目运行 `./jstack refresh --repo <dir>` 时，安装器按 `.jstack/lock.json` 所有权证明无损移除历史 `prompt.sh` / `stop.sh` / `guard.sh` hook 片段与 `.pi`/`.omp` 的 `jstack-flow-gates.ts`，同时完整保留用户自建的 hook 与配置。用户级 OMP 扩展在重新运行 `./jstack install --all --scope user` 时同步清理。
-
-## 五端注意事项
-
-1. **Cursor**：`pstack` 经 `patches/pstack-cursor/rules.tsv` 转换为 Cursor 原生树（`plugins/pstack-cursor`，`is_background: true`、去除非 Cursor adapter 提示）；`./jstack install-cursor` 采用普通目录复制以兼容 Cursor 本地加载器。Cursor 原生加载根 `AGENTS.md`；项目专有的 `.cursor/rules/*.mdc` 与 `.claude/rules/*.md`（如按路径 `globs` 触发的局部规则）由业务仓库直接提交维护，`capabilities` 不托管 rules。
-2. **Codex**：若仓库存在 `AGENTS.override.md`，Codex 会优先读取它；安装器和 `doctor` 会提示人工核对入口指令。`spec` 中 6 个带 `allow_implicit_invocation: false` 的技能（`grill-with-docs`、`to-spec`、`to-tickets`、`wayfinder`、`handoff`、`setup-matt-pocock-skills`）不会出现在 Codex 自动目录中，但软链和正文仍位于 `.agents/skills/` 与 `.jstack/vendor/`，由 `route` 指引按路径直接读取。
-3. **OMP**：发布分级为尽力而为（未通过完整模型烟测），保留插件安装、项目投影与 `doctor` 检查。
-4. **OpenCode 2**：仅提供项目级技能与 `AGENTS.md` 入口，不改动 `opencode.json`，也不自动注册子代理或放宽权限。
-5. **独立验收降级**：在缺少原生子代理委派能力（或未装 Pi subagents）的环境中，`flow:verify` 允许直接执行真实表面验收并标注 `direct`（绝不计作独立验证）。
+1. **Cursor**：`pstack` 经 `patches/pstack-cursor/rules.tsv` 转换为 Cursor 原生树（`plugins/pstack-cursor`，`is_background: true`、去除非 Cursor adapter 提示），manifest `name` 保持 `pstack`。本地安装使用普通目录复制以兼容 Cursor 加载器；外部符号链接会被 `doctor --harness cursor` 标记为损坏。
+2. **Pi**：每个插件独立构建临时本地 package（`jstack-flow`、`jstack-spec`、`jstack-pstack`），因此 `--plugins flow` 不会连带安装 `spec` 或 `pstack`。仅安装 `pstack` 时写入 `agents/{poteto-agent,comment-sicko}.md`，不自动安装第三方子代理包；保留 `settings.json` 原有权限位与其他键。
+3. **Codex**：`CODEX_HOME` 不存在时安装器会先创建目录。`spec` 中 6 个带 `allow_implicit_invocation: false` 的技能不会出现在自动目录中，但磁盘仍可读，`doctor --harness codex` 会如实区分目录可见与显式调用数量。
+4. **OMP**：`install`/`uninstall` 通过 `omp plugin` 管理用户级插件，归属校验忽略 `node_modules` 与 `.DS_Store`。
+5. **OpenCode 2**：明确取消 v4 项目级专用投影；`jstack install|uninstall|doctor --harness opencode` 会显式报不支持并保持项目零改动。
+6. **独立验收降级**：在缺少委派能力或未观测到实际运行调用时，`doctor --harness` 标注“运行未验证（未知）”；`flow:verify` 在无法委派时降级为 `direct` 并披露缺口（项目明确要求独立复核时不得用 `direct` 声明 `PR-ready`）。

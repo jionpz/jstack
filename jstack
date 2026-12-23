@@ -1,15 +1,12 @@
 #!/usr/bin/env bash
-# JStack — 分发并维护 pstack、spec、flow（多端原生技能与轻量校验）。
-#   ./jstack install [--all] [--local-only] [--scope user|project] [--repo <dir>] [--dry-run] [--harnesses <a,b>] [--entry-mode full|minimal] [--vendor-mode cas|flow|committed] [--with-pi-recommended|--no-pi-recommended]
-#   ./jstack refresh [--repo <dir> ...] [--user] [--dry-run] [--entry-mode full|minimal] [--vendor-mode cas|flow|committed]
-#   ./jstack hydrate [--repo <dir>] [--dry-run]     ./jstack migrate-cas [--repo <dir>] [--dry-run]
-#   ./jstack uninstall --scope project [--repo <dir>] [--dry-run] [--harnesses <a,b>]
-#   ./jstack install-pi [--with-pi-recommended]     ./jstack install-cursor
+# JStack — 个人按需插件分发（flow、spec、pstack）与离线诊断工具。
+#   ./jstack install --harness <claude-code|pi|omp|cursor|codex> [--plugins flow[,spec,pstack]]
+#   ./jstack uninstall --harness <claude-code|pi|omp|cursor|codex> --plugins <flow[,spec,pstack]>
+#   ./jstack doctor --repo <dir> [--json]
+#   ./jstack doctor --harness <claude-code|pi|omp|cursor|codex> [--json]
 #   ./jstack sync [插件 [ref]]     ./jstack build    ./jstack release --check|--publish
 #   ./jstack check [--smoke]       ./jstack smoke [claude-code|pi|omp|cursor|codex|all]
 #   ./jstack eval [args...]        ./jstack eval list | --selftest [任务名...] | --replay [目录] [--out-dir DIR]
-#   ./jstack doctor [--json|--structured] [--probe-mcp <id>] [--no-fail] [--updates] [--repo <dir>]
-#   ./jstack verify [--repo <dir>] [-- <命令>...]   ./jstack pre-push install|uninstall|status|check [--repo <dir>]
 set -euo pipefail
 export PYTHONDONTWRITEBYTECODE=1
 
@@ -61,18 +58,14 @@ tree_hash() {
 	rc=$?; rm -f "$list"; return "$rc"
 }
 
-project_install_tool() { python3 -I -B "$ROOT/scripts/project-install.py" "$@"; }
-repo_config_errors() { python3 -IB "$ROOT/scripts/_legacy_config.py" validate-repo "$1"; }
-user_config_errors() { python3 -IB "$ROOT/scripts/_legacy_config.py" validate-user ${1:+"$1"}; }
-
 cmd_check() {
 	local rc=0 smoke= failed= p bash_bin=/bin/bash
 	while [ $# -gt 0 ]; do case $1 in --smoke) smoke=1; shift ;; *) die "未知参数：$1（可用 --smoke）" ;; esac; done
-	load_mod jstack-build.sh user-install.sh jstack-check.sh jstack-smoke.sh
+	load_mod jstack-build.sh jstack-check.sh jstack-smoke.sh
 	[ -x "$bash_bin" ] || bash_bin=bash
 	check_static_artifacts || rc=1
 	check_route_budget || rc=1
-	check_dogfood_vendor || rc=1
+	check_self_repo_doctor || rc=1
 	check_repo_size_budget || rc=1
 	python3 -I -B -m unittest discover -s "$ROOT/tests" -p 'test_*.py' >"$WORK/t" 2>&1 &&
 		say "✓ tests/ unittest 通过" || { say "✗ tests/ unittest:"; cat "$WORK/t"; rc=1; }
@@ -92,18 +85,12 @@ cmd_check() {
 
 case "${1:-}" in
 doctor) shift; exec python3 -sEB "$ROOT/scripts/doctor.py" "$@" ;;
-verify | pre-push) cmd=$1; shift; exec python3 -sEB "$ROOT/scripts/pre-push.py" "$cmd" "$@" ;;
-install) shift; load_mod jstack-build.sh user-install.sh; cmd_install "$@"; gbrain_hint ;;
-refresh) shift; load_mod jstack-build.sh user-install.sh; cmd_refresh "$@" ;;
-hydrate) shift; load_mod user-install.sh; cmd_hydrate "$@" ;;
-migrate-cas) shift; load_mod user-install.sh; cmd_migrate_cas "$@" ;;
-uninstall) shift; load_mod user-install.sh; cmd_uninstall "$@" ;;
-install-pi) shift; load_mod jstack-build.sh user-install.sh; cmd_install_pi "$@"; gbrain_hint ;;
-install-cursor) shift; load_mod jstack-build.sh user-install.sh; cmd_install_cursor "$@"; gbrain_hint ;;
+install) shift; exec python3 -sEB "$ROOT/scripts/personal-install.py" install "$@" ;;
+uninstall) shift; exec python3 -sEB "$ROOT/scripts/personal-install.py" uninstall "$@" ;;
 sync) shift; load_mod jstack-build.sh; cmd_sync "$@" ;;
 build) load_mod jstack-build.sh; cmd_build ;;
 check) shift; cmd_check "$@" ;;
-smoke) shift; load_mod jstack-build.sh user-install.sh jstack-smoke.sh; cmd_smoke "$@" ;;
+smoke) shift; load_mod jstack-build.sh jstack-smoke.sh; cmd_smoke "$@" ;;
 release) shift; exec bash "$ROOT/scripts/release.sh" "$ROOT" "$@" ;;
 eval) shift; exec "$ROOT/evals/run.sh" "$@" ;;
 "" | -h | --help | help) sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//' ;;
