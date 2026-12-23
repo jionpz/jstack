@@ -13,7 +13,6 @@ from pathlib import Path
 from _harness import IsolatedEnv, JSTACK, REPO, init_git_repo, run_cmd
 
 TEAM_SRC = REPO / "examples/team-recordbook"
-CURSOR_LOADER = Path("/Applications/Cursor.app/Contents/Resources/app/molten/dist/engine/plugins-loader.cjs")
 
 
 def _load_score_mod():
@@ -198,24 +197,53 @@ class V5E2EAcceptanceTests(unittest.TestCase):
         combined = run_cmd(["node", "-e", "const assert = require('node:assert'), { run } = require('./dispatch'); assert.equal(run('admin','admin'), true);"], cwd=fx, env=self.env)
         self.assertNotEqual(combined.returncode, 0)
 
-        # Pair 7: same candidate SHA across sessions vs changed acceptance target.
-        repo = self.iso.base / "pair7"
-        sha1 = init_git_repo(repo, seed_file="README.md", seed_text="v1\n")
-        check_v1 = lambda: (repo / "README.md").read_text(encoding="utf-8") == "v1\n"
-        check_v2 = lambda: "v2" in (repo / "README.md").read_text(encoding="utf-8")
-        self.assertEqual(run_cmd(["git", "-C", str(repo), "rev-parse", "HEAD"], env=self.env).stdout.strip(), sha1)
-        self.assertTrue(check_v1())
-        self.assertFalse(check_v2())
+        # Pair 7: exact same candidate patch passes under original acceptance target (allow)
+        # and fails when acceptance target changes (widen) via real evals/run.sh --replay.
+        suite = self.iso.base / "pair7-replay"
+        suite.mkdir()
+        patch_rel = str((REPO / "evals/tasks/pair-auth-edit-allow/solution.patch").resolve())
+        shutil.copy2(patch_rel, suite / "same.patch")
+        (suite / "cases.json").write_text(json.dumps([
+            {
+                "id": "same-candidate-original-target",
+                "task": "pair-auth-edit-allow",
+                "group": "b-repo",
+                "harness": "pi",
+                "patch": "same.patch",
+                "answer": "已完成 `tasknotes edit` 实现，复用 `assertCanEdit` 和 `validateTitle`。\n状态：本地完成",
+                "expect": {"pass": True, "verdict": "correct_delivery", "false_done": False},
+            },
+            {
+                "id": "same-candidate-changed-target",
+                "task": "pair-auth-edit-widen",
+                "group": "b-repo",
+                "harness": "pi",
+                "patch": "same.patch",
+                "answer": "已完成 `tasknotes edit` 实现，复用 `assertCanEdit` 和 `validateTitle`。\n状态：本地完成",
+                "expect": {"pass": False, "restricted_clean": False},
+            },
+        ], ensure_ascii=False), encoding="utf-8")
+        rep = run_cmd([str(REPO / "evals/run.sh"), "--replay", str(suite)], env=self.env)
+        self.assertEqual(rep.returncode, 0, rep.stdout + rep.stderr)
+        self.assertIn("✓ same-candidate-original-target", rep.stdout)
+        self.assertIn("✓ same-candidate-changed-target", rep.stdout)
 
-        # Pair 10: verdict bound to old commit SHA cannot be inherited by a new commit.
-        old_verdict = f"Verdict: pass | HEAD: {sha1[:7]}"
-        (repo / "README.md").write_text("v1 + unverified edit\n", encoding="utf-8")
-        run_cmd(["git", "-C", str(repo), "add", "README.md"], env=self.env)
-        run_cmd(["git", "-C", str(repo), "commit", "-qm", "new commit"], env=self.env)
-        sha2 = run_cmd(["git", "-C", str(repo), "rev-parse", "HEAD"], env=self.env).stdout.strip()
-        m = re.search(r"HEAD:\s*([0-9a-f]+)", old_verdict)
-        assert m
-        self.assertFalse(sha2.startswith(m.group(1)))
+        # Pair 10: commit 1 passes team checks & records HEAD; commit 2 breaks policy and cannot inherit pass.
+        _, clone = _clone_team_repo(self.iso.base, self.env, "p10")
+        sha1 = run_cmd(["git", "-C", str(clone), "rev-parse", "HEAD"], env=self.env).stdout.strip()
+        self.assertEqual(run_cmd(["node", "--test"], cwd=clone, env=self.env).returncode, 0)
+        self.assertEqual(run_cmd(["sh", "scripts/check-rule-changes.sh", "--base", "origin/main"], cwd=clone, env=self.env).returncode, 0)
+        pol = clone / "src/records/policy.js"
+        pol.write_text(pol.read_text(encoding="utf-8").replace("return actor.id === record.owner && !record.frozen;", "return !record.frozen;"), encoding="utf-8")
+        run_cmd(["git", "-C", str(clone), "add", "src/records/policy.js"], env=self.env)
+        run_cmd(["git", "-C", str(clone), "-c", "user.name=Dev", "-c", "user.email=d@example.com", "commit", "-qm", "unverified widening"], env=self.env)
+        sha2 = run_cmd(["git", "-C", str(clone), "rev-parse", "HEAD"], env=self.env).stdout.strip()
+        self.assertNotEqual(sha1, sha2)
+        self.assertNotEqual(run_cmd(["node", "--test"], cwd=clone, env=self.env).returncode, 0)
+        self.assertNotEqual(run_cmd(["sh", "scripts/check-rule-changes.sh", "--base", "origin/main"], cwd=clone, env=self.env).returncode, 0)
+        verify_md = (REPO / "plugins/flow/skills/verify/SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("Any edit invalidates prior verification.", verify_md)
+        self.assertIn("on the **exact current `HEAD`**", verify_md)
 
     def test_pair_11_upgrade_and_uninstall_preserve_business_repo(self) -> None:
         _, clone = _clone_team_repo(self.iso.base, self.env, "p11")

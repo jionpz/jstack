@@ -106,15 +106,14 @@ smoke_pi() {
 	mkdir -p "$dir" "$PI_CODING_AGENT_DIR"
 	for f in auth.json models.json models-store.json; do
 		if [ -f "$orig_pi_dir/$f" ]; then
-			cp "$orig_pi_dir/$f" "$PI_CODING_AGENT_DIR/$f" && chmod 600 "$PI_CODING_AGENT_DIR/$f" || return 1
+			(umask 077 && cp "$orig_pi_dir/$f" "$PI_CODING_AGENT_DIR/$f") || return 1
 		fi
 	done
 	if [ -d "$orig_pi_dir/npm/node_modules/@tintinweb/pi-subagents" ]; then
 		ln -s "$orig_pi_dir/npm" "$PI_CODING_AGENT_DIR/npm" || return 1
 	fi
 	if [ -f "$orig_pi_dir/settings.json" ]; then
-		jq '{defaultProvider, defaultModel, defaultThinkingLevel, packages: [(.packages // [])[] | select(type == "string" and test("^npm:@tintinweb/pi-subagents"))]} | with_entries(select(.value != null))' "$orig_pi_dir/settings.json" >"$PI_CODING_AGENT_DIR/settings.json" || return 1
-		chmod 600 "$PI_CODING_AGENT_DIR/settings.json" || return 1
+		(umask 077 && jq '{defaultProvider, defaultModel, defaultThinkingLevel, packages: [(.packages // [])[] | select(type == "string" and test("^npm:@tintinweb/pi-subagents"))]} | with_entries(select(.value != null))' "$orig_pi_dir/settings.json" >"$PI_CODING_AGENT_DIR/settings.json") || return 1
 		jq -e 'any((.packages // [])[]; type == "string" and test("^npm:@tintinweb/pi-subagents"))' "$PI_CODING_AGENT_DIR/settings.json" >/dev/null 2>&1 && seeded_subagents=1 || true
 		seeded_model=$(jq -r '.defaultModel // empty' "$PI_CODING_AGENT_DIR/settings.json")
 	fi
@@ -143,7 +142,10 @@ smoke_pi() {
 	done
 	"$ROOT/jstack" uninstall --harness pi --plugins flow,spec,pstack >"$dir/uninstall.log" 2>&1 || { say "✗ Pi: 个人卸载失败"; rc=1; }
 	if [ "$seeded_subagents" -eq 1 ]; then
-		jq -e --arg m "$seeded_model" 'any((.packages // [])[]; type == "string" and test("^npm:@tintinweb/pi-subagents")) and (($m == "") or (.defaultModel == $m))' "$PI_CODING_AGENT_DIR/settings.json" >/dev/null || { say "✗ Pi: 卸载未保留原有 pi-subagents 或 defaultModel"; rc=1; }
+		jq -e 'any((.packages // [])[]; type == "string" and test("^npm:@tintinweb/pi-subagents"))' "$PI_CODING_AGENT_DIR/settings.json" >/dev/null || { say "✗ Pi: 卸载未保留原有 pi-subagents"; rc=1; }
+	fi
+	if [ -n "$seeded_model" ]; then
+		jq -e --arg m "$seeded_model" '.defaultModel == $m' "$PI_CODING_AGENT_DIR/settings.json" >/dev/null || { say "✗ Pi: 卸载未保留原有 defaultModel"; rc=1; }
 	fi
 	_smoke_check_clean_repo Pi "$repo" || rc=1
 	return "$rc"
@@ -249,15 +251,15 @@ smoke_codex() {
 }
 
 smoke_claude_code() {
-	local orig_claude_cfg="${CLAUDE_CONFIG_DIR:-$HOME/.claude}" seeded_env=
+	local orig_claude_cfg="${CLAUDE_CONFIG_DIR:-$HOME/.claude}" seeded_env= seeded_model=
 	local -x HOME="$WORK/smoke/claude-home"
 	local -x CLAUDE_CONFIG_DIR="$HOME/.claude"
 	local dir="$WORK/smoke/claude-code" repo="$WORK/smoke/claude-code/project" out prompt model_args=()
 	mkdir -p "$dir" "$CLAUDE_CONFIG_DIR"
 	if [ -f "$orig_claude_cfg/settings.json" ]; then
-		jq '{env: (.env // {})} + (if .model then {model: .model} else {} end)' "$orig_claude_cfg/settings.json" >"$CLAUDE_CONFIG_DIR/settings.json" || return 1
-		chmod 600 "$CLAUDE_CONFIG_DIR/settings.json" || return 1
+		(umask 077 && jq '{env: (.env // {})} + (if .model then {model: .model} else {} end)' "$orig_claude_cfg/settings.json" >"$CLAUDE_CONFIG_DIR/settings.json") || return 1
 		seeded_env=$(jq -c '.env // {}' "$CLAUDE_CONFIG_DIR/settings.json")
+		seeded_model=$(jq -r '.model // empty' "$CLAUDE_CONFIG_DIR/settings.json")
 	fi
 	_smoke_make_clean_repo "$repo" || return 1
 	(cd "$repo" && _smoke_personal_lifecycle "Claude Code" claude-code "$dir/claude") || return 1
@@ -269,6 +271,9 @@ smoke_claude_code() {
 	"$ROOT/jstack" uninstall --harness claude-code --plugins flow,spec,pstack >"$dir/uninstall.log" 2>&1 || { say "✗ Claude Code: 个人卸载失败"; return 1; }
 	if [ -n "$seeded_env" ]; then
 		jq -e --argjson env "$seeded_env" '(.env // {}) == $env' "$CLAUDE_CONFIG_DIR/settings.json" >/dev/null || { say "✗ Claude Code: 卸载未保留原有 settings.json env"; return 1; }
+	fi
+	if [ -n "$seeded_model" ]; then
+		jq -e --arg m "$seeded_model" '.model == $m' "$CLAUDE_CONFIG_DIR/settings.json" >/dev/null || { say "✗ Claude Code: 卸载未保留原有 settings.json model"; return 1; }
 	fi
 	_smoke_check_clean_repo "Claude Code" "$repo" || return 1
 	say "✓ Claude Code: 个人插件安装、会话与卸载通过"
