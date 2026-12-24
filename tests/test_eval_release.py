@@ -329,6 +329,7 @@ if args[:3] == ["plugin", "marketplace", "add"]:
     print(json.dumps({{"marketplaceName": "jstack"}}))
     sys.exit(0)
 if args[:2] == ["plugin", "list"]:
+    assert "--marketplace" in args, f"unscoped codex plugin list: {{args}}"
     print(json.dumps({{"installed": json.loads(inst_p.read_text()) if inst_p.is_file() else [], "available": []}}))
     sys.exit(0)
 if args[:2] == ["plugin", "add"]:

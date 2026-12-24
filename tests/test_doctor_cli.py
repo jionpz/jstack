@@ -209,6 +209,31 @@ class DoctorAndCliTests(unittest.TestCase):
         self.assertEqual(oc.returncode, 1)
         self.assertEqual(json.loads(oc.stdout)["status"], "unsupported")
 
+    def test_doctor_codex_scopes_plugin_list_to_cached_marketplace(self) -> None:
+        codex_home = self.iso.home / ".codex"
+        flow_cache = codex_home / "plugins/cache/jstack/flow/5.0.2+jstack.fcd042c"
+        shutil.copytree(REPO / "plugins/flow", flow_cache)
+        calls = self.iso.base / "codex-calls.log"
+        self.iso.write_shim("codex", f"""#!{os.sys.executable}
+import json, sys
+args = sys.argv[1:]
+with open({str(calls)!r}, "a", encoding="utf-8") as fh:
+    fh.write(" ".join(args) + "\\n")
+if args[:2] == ["plugin", "list"]:
+    if "--marketplace" not in args:
+        sys.exit(99)
+    print(json.dumps({{"installed": [{{"pluginId": "flow@jstack", "installed": True, "enabled": True}}], "available": []}}))
+    sys.exit(0)
+sys.exit(2)
+""")
+        env = self.iso.env({"CODEX_HOME": str(codex_home)})
+        r = run_cmd([str(JSTACK), "doctor", "--harness", "codex", "--json"], env=env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        d = json.loads(r.stdout)
+        self.assertTrue(d["ok"])
+        self.assertEqual(d["plugins"]["flow"]["state"], "discovered")
+        self.assertEqual(calls.read_text(encoding="utf-8").splitlines(), ["plugin list --marketplace jstack --json"])
+
     def test_release_manifest_provenance_and_tree_hash(self) -> None:
         rm_path = REPO / "plugins/release-manifest.json"
         self.assertTrue(rm_path.is_file())

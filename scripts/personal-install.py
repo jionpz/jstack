@@ -887,7 +887,7 @@ def omp_uninstall(plugins: list[str]) -> None:
 def codex_installed_entries(codex_home: Path, env_extra: dict[str, str]) -> dict[str, dict[str, Any]]:
     if not codex_home.is_dir():
         return {}
-    proc = run_cli(["codex", "plugin", "list", "--json"], env_extra=env_extra, check_ok=True)
+    proc = run_cli(["codex", "plugin", "list", "--marketplace", MARKETPLACE, "--json"], env_extra=env_extra, check_ok=True)
     data = read_json_text(proc.stdout)
     if not isinstance(data, dict) or not isinstance(data.get("installed"), list):
         raise InstallError("Codex plugin list --json 返回无效 JSON")

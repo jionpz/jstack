@@ -221,6 +221,7 @@ if args[:3] == ["plugin", "marketplace", "remove"]:
     print(json.dumps({{"marketplaceName": args[3]}}))
     sys.exit(0)
 if args[:2] == ["plugin", "list"]:
+    assert "--marketplace" in args, f"unscoped codex plugin list: {{args}}"
     print(json.dumps({{"installed": load(inst_p, []), "available": []}}))
     sys.exit(0)
 if args[:2] == ["plugin", "add"]:
