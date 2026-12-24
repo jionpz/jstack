@@ -714,24 +714,37 @@ def _collect_codex_sources(home: Path) -> tuple[bool, dict[str, Any], dict[str, 
     sources: dict[str, list[dict[str, Any]]] = {p: [] for p in PLUGINS}
     reg_active: dict[str, bool] = {}
 
-    if cli_ok and codex_home.is_dir():
-        try:
-            proc = subprocess.run(["codex", "plugin", "list", "--json"], env={**os.environ, "CODEX_HOME": str(codex_home)}, text=True, capture_output=True, check=False, timeout=15)
-            data = _read_json_text(proc.stdout) if proc.returncode == 0 else None
-        except (OSError, subprocess.SubprocessError):
-            data = None
-        if isinstance(data, dict) and isinstance(data.get("installed"), list):
-            for it in data["installed"]:
-                if not isinstance(it, dict):
-                    continue
-                pid = str(it.get("pluginId") or "")
-                name, _, mp = pid.partition("@")
-                target_p = "spec" if name == "mattpocock-skills" else name
-                if target_p not in sources:
-                    continue
-                reg_active[f"{mp}/{name}"] = it.get("enabled") is not False and it.get("installed") is not False
-
     cache_root = codex_home / "plugins/cache"
+    cand_mps = (
+        [
+            mp_dir.name for mp_dir in sorted(cache_root.iterdir())
+            if mp_dir.is_dir() and any((mp_dir / n).is_dir() for n in (*PLUGINS, "mattpocock-skills"))
+        ]
+        if cache_root.is_dir()
+        else []
+    )
+    if cli_ok and codex_home.is_dir():
+        for mp_name in cand_mps:
+            try:
+                proc = subprocess.run(
+                    ["codex", "plugin", "list", "--marketplace", mp_name, "--json"],
+                    env={**os.environ, "CODEX_HOME": str(codex_home)},
+                    text=True, capture_output=True, check=False, timeout=15,
+                )
+                data = _read_json_text(proc.stdout) if proc.returncode == 0 else None
+            except (OSError, subprocess.SubprocessError):
+                data = None
+            if isinstance(data, dict) and isinstance(data.get("installed"), list):
+                for it in data["installed"]:
+                    if not isinstance(it, dict):
+                        continue
+                    pid = str(it.get("pluginId") or "")
+                    name, _, mp = pid.partition("@")
+                    target_p = "spec" if name == "mattpocock-skills" else name
+                    if target_p not in sources:
+                        continue
+                    reg_active[f"{mp}/{name}"] = it.get("enabled") is not False and it.get("installed") is not False
+
     if cache_root.is_dir():
         for mp_dir in sorted(cache_root.iterdir()):
             if not mp_dir.is_dir():

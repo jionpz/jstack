@@ -1,6 +1,6 @@
 {
   "name": "jstack",
-  "version": "5.0.1",
+  "version": "5.0.2",
   "description": "jstack v5：仓库自足接入样板与 flow、spec、pstack 个人按需插件分发（支持 Claude Code、Pi、OMP、Cursor、Codex；OpenCode 2 采用通用 AGENTS.md 入口）。",
   "license": "MIT",
   "keywords": [
