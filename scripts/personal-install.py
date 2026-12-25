@@ -1503,13 +1503,29 @@ def claude_is_disabled(cfg_dir: Path, plugin_id: str) -> bool:
     return False
 
 
+def _is_claude_orphaned_cache_dir(path: Path) -> bool:
+    if path.is_symlink() or not path.is_dir():
+        return False
+    marker = path / ".orphaned_at"
+    if marker.is_symlink() or not marker.is_file():
+        return False
+    try:
+        raw = marker.read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeDecodeError):
+        return False
+    return bool(re.fullmatch(r"\d{10,16}", raw))
+
+
 def claude_cache_dirs(cfg_dir: Path, plugin: str) -> list[Path]:
     base = cfg_dir / "plugins/cache" / MARKETPLACE / plugin
     if base.is_symlink() or (base.exists() and not base.is_dir()):
         return [base]
     if not base.is_dir():
         return []
-    return sorted(p for p in base.iterdir() if p.exists() or p.is_symlink())
+    return sorted(
+        p for p in base.iterdir()
+        if (p.exists() or p.is_symlink()) and not _is_claude_orphaned_cache_dir(p)
+    )
 
 
 def claude_targets_for_plugin(cfg_dir: Path, plugin: str, existing: dict[str, Any] | None) -> list[Path]:
@@ -1611,6 +1627,8 @@ def claude_sync(repo_cfg: dict[str, Any], role_models: list[tuple[str, str]], ma
 
         if existing:
             run_cli(["claude", "plugin", "uninstall", pid, "--scope", "user"], env_extra=env_extra)
+            if existing.get("installPath") and Path(existing["installPath"]).is_dir() and not Path(existing["installPath"]).is_symlink():
+                shutil.rmtree(Path(existing["installPath"]))
         for cd in claude_targets_for_plugin(cfg_dir, p, existing):
             if cd.is_dir() and not cd.is_symlink():
                 shutil.rmtree(cd)
@@ -1672,6 +1690,8 @@ def claude_sync(repo_cfg: dict[str, Any], role_models: list[tuple[str, str]], ma
         atomic_write_bytes(mp_here, here_bytes, mode=0o644)
         if j_existing:
             run_cli(["claude", "plugin", "uninstall", j_pid, "--scope", "user"], env_extra=env_extra)
+            if j_existing.get("installPath") and Path(j_existing["installPath"]).is_dir() and not Path(j_existing["installPath"]).is_symlink():
+                shutil.rmtree(Path(j_existing["installPath"]))
         for cd in claude_targets_for_plugin(cfg_dir, "jstack", j_existing):
             if cd.is_dir() and not cd.is_symlink():
                 shutil.rmtree(cd)
@@ -1731,8 +1751,8 @@ def claude_uninstall() -> None:
     if still_active:
         raise InstallError(f"Claude Code 卸载校验失败，宿主配置中仍保留已登记的插件：{', '.join(still_active)}")
 
-    for p, _pid, rpath, existing, _targets in plans:
-        for cd in claude_targets_for_plugin(cfg_dir, p, existing):
+    for p, _pid, rpath, existing, targets in plans:
+        for cd in set(targets) | set(claude_targets_for_plugin(cfg_dir, p, existing)):
             if cd.is_dir() and not cd.is_symlink():
                 shutil.rmtree(cd)
         remove_if_empty(cfg_dir / "plugins/cache" / MARKETPLACE / p)

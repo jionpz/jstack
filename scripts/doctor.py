@@ -437,11 +437,25 @@ def _collect_claude(home: Path) -> tuple[bool, dict[str, list[dict[str, Any]]], 
             if name == "jstack" and entry["active"]:
                 route_dir = ip / "skills/route"
 
+    def _is_claude_orphaned(v: Path) -> bool:
+        if v.is_symlink() or not v.is_dir():
+            return False
+        marker = v / ".orphaned_at"
+        if marker.is_symlink() or not marker.is_file():
+            return False
+        try:
+            return bool(re.fullmatch(r"\d{10,16}", marker.read_text(encoding="utf-8").strip()))
+        except (OSError, UnicodeDecodeError):
+            return False
+
     for p in PLUGINS:
         if p in seen_plugins:
             continue
         p_cache = cache_jstack / p
-        v_dirs = [v for v in sorted(p_cache.iterdir()) if v.is_dir() or v.is_symlink()] if p_cache.is_dir() else []
+        v_dirs = [
+            v for v in sorted(p_cache.iterdir())
+            if (v.is_dir() or v.is_symlink()) and not _is_claude_orphaned(v)
+        ] if p_cache.is_dir() else []
         has_rec = (receipts_dir / f"{p}.json").is_file()
         if v_dirs:
             for vd in v_dirs:

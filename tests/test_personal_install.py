@@ -81,7 +81,11 @@ if args[:2] == ["plugin", "uninstall"]:
     pid = args[2]
     if os.environ.get("CLAUDE_NOOP_UNINSTALL") != "1":
         inst = load(inst_p, {{"version": 2, "plugins": {{}}}})
-        inst.get("plugins", {{}}).pop(pid, None)
+        items = inst.get("plugins", {{}}).pop(pid, [])
+        for it in items:
+            ip = Path(it.get("installPath", ""))
+            if ip.is_dir():
+                (ip / ".orphaned_at").write_text("1798196409921\\n")
         save(inst_p, inst)
     sys.exit(0)
 sys.exit(2)
@@ -1192,9 +1196,13 @@ sys.exit(2)
         shutil.rmtree(cc_dir / "plugins")
         shutil.rmtree(omp_pdir / "cache")
 
-        # 1b. Inert unregistered v5 cache directories (`flow`/`spec`) left behind by `claude plugin uninstall` in v5 do NOT block v6 install/update!
+        # 1b. Inert unregistered v5 cache directories (`flow`/`spec`) and Claude Code `.orphaned_at` old-version tombstones do NOT block v6 install/update/uninstall!
         (cc_dir / "plugins/cache/jstack/flow/5.0.2").mkdir(parents=True, exist_ok=True)
         (cc_dir / "plugins/cache/jstack/spec/1.3.2").mkdir(parents=True, exist_ok=True)
+        old_cc_pstack = cc_dir / "plugins/cache/jstack/pstack/0.15.51-jstack.97c13ca"
+        old_cc_pstack.mkdir(parents=True, exist_ok=True)
+        (old_cc_pstack / ".orphaned_at").write_text("1798196409921\n", encoding="utf-8")
+        (old_cc_pstack / "README.md").write_text("old v5 orphaned snapshot\n", encoding="utf-8")
         (omp_pdir / "cache/plugins/jstack___flow___5.0.2").mkdir(parents=True, exist_ok=True)
         (codex_home / "plugins/cache/jstack/flow/5.0.2").mkdir(parents=True, exist_ok=True)
 
@@ -1254,9 +1262,12 @@ sys.exit(2)
             self.assertEqual(d_res.returncode, 0, f"{h} post-uninstall doctor: {d_res.stdout}{d_res.stderr}")
             self.assertEqual(json.loads(d_res.stdout)["status"], "not_installed")
         self.assertFalse((codex_home / "plugins/.jstack-marketplace").exists())
-        for p_v6 in ("pstack", "matt", "jstack"):
+        for p_v6 in ("matt", "jstack"):
             self.assertFalse((cc_dir / "plugins/cache/jstack" / p_v6).exists())
+        for p_v6 in ("pstack", "matt", "jstack"):
             self.assertFalse((codex_home / "plugins/cache/jstack" / p_v6).exists())
+        # Old pre-existing `.orphaned_at` snapshot and `flow` directory were left untouched while post-uninstall doctor passed (`not_installed`)!
+        self.assertEqual([p.name for p in (cc_dir / "plugins/cache/jstack/pstack").iterdir()], ["0.15.51-jstack.97c13ca"])
         self.assertTrue((cc_dir / "plugins/cache/jstack/flow/5.0.2").is_dir())
         self.assertFalse((omp_pdir / ".jstack-marketplace").exists())
         self.assertEqual([p.name for p in (omp_pdir / "cache/plugins").glob("jstack___*")] if (omp_pdir / "cache/plugins").is_dir() else [], ["jstack___flow___5.0.2"])
