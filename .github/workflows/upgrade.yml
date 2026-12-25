@@ -21,6 +21,12 @@ jobs:
       SOURCE: ${{ matrix.source }}
       GH_TOKEN: ${{ secrets.UPGRADE_TOKEN }}
     steps:
+      - name: 校验 UPGRADE_TOKEN 已配置
+        run: |
+          if [ -z "${GH_TOKEN:-}" ]; then
+            echo "::error::未配置仓库密钥 UPGRADE_TOKEN（需本仓 Contents 与 Pull requests 写权限的细粒度令牌）"
+            exit 1
+          fi
       - uses: actions/checkout@v7
         with:
           token: ${{ secrets.UPGRADE_TOKEN }}
@@ -32,15 +38,33 @@ jobs:
             echo "上游没有变化"
             exit 0
           fi
-          { printf '\n## 检查\n\n```text\n'; ./jstack check 2>&1 || true; printf '```\n'; } >>"$body"
           branch=upgrade/$SOURCE
+          new_sha=$(jq -r --arg s "$SOURCE" '.sources[$s].sha' jstack.json)
+          new_tree=$(jq -r --arg s "$SOURCE" '.sources[$s].tree' jstack.json)
+          bot_email='41898282+github-actions[bot]@users.noreply.github.com'
+          if git fetch -q origin "+refs/heads/$branch:refs/remotes/origin/$branch" 2>/dev/null; then
+            non_bot=$(git log --format='%ae%n%ce' "HEAD..refs/remotes/origin/$branch" | grep -vxF "$bot_email" || true)
+            if [ -n "$non_bot" ]; then
+              echo "::error::远端分支 $branch 存在人工提交，拒绝强推覆盖；请先合并或关闭现有升级 PR"
+              exit 1
+            fi
+            rem_sha=$(git show "refs/remotes/origin/$branch:jstack.json" 2>/dev/null | jq -r --arg s "$SOURCE" '.sources[$s].sha // empty' || true)
+            rem_tree=$(git show "refs/remotes/origin/$branch:jstack.json" 2>/dev/null | jq -r --arg s "$SOURCE" '.sources[$s].tree // empty' || true)
+            if [ "$rem_sha" = "$new_sha" ] && [ "$rem_tree" = "$new_tree" ]; then
+              if [ -n "$(gh pr list --head "$branch" --state open --json number --jq '.[].number')" ]; then
+                echo "现有升级 PR 已是同一上游版本与目录树，无需重复强推"
+                exit 0
+              fi
+            fi
+          fi
+          { printf '\n## 检查\n\n```text\n'; ./jstack check 2>&1 || true; printf '```\n'; } >>"$body"
           title="升级 $SOURCE 到 $(jq -r --arg s "$SOURCE" '.sources[$s] | "\(.version)（\(.sha[:7])）"' jstack.json)"
           git config user.name 'github-actions[bot]'
-          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git config user.email "$bot_email"
           git switch -c "$branch"
           git add -A
           git commit -qm "$title"
-          git push --force origin "$branch"
+          git push --force-with-lease origin "$branch"
           if [ -n "$(gh pr list --head "$branch" --state open --json number --jq '.[].number')" ]; then
             gh pr edit "$branch" --title "$title" --body-file "$body"
           else
