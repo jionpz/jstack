@@ -268,7 +268,14 @@ class UpgradeAndCheckGatesTests(unittest.TestCase):
             self.assertIn("./skills/productivity/grilling", mf_skills)
             self.assertEqual(len(mf_skills), 10)
 
-        # 3. Inline triple-backtick span at line start (` ```foo``` `) does not swallow subsequent markdown links.
+        # 3. Subset `pstack.pick` without `.claude-plugin/plugin.json` still generates a valid Claude manifest with `"name": "pstack"`.
+        (ws / "upstream/pstack/.claude-plugin/plugin.json").unlink()
+        core.build_dist(ws)
+        pstack_gen_mf = json.loads((ws / "dist/claude-code/pstack/.claude-plugin/plugin.json").read_text(encoding="utf-8"))
+        self.assertEqual(pstack_gen_mf["name"], "pstack")
+        shutil.copy2(REPO / "upstream/pstack/.claude-plugin/plugin.json", ws / "upstream/pstack/.claude-plugin/plugin.json")
+
+        # 4. Inline triple-backtick span at line start (` ```foo``` `) does not swallow subsequent markdown links.
         links = core.extract_markdown_links("```foo``` fixed\n\nSee [doc](./real.md).\n")
         self.assertEqual(links, [(3, "./real.md")])
 

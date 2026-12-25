@@ -603,9 +603,19 @@ def _available_agent_names(dist_pstack_dir: Path | None) -> tuple[str, ...]:
     return ()
 
 
-def _check_custom_agent_ownership(agents_dir: Path, receipt: dict[str, Any] | None, dist_pstack_dir: Path | None, label: str) -> None:
+def _check_custom_agent_ownership(
+    agents_dir: Path,
+    receipt: dict[str, Any] | None,
+    dist_pstack_dir: Path | None,
+    label: str,
+    *,
+    recorded_only: bool = False,
+) -> None:
     recorded = (receipt or {}).get("agent_files") or {}
-    names = sorted(set(CUSTOM_AGENTS) | set(recorded.keys()) | set(_available_agent_names(dist_pstack_dir)))
+    if recorded_only and receipt is not None:
+        names = sorted(recorded.keys())
+    else:
+        names = sorted(set(recorded.keys()) | set(_available_agent_names(dist_pstack_dir)))
     for name in names:
         ap = agents_dir / f"{name}.md"
         if not ap.exists() and not ap.is_symlink():
@@ -877,7 +887,7 @@ def opencode_uninstall() -> None:
         plans.append((p, target, rpath, receipt, True))
 
     if p_receipt and p_receipt.get("agent_files"):
-        _check_custom_agent_ownership(agents_dir, p_receipt, p_sdir, "OpenCode")
+        _check_custom_agent_ownership(agents_dir, p_receipt, p_sdir, "OpenCode", recorded_only=True)
 
     for p, target, rpath, receipt, existed in plans:
         removed_any = False
@@ -1247,7 +1257,7 @@ def pi_uninstall() -> None:
                 raise InstallError("；".join(errs))
         if p == "pstack":
             sdir = dist_plugin_dir("pi", "pstack") if dist_plugin_dir("pi", "pstack").is_dir() else None
-            _check_custom_agent_ownership(agent_dir / "agents", receipt, sdir, "Pi")
+            _check_custom_agent_ownership(agent_dir / "agents", receipt, sdir, "Pi", recorded_only=True)
         plans.append((p, pkg_dir, rpath, receipt, registered))
 
     if any_registered and not shutil.which("pi"):

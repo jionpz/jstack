@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parent.parent
 PLUGINS = ("pstack", "matt", "jstack")
 STANDARD_HARNESSES = ("claude-code", "codex", "pi", "omp", "cursor", "opencode")
 SUPPORTED_HARNESSES = (*STANDARD_HARNESSES, "generic")
-MODEL_TIERS = ("deep", "main", "other")
+MODEL_TIERS = ("deep", "main", "light", "other")
 
 
 def _expected_plugin_skills(plugin: str) -> tuple[str, ...]:

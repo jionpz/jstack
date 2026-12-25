@@ -89,6 +89,7 @@ class DoctorV6Tests(unittest.TestCase):
             '{"harnesses": {"cursor": "not-an-object"}}',
             '{"harnesses": {"claude": {"main": "sonnet"}}}',
             '{"harnesses": {"cursor": {"main": 123}}}',
+            '{"harnesses": {"cursor": {"light": 123}}}',
             '{"harnesses": {"generic": "not-an-object"}}',
             '{"harnesses": {"generic": {"dest": 123}}}',
             '{"harnesses": {"generic": {"dest": "   "}}}',

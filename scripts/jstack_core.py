@@ -446,7 +446,19 @@ def build_dist(root: Path = ROOT, dist_root: Path | None = None) -> Path:
     pstack_picks = parse_source_picks(cfg, "pstack")
     matt_picks = parse_source_picks(cfg, "matt")
     pstack_mf_path = up_pstack / ".claude-plugin/plugin.json"
-    pstack_claude_mf = json.loads(pstack_mf_path.read_text(encoding="utf-8")) if pstack_mf_path.is_file() else {"version": pstack_ver}
+    pstack_claude_mf = (
+        json.loads(pstack_mf_path.read_text(encoding="utf-8"))
+        if pstack_mf_path.is_file()
+        else {
+            "name": "pstack",
+            "version": pstack_ver,
+            "description": "Lauren Tan (poteto) 的 pstack 排错、重构、设计与审查技能集。",
+            "author": {"name": "Lauren Tan"},
+            "homepage": "https://github.com/poteto/noodle",
+            "repository": "https://github.com/poteto/noodle",
+            "license": "MIT",
+        }
+    )
 
     out_root = dist_root if dist_root is not None else (root / "dist")
     tmp_parent = out_root.parent
