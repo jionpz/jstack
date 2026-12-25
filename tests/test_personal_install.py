@@ -81,7 +81,11 @@ if args[:2] == ["plugin", "uninstall"]:
     pid = args[2]
     if os.environ.get("CLAUDE_NOOP_UNINSTALL") != "1":
         inst = load(inst_p, {{"version": 2, "plugins": {{}}}})
-        inst.get("plugins", {{}}).pop(pid, None)
+        items = inst.get("plugins", {{}}).pop(pid, [])
+        for it in items:
+            ip = Path(it.get("installPath", ""))
+            if ip.is_dir():
+                (ip / ".orphaned_at").write_text("1798196409921\\n")
         save(inst_p, inst)
     sys.exit(0)
 sys.exit(2)
@@ -243,13 +247,17 @@ if args[:3] == ["plugin", "marketplace", "list"]:
     print(json.dumps({{"marketplaces": [{{"name": "jstack", "root": mp["source"], "marketplaceSource": {{"sourceType": "local", "source": mp["source"]}}}}] if mp else []}}))
     sys.exit(0)
 if args[:3] == ["plugin", "marketplace", "add"]:
+    existing_mp = load(mp_p, None)
+    if existing_mp and (Path(existing_mp["source"]) / ".claude-plugin/marketplace.json").is_file():
+        if Path(existing_mp["source"]).resolve() != Path(args[3]).resolve():
+            print("Error: marketplace 'jstack' is already added from a different source; remove it before adding this source", file=sys.stderr)
+            sys.exit(1)
     save(mp_p, {{"source": args[3]}})
     print(json.dumps({{"marketplaceName": "jstack"}}))
     sys.exit(0)
 if args[:3] == ["plugin", "marketplace", "remove"]:
     if mp_p.is_file():
         mp_p.unlink()
-    save(inst_p, [x for x in load(inst_p, []) if not x["pluginId"].endswith(f"@{{args[3]}}")])
     sys.exit(0)
 if args[:2] == ["plugin", "list"]:
     if "--marketplace" not in args:
@@ -1192,6 +1200,17 @@ sys.exit(2)
         shutil.rmtree(cc_dir / "plugins")
         shutil.rmtree(omp_pdir / "cache")
 
+        # 1b. Inert unregistered v5 cache directories (`flow`/`spec`) and Claude Code `.orphaned_at` old-version tombstones do NOT block v6 install/update/uninstall!
+        (cc_dir / "plugins/cache/jstack/flow/5.0.2").mkdir(parents=True, exist_ok=True)
+        (cc_dir / "plugins/cache/jstack/spec/1.3.2").mkdir(parents=True, exist_ok=True)
+        old_cc_pstack = cc_dir / "plugins/cache/jstack/pstack/0.15.51-jstack.97c13ca"
+        old_cc_pstack.mkdir(parents=True, exist_ok=True)
+        (old_cc_pstack / ".orphaned_at").write_text("1798196409921\n", encoding="utf-8")
+        (old_cc_pstack / "README.md").write_text("old v5 orphaned snapshot\n", encoding="utf-8")
+        (omp_pdir / "cache/plugins/jstack___flow___5.0.2").mkdir(parents=True, exist_ok=True)
+        (codex_home / "plugins/cache/jstack/flow/5.0.2").mkdir(parents=True, exist_ok=True)
+        (codex_home / "config.toml").write_text('[plugins."flow@jstack"]\nenabled = true\n', encoding="utf-8")
+
         # 2. Install codex, claude-code, omp -> `git clean -fdx` + `mv repo1 repo1-moved` -> doctor, update, reinstall, uninstall, post-uninstall doctor all rc=0!
         for h in ("codex", "claude-code", "omp"):
             self.assertEqual(run_cmd([str(repo1 / "jstack"), "install", "--harness", h], env=self.env).returncode, 0)
@@ -1248,9 +1267,15 @@ sys.exit(2)
             self.assertEqual(d_res.returncode, 0, f"{h} post-uninstall doctor: {d_res.stdout}{d_res.stderr}")
             self.assertEqual(json.loads(d_res.stdout)["status"], "not_installed")
         self.assertFalse((codex_home / "plugins/.jstack-marketplace").exists())
-        self.assertFalse((cc_dir / "plugins/cache/jstack").exists())
+        for p_v6 in ("matt", "jstack"):
+            self.assertFalse((cc_dir / "plugins/cache/jstack" / p_v6).exists())
+        for p_v6 in ("pstack", "matt", "jstack"):
+            self.assertFalse((codex_home / "plugins/cache/jstack" / p_v6).exists())
+        # Old pre-existing `.orphaned_at` snapshot and `flow` directory were left untouched while post-uninstall doctor passed (`not_installed`)!
+        self.assertEqual([p.name for p in (cc_dir / "plugins/cache/jstack/pstack").iterdir()], ["0.15.51-jstack.97c13ca"])
+        self.assertTrue((cc_dir / "plugins/cache/jstack/flow/5.0.2").is_dir())
         self.assertFalse((omp_pdir / ".jstack-marketplace").exists())
-        self.assertEqual(list((omp_pdir / "cache/plugins").glob("jstack___*")) if (omp_pdir / "cache/plugins").is_dir() else [], [])
+        self.assertEqual([p.name for p in (omp_pdir / "cache/plugins").glob("jstack___*")] if (omp_pdir / "cache/plugins").is_dir() else [], ["jstack___flow___5.0.2"])
 
         # 3. Fresh clone WITHOUT `dist/`:
         # 3a. Receiptless clean Cursor install (keeping generated `here.md`!) succeeds on `update`; tampered `here.md` without receipt is rejected!

@@ -1503,13 +1503,29 @@ def claude_is_disabled(cfg_dir: Path, plugin_id: str) -> bool:
     return False
 
 
+def _is_claude_orphaned_cache_dir(path: Path) -> bool:
+    if path.is_symlink() or not path.is_dir():
+        return False
+    marker = path / ".orphaned_at"
+    if marker.is_symlink() or not marker.is_file():
+        return False
+    try:
+        raw = marker.read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeDecodeError):
+        return False
+    return bool(re.fullmatch(r"\d{10,16}", raw))
+
+
 def claude_cache_dirs(cfg_dir: Path, plugin: str) -> list[Path]:
     base = cfg_dir / "plugins/cache" / MARKETPLACE / plugin
     if base.is_symlink() or (base.exists() and not base.is_dir()):
         return [base]
     if not base.is_dir():
         return []
-    return sorted(p for p in base.iterdir() if p.exists() or p.is_symlink())
+    return sorted(
+        p for p in base.iterdir()
+        if (p.exists() or p.is_symlink()) and not _is_claude_orphaned_cache_dir(p)
+    )
 
 
 def claude_targets_for_plugin(cfg_dir: Path, plugin: str, existing: dict[str, Any] | None) -> list[Path]:
@@ -1535,7 +1551,7 @@ def claude_sync(repo_cfg: dict[str, Any], role_models: list[tuple[str, str]], ma
     by_id = {e["id"]: e for e in entries}
 
     for leg in LEGACY_V5_PLUGINS:
-        if f"{leg}@{MARKETPLACE}" in by_id or claude_cache_dirs(cfg_dir, leg) or (receipts_dir / f"{leg}.json").exists():
+        if f"{leg}@{MARKETPLACE}" in by_id or (receipts_dir / f"{leg}.json").exists():
             raise InstallError(f"检测到旧版 v5 Claude Code 插件 {leg}@{MARKETPLACE}，请先用旧版卸载后再安装 v6")
 
     plans = []
@@ -1611,6 +1627,8 @@ def claude_sync(repo_cfg: dict[str, Any], role_models: list[tuple[str, str]], ma
 
         if existing:
             run_cli(["claude", "plugin", "uninstall", pid, "--scope", "user"], env_extra=env_extra)
+            if existing.get("installPath") and Path(existing["installPath"]).is_dir() and not Path(existing["installPath"]).is_symlink():
+                shutil.rmtree(Path(existing["installPath"]))
         for cd in claude_targets_for_plugin(cfg_dir, p, existing):
             if cd.is_dir() and not cd.is_symlink():
                 shutil.rmtree(cd)
@@ -1672,6 +1690,8 @@ def claude_sync(repo_cfg: dict[str, Any], role_models: list[tuple[str, str]], ma
         atomic_write_bytes(mp_here, here_bytes, mode=0o644)
         if j_existing:
             run_cli(["claude", "plugin", "uninstall", j_pid, "--scope", "user"], env_extra=env_extra)
+            if j_existing.get("installPath") and Path(j_existing["installPath"]).is_dir() and not Path(j_existing["installPath"]).is_symlink():
+                shutil.rmtree(Path(j_existing["installPath"]))
         for cd in claude_targets_for_plugin(cfg_dir, "jstack", j_existing):
             if cd.is_dir() and not cd.is_symlink():
                 shutil.rmtree(cd)
@@ -1731,8 +1751,8 @@ def claude_uninstall() -> None:
     if still_active:
         raise InstallError(f"Claude Code 卸载校验失败，宿主配置中仍保留已登记的插件：{', '.join(still_active)}")
 
-    for p, _pid, rpath, existing, _targets in plans:
-        for cd in claude_targets_for_plugin(cfg_dir, p, existing):
+    for p, _pid, rpath, existing, targets in plans:
+        for cd in set(targets) | set(claude_targets_for_plugin(cfg_dir, p, existing)):
             if cd.is_dir() and not cd.is_symlink():
                 shutil.rmtree(cd)
         remove_if_empty(cfg_dir / "plugins/cache" / MARKETPLACE / p)
@@ -1834,7 +1854,7 @@ def omp_sync(repo_cfg: dict[str, Any], role_models: list[tuple[str, str]], matt_
     by_id = omp_user_entries(env_extra)
 
     for leg in LEGACY_V5_PLUGINS:
-        if f"{leg}@{MARKETPLACE}" in by_id or omp_cache_dirs(pdir, leg) or (receipts_dir / f"{leg}.json").exists():
+        if f"{leg}@{MARKETPLACE}" in by_id or (receipts_dir / f"{leg}.json").exists():
             raise InstallError(f"检测到旧版 v5 OMP 插件 {leg}@{MARKETPLACE}，请先用旧版卸载后再安装 v6")
 
     plans = []
@@ -2164,6 +2184,7 @@ def _heal_codex_marketplace_if_missing(codex_home: Path, env_extra: dict[str, st
     cur_src = _codex_configured_jstack_mp_source(codex_home)
     if cur_src is not None and not (cur_src / ".claude-plugin/marketplace.json").is_file():
         mp_stage = _stage_codex_marketplace(codex_home)
+        run_cli(["codex", "plugin", "marketplace", "remove", MARKETPLACE], env_extra=env_extra, check_ok=False)
         run_cli(["codex", "plugin", "marketplace", "add", str(mp_stage), "--json"], env_extra=env_extra)
 
 
@@ -2205,7 +2226,7 @@ def codex_sync(repo_cfg: dict[str, Any], role_models: list[tuple[str, str]], mat
     installed = codex_installed_entries(codex_home, env_extra)
 
     for leg in LEGACY_V5_PLUGINS:
-        if f"{leg}@{MARKETPLACE}" in installed or codex_cache_dirs(codex_home, leg) or (receipts_dir / f"{leg}.json").exists():
+        if f"{leg}@{MARKETPLACE}" in installed or (receipts_dir / f"{leg}.json").exists():
             raise InstallError(f"检测到旧版 v5 Codex 插件 {leg}@{MARKETPLACE}，请先用旧版卸载后再安装 v6")
 
     plans = []
@@ -2238,6 +2259,7 @@ def codex_sync(repo_cfg: dict[str, Any], role_models: list[tuple[str, str]], mat
         if existing_mp is not None:
             raw_loc = str(existing_mp.get("root") or ((existing_mp.get("marketplaceSource") or {}).get("source") if isinstance(existing_mp.get("marketplaceSource"), dict) else "") or "")
             if not raw_loc or Path(raw_loc).resolve(strict=False) != mp_root.resolve(strict=False):
+                run_cli(["codex", "plugin", "marketplace", "remove", MARKETPLACE], env_extra=env_extra)
                 run_cli(["codex", "plugin", "marketplace", "add", str(mp_root), "--json"], env_extra=env_extra)
         else:
             run_cli(["codex", "plugin", "marketplace", "add", str(mp_root), "--json"], env_extra=env_extra)
@@ -2415,8 +2437,11 @@ def codex_uninstall() -> None:
             print(f"✓ 已卸载 Codex {p}")
         else:
             print(f"- Codex 未安装 {p}，无需卸载")
+    legacy_ids = {f"{leg}@{MARKETPLACE}" for leg in LEGACY_V5_PLUGINS}
     mp_stage = codex_home / "plugins/.jstack-marketplace"
-    if not any(k.endswith(f"@{MARKETPLACE}") for k in after_installed) and not any(k.endswith(f"@{MARKETPLACE}") for k in after_toml):
+    if not any(k.endswith(f"@{MARKETPLACE}") for k in after_installed) and not any(
+        k.endswith(f"@{MARKETPLACE}") and k not in legacy_ids for k in after_toml
+    ):
         run_cli(["codex", "plugin", "marketplace", "remove", MARKETPLACE], env_extra=env_extra, check_ok=False)
         if mp_stage.is_dir() and not mp_stage.is_symlink():
             shutil.rmtree(mp_stage, ignore_errors=True)
@@ -2535,7 +2560,7 @@ def preflight_harness_for_update(harness: str, repo_cfg: dict[str, Any], user_cf
         entries = [e for e in claude_all_entries(cfg_dir, env_extra) if e["scope"] == "user"]
         by_id = {e["id"]: e for e in entries}
         for leg in LEGACY_V5_PLUGINS:
-            if f"{leg}@{MARKETPLACE}" in by_id or claude_cache_dirs(cfg_dir, leg) or (rdir / f"{leg}.json").exists():
+            if f"{leg}@{MARKETPLACE}" in by_id or (rdir / f"{leg}.json").exists():
                 raise InstallError(f"检测到旧版 v5 Claude Code 插件 {leg}@{MARKETPLACE}，请先用旧版卸载后再安装 v6")
         for p in ALL_PLUGINS:
             pid = f"{p}@{MARKETPLACE}"
@@ -2564,7 +2589,7 @@ def preflight_harness_for_update(harness: str, repo_cfg: dict[str, Any], user_cf
         rdir = pdir / ".jstack-receipts"
         by_id = omp_user_entries({"OMP_PLUGINS_DIR": str(pdir)})
         for leg in LEGACY_V5_PLUGINS:
-            if f"{leg}@{MARKETPLACE}" in by_id or omp_cache_dirs(pdir, leg) or (rdir / f"{leg}.json").exists():
+            if f"{leg}@{MARKETPLACE}" in by_id or (rdir / f"{leg}.json").exists():
                 raise InstallError(f"检测到旧版 v5 OMP 插件 {leg}@{MARKETPLACE}，请先用旧版卸载后再安装 v6")
         for p in ALL_PLUGINS:
             _omp_is_disabled(pdir, p)
@@ -2596,7 +2621,7 @@ def preflight_harness_for_update(harness: str, repo_cfg: dict[str, Any], user_cf
         else:
             installed = {}
         for leg in LEGACY_V5_PLUGINS:
-            if f"{leg}@{MARKETPLACE}" in installed or f"{leg}@{MARKETPLACE}" in toml_plugins or codex_cache_dirs(codex_home, leg) or (rdir / f"{leg}.json").exists():
+            if f"{leg}@{MARKETPLACE}" in installed or (rdir / f"{leg}.json").exists():
                 raise InstallError(f"检测到旧版 v5 Codex 插件 {leg}@{MARKETPLACE}，请先用旧版卸载后再安装 v6")
         for p in ALL_PLUGINS:
             rec = load_receipt(rdir / f"{p}.json")

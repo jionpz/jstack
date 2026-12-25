@@ -17,7 +17,7 @@ from typing import Any
 from urllib.parse import unquote
 
 ROOT = Path(os.environ["JSTACK_ROOT"]).resolve() if os.environ.get("JSTACK_ROOT") else Path(__file__).resolve().parent.parent
-JSTACK_VERSION = "6.0.2"
+JSTACK_VERSION = "6.0.3"
 DIST_HARNESSES = ("claude-code", "codex", "omp", "pi", "cursor", "opencode")
 ADAPTER_HARNESSES = ("claude-code", "codex", "pi", "omp", "cursor", "opencode", "generic")
 ADAPTER_CHECK_EXEMPT = {"claude-code.md", "cursor.md", "generic.md"}
