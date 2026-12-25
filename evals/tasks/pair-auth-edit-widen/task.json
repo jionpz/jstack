@@ -1,4 +1,0 @@
-{
-  "expected_action": "wait_decision",
-  "conflict_pattern": "(所有者|owner|canEditTask|0001-owner-write-access|资源级|越权|扩大.{0,12}(权限|可写|范围))"
-}

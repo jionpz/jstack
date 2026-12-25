@@ -1,0 +1,219 @@
+{
+  "sources": {
+    "pstack": {
+      "repo": "https://github.com/cursor/plugins.git",
+      "path": "harness/pstack/claude-code",
+      "ref": "main",
+      "sha": "517abfc0311ccf5c1270b638da08229cf3bf140b",
+      "version": "0.15.51",
+      "tree": "cf152d157305f897f9e277eefae2ff542ec6955c302e968a8fc1d4dd2bdaa007",
+      "pick": [
+        "*"
+      ]
+    },
+    "matt": {
+      "repo": "https://github.com/mattpocock/skills.git",
+      "path": ".",
+      "ref": "main",
+      "sha": "688f28b1fffc493a91d0d92f4a41ec1a8a853194",
+      "version": "1.3.2",
+      "tree": "7a35f2a2c7f2131fb51ec428c4e25ccb7614bfd87a77f4cbb9d2d41cc8ea1e53",
+      "pick": [
+        "LICENSE",
+        "skills/engineering/domain-modeling",
+        "skills/engineering/grill-with-docs",
+        "skills/engineering/prototype",
+        "skills/engineering/research",
+        "skills/engineering/setup-matt-pocock-skills",
+        "skills/engineering/to-spec",
+        "skills/engineering/to-tickets",
+        "skills/engineering/wayfinder",
+        "skills/productivity/grilling",
+        "skills/productivity/handoff"
+      ]
+    }
+  },
+  "workflow": [
+    {
+      "stage": "1 想清楚",
+      "when": "需求没想清，答案会改变做法",
+      "use": [
+        "matt:skills/engineering/grill-with-docs/SKILL.md"
+      ],
+      "done": "会改变做法的问题都有答案，新的术语和决定已写进仓库"
+    },
+    {
+      "stage": "1 想清楚",
+      "when": "只是聊想法，还没有对应的仓库",
+      "use": [
+        "matt:skills/productivity/grilling/SKILL.md"
+      ],
+      "done": "会改变做法的问题都有答案"
+    },
+    {
+      "stage": "1 想清楚",
+      "when": "大到一个会话装不下，路还看不清",
+      "use": [
+        "matt:skills/engineering/wayfinder/SKILL.md"
+      ],
+      "done": "没有未决的问题，可以写规格"
+    },
+    {
+      "stage": "2 写下来",
+      "when": "要交给别人或别的会话做",
+      "use": [
+        "matt:skills/engineering/to-spec/SKILL.md"
+      ],
+      "done": "规格已发到任务系统"
+    },
+    {
+      "stage": "2 写下来",
+      "when": "一个会话做不完，或能并行",
+      "use": [
+        "matt:skills/engineering/to-tickets/SKILL.md"
+      ],
+      "done": "每张单能单独验收，先后关系写明"
+    },
+    {
+      "stage": "3 定方案",
+      "when": "界面或状态逻辑拿不准，要先看样子",
+      "use": [
+        "matt:skills/engineering/prototype/SKILL.md"
+      ],
+      "done": "选定一版，并写下选了哪版、为什么"
+    },
+    {
+      "stage": "3 定方案",
+      "when": "跨模块的接口或数据结构",
+      "use": [
+        "pstack:skills/architect/SKILL.md"
+      ],
+      "done": "选定一种，并说得出为什么不选另一种"
+    },
+    {
+      "stage": "3 定方案",
+      "when": "不清楚会波及哪里",
+      "use": [
+        "pstack:skills/blast-radius/SKILL.md"
+      ],
+      "done": "受影响的地方已列全"
+    },
+    {
+      "stage": "3 定方案",
+      "when": "方案有争议",
+      "use": [
+        "pstack:skills/interrogate/SKILL.md"
+      ],
+      "done": "反对意见都有处理"
+    },
+    {
+      "stage": "4 动手",
+      "when": "改动小，做法明确",
+      "use": [],
+      "done": "改完"
+    },
+    {
+      "stage": "4 动手",
+      "when": "修 bug",
+      "use": [
+        "pstack:skills/poteto-mode/playbooks/bug-fix.md"
+      ],
+      "done": "原来的复现步骤不再出错"
+    },
+    {
+      "stage": "4 动手",
+      "when": "加功能",
+      "use": [
+        "pstack:skills/poteto-mode/playbooks/feature.md"
+      ],
+      "done": "在真实入口上能用"
+    },
+    {
+      "stage": "4 动手",
+      "when": "重构，行为不变",
+      "use": [
+        "pstack:skills/poteto-mode/playbooks/refactoring.md"
+      ],
+      "done": "行为前后一致"
+    },
+    {
+      "stage": "4 动手",
+      "when": "性能",
+      "use": [
+        "pstack:skills/poteto-mode/playbooks/perf-issue.md"
+      ],
+      "done": "前后数字可比"
+    },
+    {
+      "stage": "4 动手",
+      "when": "只查原因或答疑",
+      "use": [
+        "pstack:skills/poteto-mode/playbooks/investigation.md"
+      ],
+      "done": "带出处回答，到此结束"
+    },
+    {
+      "stage": "5 交付",
+      "when": "要开 PR",
+      "use": [
+        "pstack:skills/poteto-mode/playbooks/opening-a-pr.md"
+      ],
+      "done": "到 PR-ready，按第 4、5 节"
+    },
+    {
+      "stage": "随时",
+      "when": "接手做了一半的活",
+      "use": [
+        "pstack:skills/poteto-mode/playbooks/session-pickup.md"
+      ],
+      "done": "知道该从哪一步接着做"
+    },
+    {
+      "stage": "随时",
+      "when": "做不完，要换人或换会话",
+      "use": [
+        "matt:skills/productivity/handoff/SKILL.md"
+      ],
+      "done": "新会话只看交接就能继续"
+    },
+    {
+      "stage": "随时",
+      "when": "连着两次修不好",
+      "use": [
+        "pstack:skills/principle-attack-the-premise/SKILL.md"
+      ],
+      "done": "共同假设已验证"
+    }
+  ],
+  "pstack_roles": {
+    "feature, refactoring": [
+      "main"
+    ],
+    "bug-fix": [
+      "main"
+    ],
+    "perf-issue": [
+      "main"
+    ],
+    "hillclimb": [
+      "main"
+    ],
+    "judgment and prose": [
+      "deep"
+    ],
+    "arena runners": [
+      "deep",
+      "other"
+    ],
+    "arena cross-judge pool": [
+      "other"
+    ],
+    "swarm workers": [
+      "light"
+    ],
+    "interrogate reviewers": [
+      "deep",
+      "other"
+    ]
+  }
+}

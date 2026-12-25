@@ -1,0 +1,143 @@
+"""Tests for JStack v6 `./jstack stats` rework blame, PR review group split, needs-human median, and offline fallback."""
+from __future__ import annotations
+
+import datetime as dt
+import json
+import sys
+import time
+import unittest
+from pathlib import Path
+
+from _harness import IsolatedEnv, JSTACK, run_cmd
+
+
+def _iso_utc(ts: int) -> str:
+    return dt.datetime.fromtimestamp(ts, tz=dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+class StatsV6Tests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.iso = IsolatedEnv("js-stat6-")
+        self.addCleanup(self.iso.cleanup)
+        self.repo = self.iso.base / "biz"
+        self.repo.mkdir(parents=True)
+        run_cmd(["git", "init", "-qb", "main"], cwd=self.repo)
+        run_cmd(["git", "config", "user.name", "AliceSensitiveName"], cwd=self.repo)
+        run_cmd(["git", "config", "user.email", "alice@example.com"], cwd=self.repo)
+        run_cmd(["git", "remote", "add", "origin", "https://github.com/acme/biz.git"], cwd=self.repo)
+
+    def _commit_at(self, ts: int, msg: str, files: dict[str, str]) -> str:
+        for rel, content in files.items():
+            fp = self.repo / rel
+            fp.parent.mkdir(parents=True, exist_ok=True)
+            fp.write_text(content, encoding="utf-8")
+        run_cmd(["git", "add", "-A"], cwd=self.repo)
+        date_str = f"{ts} +0000"
+        env = self.iso.env({"GIT_AUTHOR_DATE": date_str, "GIT_COMMITTER_DATE": date_str})
+        c = run_cmd(["git", "commit", "-qm", msg], cwd=self.repo, env=env)
+        self.assertEqual(c.returncode, 0, c.stderr)
+        return run_cmd(["git", "rev-parse", "HEAD"], cwd=self.repo).stdout.strip()
+
+    def test_rework_detection_exclusions_pr_split_needs_human_and_offline_fallback(self) -> None:
+        now = int(time.time())
+        # Initial scaffold before the 3-week window; place mature commits in week -2 (now - 18d .. now - 16d).
+        self._commit_at(now - 25 * 86400, "chore: initial scaffold", {"src/calc.py": "def base():\n    return 1\n"})
+        t0 = now - 20 * 86400
+
+        # Commit A (with PR #1, 1 round PASS): adds bug in src/calc.py -> fixed 2 days later => reworked!
+        sha_a = self._commit_at(t0 + 2 * 86400, "feat: add discount (#1)", {
+            "src/calc.py": "def base():\n    return 1\n\ndef discount(x):\n    return x - 999\n",
+        })
+        # Commit B (with PR #2, 2 rounds PASS+NOTES): clean code, plus docs/tests/lockfile/migration touched later => NOT reworked!
+        sha_b = self._commit_at(t0 + 2 * 86400 + 3600, "feat: add tax (#2)", {
+            "src/tax.py": "def tax(x):\n    return x * 2\n",
+            "docs/guide.md": "old doc line\n",
+            "tests/test_tax.py": "assert 1 == 1\n",
+            "package-lock.json": '{"lock": 1}\n',
+            "migrations/001.sql": "SELECT 1;\n",
+        })
+        # Commit C (no PR review line, control group): adds bug in src/ctrl.py -> fixed 1 day later => reworked!
+        sha_c = self._commit_at(t0 + 2 * 86400 + 7200, "feat: quick hack (#3)", {
+            "src/ctrl.py": "def ctrl():\n    return 1 / 0\n",
+        })
+        # Fix commit within 7 days fixing Commit A and Commit C, plus modifying Commit B's non-code files.
+        sha_fix = self._commit_at(t0 + 4 * 86400, "fix: repair discount and ctrl (#4)", {
+            "src/calc.py": "def base():\n    return 1\n\ndef discount(x):\n    return max(0, x - 10)\n",
+            "src/ctrl.py": "def ctrl():\n    return 42\n",
+            "docs/guide.md": "updated doc line\n",
+            "tests/test_tax.py": "assert 2 == 2\n",
+            "package-lock.json": '{"lock": 2}\n',
+            "migrations/001.sql": "SELECT 2;\n",
+        })
+        # Commit in the last 7 days (immature window -> "未满 7 天").
+        self._commit_at(now - 2 * 86400, "feat: brand new feature (#5)", {
+            "src/new.py": "NEW = True\n",
+        })
+
+        # 1a. Missing `gh` binary in PATH: 2 metric columns, exit 0.
+        for tool in ("bash", "git", "python3", "dirname", "pwd", "mktemp", "rm"):
+            real = run_cmd(["which", tool]).stdout.strip()
+            if real and not (self.iso.bin_dir / tool).exists():
+                (self.iso.bin_dir / tool).symlink_to(real)
+        no_gh_env = self.iso.env(inherit_path=False)
+
+        r_off = run_cmd([str(JSTACK), "stats", "--weeks", "3"], cwd=self.repo, env=no_gh_env)
+        self.assertEqual(r_off.returncode, 0, r_off.stderr)
+        self.assertIn("| 周（UTC） | 合入数 | 返工率 |", r_off.stdout)
+        self.assertNotIn("一次过", r_off.stdout)
+        self.assertIn("50% (2/4)", r_off.stdout)
+        self.assertIn("未满 7 天", r_off.stdout)
+        self.assertNotIn("AliceSensitiveName", r_off.stdout)
+
+        # 1b. `gh` present but unauthenticated (`gh auth status` != 0): also 2 metric columns, exit 0.
+        self.iso.write_shim("gh", "#!/bin/sh\nexit 1\n")
+        r_unauth = run_cmd([str(JSTACK), "stats", "--weeks", "3"], cwd=self.repo, env=no_gh_env)
+        self.assertEqual(r_unauth.returncode, 0, r_unauth.stderr)
+        self.assertIn("| 周（UTC） | 合入数 | 返工率 |", r_unauth.stdout)
+        self.assertNotIn("一次过", r_unauth.stdout)
+
+        r_off_json = json.loads(run_cmd([str(JSTACK), "stats", "--weeks", "3", "--json"], cwd=self.repo, env=no_gh_env).stdout)
+        rw_shas = {item["commit"] for item in r_off_json["reworked_commits"]}
+        self.assertEqual(rw_shas, {sha_a, sha_c})
+        self.assertNotIn(sha_b, rw_shas)
+        self.assertNotIn(sha_fix, rw_shas)
+
+        # 2. Connected `gh` shim: splits rework by `复核` line, computes 一次过, 平均轮数, and needs-human median hours.
+        prs_payload = [
+            {"number": 1, "mergedAt": _iso_utc(t0 + 2 * 86400), "mergeCommit": {"oid": sha_a}, "body": f"验证版本：{sha_a}\n复核：1 轮，PASS，subagent\n"},
+            {"number": 2, "mergedAt": _iso_utc(t0 + 2 * 86400 + 3600), "mergeCommit": {"oid": sha_b}, "body": f"验证版本：{sha_b}\n复核：2 轮，PASS+NOTES，subagent\n"},
+            {"number": 3, "mergedAt": _iso_utc(t0 + 2 * 86400 + 7200), "mergeCommit": {"oid": sha_c}, "body": "no review metadata\n"},
+            {"number": 4, "mergedAt": _iso_utc(t0 + 4 * 86400), "mergeCommit": {"oid": sha_fix}, "body": "no review metadata\n"},
+        ]
+        nh_t1 = t0 + 3 * 86400
+        events_payload = [
+            {"event": "labeled", "created_at": _iso_utc(nh_t1), "label": {"name": "needs-human"}, "issue": {"number": 10}},
+            {"event": "unlabeled", "created_at": _iso_utc(nh_t1 + 4 * 3600), "label": {"name": "needs-human"}, "issue": {"number": 10}},
+            {"event": "labeled", "created_at": _iso_utc(nh_t1 + 3600), "label": {"name": "needs-human"}, "issue": {"number": 11}},
+            {"event": "closed", "created_at": _iso_utc(nh_t1 + 9 * 3600), "issue": {"number": 11}},
+        ]
+        self.iso.write_shim("gh", f"""#!{sys.executable}
+import json, sys
+args = sys.argv[1:]
+if args[:2] == ["auth", "status"]:
+    sys.exit(0)
+if args[:2] == ["repo", "view"]:
+    print(json.dumps({{"nameWithOwner": "acme/biz"}}))
+    sys.exit(0)
+if args[:2] == ["pr", "list"]:
+    print(json.dumps({json.dumps(prs_payload)}))
+    sys.exit(0)
+if args[:1] == ["api"]:
+    if "page=1" in args[1]:
+        print(json.dumps({json.dumps(events_payload)}))
+    else:
+        print("[]")
+    sys.exit(0)
+sys.exit(1)
+""")
+
+        r_on = run_cmd([str(JSTACK), "stats", "--weeks", "3"], cwd=self.repo, env=no_gh_env)
+        self.assertEqual(r_on.returncode, 0, r_on.stderr)
+        self.assertIn("有复核 50% (1/2) / 无复核 50% (1/2)", r_on.stdout)
+        self.assertIn("| 50% (1/2) | 1.5 | 2 次（中位 6.0h） |", r_on.stdout)
+        self.assertNotIn("AliceSensitiveName", r_on.stdout)

@@ -9,7 +9,7 @@ from _harness import REPO
 class ShellLocaleTests(unittest.TestCase):
     def test_bash32_locale_and_local_cross_ref(self) -> None:
         files = [REPO / "jstack"]
-        for pattern in ("src/**/*.sh", "patches/**/*.sh", "tests/*.sh", "evals/*.sh", "scripts/*.sh", "examples/**/*.sh"):
+        for pattern in ("skills/**/*.sh", "tests/*.sh", "scripts/*.sh"):
             files += sorted(REPO.glob(pattern))
         locale = re.compile(rb"\$[A-Za-z_][A-Za-z0-9_]*[^\x00-\x7F]")
         decl = re.compile(r"^\s*(?:local|declare)\s+(.*)$")

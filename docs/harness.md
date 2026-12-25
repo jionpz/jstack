@@ -1,23 +1,23 @@
-# Harness 能力、模型、权限与五端映射（v5）
+# 各宿主安装方式与实测状态（v6）
 
-模型选择、权限审批、沙箱边界与回合结束均由各宿主原生承担（[ADR-0009](adr/0009-model-choice-belongs-to-the-harness.md)、[ADR-0010](adr/0010-command-permissions-belong-to-the-harness.md)、[ADR-0016](adr/0016-harness-boundary.md)）。v5 移除全部项目级受管投影与每轮运行期 Hook（[ADR-0021](adr/0021-self-contained-repo-and-personal-plugins.md)）。
+`jstack` 对外装入三个插件（或对应宿主目录）：`pstack`、`matt`、`jstack`（里面只有 `route`、宿主对照表 `harness/<宿主>.md` 与安装器生成的 `here.md`）。上游 `skills/` 与 `docs/` 逐字节保持原样，不打补丁。
 
-## 宿主能力对照矩阵
+## 宿主支持矩阵
 
-| 维度 | Claude Code | Pi | OMP | Cursor | Codex | OpenCode 2 |
-|---|---|---|---|---|---|---|
-| **发布分级** | 一等 | 一等 | 尽力而为 | 尽力而为（含团队冷克隆验收） | 原生发现 | 仅通用仓库入口 |
-| **个人插件安装** | `marketplace` (`CLAUDE_CONFIG_DIR`) | 按插件本地 package (`PI_CODING_AGENT_DIR/jstack/<p>`) | `omp plugin` (`OMP_PLUGINS_DIR`) | 本地目录副本 (`CURSOR_PLUGINS_DIR/local/<p>`) | `codex plugin` (`CODEX_HOME`) | 不支持（直接读根 `AGENTS.md`） |
-| **调用前缀** | `/flow:route` | `/skill:route` | `/skill:route` | `/route` | `$flow:route` | 按仓库说明直接工作 |
-| **委派能力** | 原生子代理 | 需用户自装 `@tintinweb/pi-subagents`，否则 `direct` | 宿主子代理（尽力而为） | 原生子代理 | 目录发现已离线验证，模型/委派运行未验证 | 宿主自身能力 |
-| **归属回执位置** | `<CLAUDE_CONFIG_DIR>/plugins/.jstack-receipts/` | `<PI_AGENT_DIR>/jstack/.receipts/` | `<OMP_PLUGINS_DIR>/.jstack-receipts/` | `<CURSOR_PLUGINS_DIR>/.jstack-receipts/` | `<CODEX_HOME>/plugins/.jstack-receipts/` | 无 |
-| **命令权限边界** | `.claude/settings.json` + 沙箱 | 容器/OS 与子代理边界 | 容器/OS（`--auto-approve`） | Allowlist / Denylist + 沙箱 | `approval_policy` / `sandbox_mode` | 宿主自身权限 |
+| 宿主 | 安装位置 | 模型文件同步 | 对照表 | 安装/更新/卸载实测 | 新会话读文件实测 |
+|---|---|---|---|---|---|
+| `claude-code` | `CLAUDE_CONFIG_DIR` 用户级 `jstack` marketplace 缓存 | `here.md` + `~/.claude/rules/pstack-models.md` | `harness/claude-code.md` + 上游 `claude-code.md` | 已验证（Claude Code `2.1.327`） | 已验证（新会话准确答出 `playbooks/bug-fix.md` 路径与首段） |
+| `codex` | `CODEX_HOME/plugins/cache/jstack/<插件>/<版本>` | `here.md` | `harness/codex.md` | 已验证（`codex` CLI + `debug prompt-input` 目录校验） | 已验证（新会话准确答出 `playbooks/bug-fix.md` 路径与首段） |
+| `pi` | `PI_CODING_AGENT_DIR/jstack/<插件>` + `agents/*.md` | `here.md` | `harness/pi.md` | 已验证（`pi` package 注册与卸载回执校验） | 已验证（新会话准确答出 `playbooks/bug-fix.md` 路径与首段） |
+| `omp` | `OMP_PLUGINS_DIR/cache/plugins/jstack___<插件>___<版本>` | `here.md` | `harness/omp.md` | 已验证（`omp plugin` 安装与卸载校验） | 已验证（新会话准确答出 `playbooks/bug-fix.md` 路径与首段） |
+| `cursor` | `CURSOR_PLUGINS_DIR/local/<插件>`（含 `.cursor-plugin/plugin.json`） | `here.md` + `~/.cursor/rules/pstack-models.mdc` | `harness/cursor.md` | 已验证（含 Cursor 原生 `plugins-loader.cjs` 加载校验） | 未验证（本机无 Cursor 命令行会话入口） |
+| `opencode`（仅 2.x） | `~/.config/opencode/skills/route` + `jstack/{pstack,matt}` + `agents/*.md` | `here.md` | `harness/opencode.md` | 已验证（OpenCode `2.5.0`；1.x 拦截零写入、`debug agents` 双子代理、技能目录仅增 `route`） | 已验证（`opencode run --standalone` 准确答出 `playbooks/bug-fix.md` 路径与首段） |
+| `generic` | `<目录>/route/`（含 `upstream/{pstack,matt}` 与相对路径 `here.md`） | `here.md` | `harness/generic.md` | 已验证（含整目录搬移后 `doctor` 相对路径校验） | 未验证（通用目录导出，随接入的自建平台或宿主而定） |
 
-## 宿主注意事项
+> 注：本机 OpenCode `2.5.0` 上实验性端点 `opencode api --standalone GET /api/skill` 在装前与装后均返回空数组 `data: []`，通过真实会话 `skill` 工具目录核对装前为 `["OpenCode", "Report"]`、装后为 `["OpenCode", "Report", "route"]`（严格只多一个 `route`）。
 
-1. **Cursor**：`pstack` 经 `patches/pstack-cursor/rules.tsv` 转换为 Cursor 原生树（`plugins/pstack-cursor`，`is_background: true`、去除非 Cursor adapter 提示），manifest `name` 保持 `pstack`。本地安装使用普通目录复制以兼容 Cursor 加载器；外部符号链接会被 `doctor --harness cursor` 标记为损坏。
-2. **Pi**：每个插件独立构建临时本地 package（`jstack-flow`、`jstack-spec`、`jstack-pstack`），因此 `--plugins flow` 不会连带安装 `spec` 或 `pstack`。仅安装 `pstack` 时写入 `agents/{poteto-agent,comment-sicko}.md`，不自动安装第三方子代理包；保留 `settings.json` 原有权限位与其他键。
-3. **Codex**：`CODEX_HOME` 不存在时安装器会先创建目录。`spec` 中 6 个带 `allow_implicit_invocation: false` 的技能不会出现在自动目录中，但磁盘仍可读，`doctor --harness codex` 会如实区分目录可见与显式调用数量。
-4. **OMP**：`install`/`uninstall` 通过 `omp plugin` 管理用户级插件，归属校验忽略 `node_modules` 与 `.DS_Store`。
-5. **OpenCode 2**：明确取消 v4 项目级专用投影；`jstack install|uninstall|doctor --harness opencode` 会显式报不支持并保持项目零改动。
-6. **独立验收降级**：在缺少委派能力或未观测到实际运行调用时，`doctor --harness` 标注“运行未验证（未知）”；`flow:verify` 在无法委派时降级为 `direct` 并披露缺口（项目明确要求独立复核时不得用 `direct` 声明 `PR-ready`）。
+## 归属保护与安全边界
+
+1. **只允许三种安装期加工**：新增宿主清单文件、`agents/` 按宿主换文件头（正文逐字节不变）、在已装好的 `route/` 内生成 `here.md`。
+2. **用户改动保护**：每个插件在 `.jstack-receipts/`（Pi 与 OpenCode 2 为 `jstack/.receipts/`）记录文件 SHA-256 回执；发现用户手改过已装文件时拒绝覆盖或删除。`pstack-models.md` 与 `pstack-models.mdc` 若已存在且非 `jstack` 独占写入，不覆盖并打印差异。
+3. **零业务仓侵入**：安装、更新、卸载不往业务仓写任何文件，不改宿主 `settings.json` / `opencode.json` 与用户的全局说明文件；OpenCode 1.x 在写入任何文件前直接拒绝并提示升级。

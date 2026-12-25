@@ -11,15 +11,11 @@ from pathlib import Path
 sys.dont_write_bytecode = True
 REPO = Path(__file__).resolve().parent.parent
 JSTACK = REPO / "jstack"
-CHECK_SH = REPO / "scripts/jstack-check.sh"
-BUILD_SH = REPO / "scripts/jstack-build.sh"
+CORE_PY = REPO / "scripts/jstack_core.py"
 SMOKE_SH = REPO / "scripts/jstack-smoke.sh"
 PERSONAL_INSTALL = REPO / "scripts/personal-install.py"
 DOCTOR = REPO / "scripts/doctor.py"
-FLOW_SRC = REPO / "src/flow"
-FLOW_BUILT = REPO / "plugins/flow"
-FLOW_ROUTE = FLOW_SRC / "skills/route"
-_SID_VARS = ("JSTACK_SESSION_ID", "PI_SESSION_ID", "CLAUDE_CODE_SESSION_ID", "CURSOR_CONVERSATION_ID", "CODEX_SESSION_ID")
+ROUTE_DIR = REPO / "skills/route"
 _TPL_TMP: tempfile.TemporaryDirectory[str] | None = None
 _GIT_TPLS: dict[tuple[object, ...], tuple[Path, str]] = {}
 
@@ -48,10 +44,18 @@ def bash_exe() -> str:
 
 
 def _base_env() -> dict[str, str]:
-    return {**{k: v for k, v in os.environ.items() if k not in _SID_VARS}, "PYTHONDONTWRITEBYTECODE": "1"}
+    return {**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "JSTACK_NO_PULL": "1"}
 
 
-def run_cmd(argv: list[str], *, cwd: Path | None = None, env: dict[str, str] | None = None, input: str | None = None, timeout: int = 60, keep_env: bool = True) -> subprocess.CompletedProcess[str]:
+def run_cmd(
+    argv: list[str],
+    *,
+    cwd: Path | None = None,
+    env: dict[str, str] | None = None,
+    input: str | None = None,
+    timeout: int = 60,
+    keep_env: bool = True,
+) -> subprocess.CompletedProcess[str]:
     merged = (_base_env() if keep_env else {}) if env is None else ({**_base_env(), **env} if keep_env else env)
     return subprocess.run(argv, cwd=cwd, env=merged, input=input, capture_output=True, text=True, timeout=timeout, check=False)
 
@@ -62,9 +66,9 @@ class IsolatedEnv:
         self.base = Path(self._tmp.name).resolve()
         self.home = self.base / "home"
         self.bin_dir = self.base / "bin"
-        self.state_dir = self.base / "state/sessions"
+        self.config_home = self.home / ".config"
         self.cache_dir = self.base / "xdg-cache"
-        for d in (self.home, self.bin_dir, self.state_dir, self.cache_dir):
+        for d in (self.home, self.bin_dir, self.config_home, self.cache_dir):
             d.mkdir(parents=True, exist_ok=True)
 
     def cleanup(self) -> None:
@@ -81,8 +85,10 @@ class IsolatedEnv:
         return {
             "HOME": str(self.home),
             "PATH": path,
-            "JSTACK_STATE_DIR": str(self.state_dir),
+            "XDG_CONFIG_HOME": str(self.config_home),
             "XDG_CACHE_HOME": str(self.cache_dir),
+            "JSTACK_CONFIG": str(self.config_home / "jstack/config.json"),
+            "OPENCODE_CONFIG_DIR": str(self.config_home / "opencode"),
             "PI_CODING_AGENT_DIR": str(self.home / ".pi/agent"),
             "PI_AGENT_DIR": str(self.home / ".pi/agent"),
             "OMP_PLUGINS_DIR": str(self.home / ".omp/plugins"),
@@ -92,6 +98,7 @@ class IsolatedEnv:
             "CLAUDE_CONFIG_DIR": str(self.home / ".claude"),
             "TMPDIR": str(self.base),
             "PYTHONDONTWRITEBYTECODE": "1",
+            "JSTACK_NO_PULL": "1",
             **(extra or {}),
         }
 
@@ -102,15 +109,28 @@ class IsolatedEnv:
         return p
 
 
-def init_git_repo(path: Path, *, with_origin: Path | None = None, branch: str = "main", seed_file: str = "README.md", seed_text: str = "init\n", extra_files: tuple[tuple[str, str], ...] = (), remote_url: str = "") -> str:
+def init_git_repo(
+    path: Path,
+    *,
+    branch: str = "main",
+    seed_file: str = "README.md",
+    seed_text: str = "init\n",
+    extra_files: tuple[tuple[str, str], ...] = (),
+) -> str:
     path.mkdir(parents=True, exist_ok=True)
-    if with_origin is None and not (path / ".git").exists():
+    if not (path / ".git").exists():
         key = (branch, seed_file, seed_text, extra_files)
         if key not in _GIT_TPLS:
             tpl = _tpl_root() / f"git-{len(_GIT_TPLS)}"
             tpl.mkdir(parents=True)
             run_cmd(["git", "init", "-qb", branch], cwd=tpl)
-            for k, v in (("user.name", "Tester"), ("user.email", "tester@example.com"), ("commit.gpgsign", "false"), ("core.trustctime", "false"), ("core.checkStat", "minimal")):
+            for k, v in (
+                ("user.name", "Tester"),
+                ("user.email", "tester@example.com"),
+                ("commit.gpgsign", "false"),
+                ("core.trustctime", "false"),
+                ("core.checkStat", "minimal"),
+            ):
                 run_cmd(["git", "config", k, v], cwd=tpl)
             if seed_file:
                 sf = tpl / seed_file
@@ -132,9 +152,6 @@ def init_git_repo(path: Path, *, with_origin: Path | None = None, branch: str = 
             dst = path / rel
             dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(tpl / rel, dst)
-        if remote_url:
-            with (path / ".git/config").open("a", encoding="utf-8") as fh:
-                fh.write(f'[remote "origin"]\n\turl = {remote_url}\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n')
         return sha
     run_cmd(["git", "init", "-b", branch], cwd=path)
     for k, v in (("user.name", "Tester"), ("user.email", "tester@example.com"), ("commit.gpgsign", "false")):
@@ -143,23 +160,4 @@ def init_git_repo(path: Path, *, with_origin: Path | None = None, branch: str = 
         (path / seed_file).write_text(seed_text, encoding="utf-8")
         run_cmd(["git", "add", seed_file], cwd=path)
         run_cmd(["git", "commit", "-m", "init"], cwd=path)
-    if with_origin is not None:
-        run_cmd(["git", "init", "--bare", str(with_origin)])
-        run_cmd(["git", "remote", "add", "origin", str(with_origin)], cwd=path)
-        run_cmd(["git", "push", "-u", "origin", branch], cwd=path)
     return run_cmd(["git", "rev-parse", "HEAD"], cwd=path).stdout.strip()
-
-
-def extract_shell_func(paths: list[Path] | Path, name: str) -> str:
-    start = f"{name}() {{"
-    for src in ([paths] if isinstance(paths, Path) else paths):
-        if not src.is_file():
-            continue
-        lines = src.read_text(encoding="utf-8").splitlines(keepends=True)
-        if (idx := next((i for i, ln in enumerate(lines) if ln.startswith(start)), None)) is not None:
-            out = [lines[idx]]
-            for ln in lines[idx + 1:]:
-                out.append(ln)
-                if ln in ("}\n", "}"):
-                    return "".join(out)
-    raise AssertionError(f"shell function {name} not found")
