@@ -454,8 +454,8 @@ def build_dist(root: Path = ROOT, dist_root: Path | None = None) -> Path:
             "version": pstack_ver,
             "description": "Lauren Tan (poteto) 的 pstack 排错、重构、设计与审查技能集。",
             "author": {"name": "Lauren Tan"},
-            "homepage": "https://github.com/poteto/noodle",
-            "repository": "https://github.com/poteto/noodle",
+            "homepage": "https://github.com/cursor/plugins",
+            "repository": "https://github.com/cursor/plugins",
             "license": "MIT",
         }
     )

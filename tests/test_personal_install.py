@@ -645,6 +645,19 @@ class PersonalInstallV6Tests(unittest.TestCase):
         self.assertNotEqual(uninst.returncode, 0)
         self.assertIn("已改动", uninst.stderr)
 
+        # Uninstalling an uninstalled Pi harness while user owns ~/.pi/agent/agents/poteto-agent.md succeeds cleanly and removes pi from config.json.
+        pi_user_ag = self.iso.home / ".pi/agent/agents/poteto-agent.md"
+        pi_user_ag.parent.mkdir(parents=True, exist_ok=True)
+        pi_user_ag.write_text("# user own pi agent\n", encoding="utf-8")
+        cfg_p = Path(self.env["JSTACK_CONFIG"])
+        cfg_obj = json.loads(cfg_p.read_text(encoding="utf-8"))
+        cfg_obj["harnesses"]["pi"] = {}
+        cfg_p.write_text(json.dumps(cfg_obj, indent=2) + "\n", encoding="utf-8")
+        pi_un = run_cmd([str(JSTACK), "uninstall", "--harness", "pi"], env=self.env)
+        self.assertEqual(pi_un.returncode, 0, pi_un.stdout + pi_un.stderr)
+        self.assertEqual(pi_user_ag.read_text(encoding="utf-8"), "# user own pi agent\n")
+        self.assertNotIn("pi", json.loads(cfg_p.read_text(encoding="utf-8"))["harnesses"])
+
     def test_removed_v5_flags_rejected(self) -> None:
         for bad in (
             ["install", "--harness", "cursor", "--plugins", "pstack"],

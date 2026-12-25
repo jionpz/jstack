@@ -22,7 +22,6 @@ MARKETPLACE = "jstack"
 ALL_PLUGINS = ("pstack", "matt", "jstack")
 LEGACY_V5_PLUGINS = ("flow", "spec")
 SUPPORTED_HARNESSES = ("claude-code", "codex", "pi", "omp", "cursor", "opencode", "generic")
-CUSTOM_AGENTS = ("poteto-agent", "comment-sicko")
 MODEL_TIERS = ("deep", "main", "light", "other")
 MODEL_RULE_MARKER = "# managed by jstack"
 IGNORED_NAMES = {".DS_Store"}
@@ -612,7 +611,7 @@ def _check_custom_agent_ownership(
     recorded_only: bool = False,
 ) -> None:
     recorded = (receipt or {}).get("agent_files") or {}
-    if recorded_only and receipt is not None:
+    if recorded_only:
         names = sorted(recorded.keys())
     else:
         names = sorted(set(recorded.keys()) | set(_available_agent_names(dist_pstack_dir)))
