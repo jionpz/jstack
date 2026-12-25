@@ -2184,6 +2184,7 @@ def _heal_codex_marketplace_if_missing(codex_home: Path, env_extra: dict[str, st
     cur_src = _codex_configured_jstack_mp_source(codex_home)
     if cur_src is not None and not (cur_src / ".claude-plugin/marketplace.json").is_file():
         mp_stage = _stage_codex_marketplace(codex_home)
+        run_cli(["codex", "plugin", "marketplace", "remove", MARKETPLACE], env_extra=env_extra, check_ok=False)
         run_cli(["codex", "plugin", "marketplace", "add", str(mp_stage), "--json"], env_extra=env_extra)
 
 
@@ -2258,6 +2259,7 @@ def codex_sync(repo_cfg: dict[str, Any], role_models: list[tuple[str, str]], mat
         if existing_mp is not None:
             raw_loc = str(existing_mp.get("root") or ((existing_mp.get("marketplaceSource") or {}).get("source") if isinstance(existing_mp.get("marketplaceSource"), dict) else "") or "")
             if not raw_loc or Path(raw_loc).resolve(strict=False) != mp_root.resolve(strict=False):
+                run_cli(["codex", "plugin", "marketplace", "remove", MARKETPLACE], env_extra=env_extra)
                 run_cli(["codex", "plugin", "marketplace", "add", str(mp_root), "--json"], env_extra=env_extra)
         else:
             run_cli(["codex", "plugin", "marketplace", "add", str(mp_root), "--json"], env_extra=env_extra)

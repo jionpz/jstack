@@ -247,13 +247,17 @@ if args[:3] == ["plugin", "marketplace", "list"]:
     print(json.dumps({{"marketplaces": [{{"name": "jstack", "root": mp["source"], "marketplaceSource": {{"sourceType": "local", "source": mp["source"]}}}}] if mp else []}}))
     sys.exit(0)
 if args[:3] == ["plugin", "marketplace", "add"]:
+    existing_mp = load(mp_p, None)
+    if existing_mp and (Path(existing_mp["source"]) / ".claude-plugin/marketplace.json").is_file():
+        if Path(existing_mp["source"]).resolve() != Path(args[3]).resolve():
+            print("Error: marketplace 'jstack' is already added from a different source; remove it before adding this source", file=sys.stderr)
+            sys.exit(1)
     save(mp_p, {{"source": args[3]}})
     print(json.dumps({{"marketplaceName": "jstack"}}))
     sys.exit(0)
 if args[:3] == ["plugin", "marketplace", "remove"]:
     if mp_p.is_file():
         mp_p.unlink()
-    save(inst_p, [x for x in load(inst_p, []) if not x["pluginId"].endswith(f"@{{args[3]}}")])
     sys.exit(0)
 if args[:2] == ["plugin", "list"]:
     if "--marketplace" not in args:
