@@ -1,0 +1,525 @@
+#!/usr/bin/env python3
+"""JStack v6 read-only weekly workflow effectiveness metrics (git rework + PR review + needs-human)."""
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import statistics
+import subprocess
+import sys
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+USAGE = """用法：
+  jstack stats [--weeks N] [--json]
+
+说明：
+  - 在业务 Git 仓库中只读现算，默认统计最近 8 周，不存数据，不输出人名。
+  - 统计列：合入数、返工率（有复核 / 无复核；无 gh 时出总返工率）、一次过、平均轮数、问人。
+  - 最近 7 天合入的提交尚未满观察窗口，标为「未满 7 天」。
+"""
+
+FIX_SUBJECT_RE = re.compile(r"^(?:(?:hot)?fix(?:\([^)]*\))?[!:]?(?:\s|$)|修复)", re.I)
+HUNK_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+PORCELAIN_SHA_RE = re.compile(r"^([0-9a-f]{40}) \d+ \d+")
+REVIEW_LINE_RE = re.compile(r"^ {0,3}(?:[-*+][ \t]+)?`*\*{0,2}复核\*{0,2}`*[：:]\s*(.+?)[`*\s]*$", re.M)
+FENCE_LINE_RE = re.compile(r"^[ \t>]*(?:[-*+][ \t]+)?[ \t]*(`{3,}|~{3,})(.*)$")
+ROUNDS_RE = re.compile(r"(\d+)\s*轮")
+PR_NUM_SUBJECT_RE = re.compile(r"\(#(\d+)\)\s*$")
+ROOT_DOC_STEMS = {"license", "copying", "changelog", "changes", "notice", "authors"}
+
+
+def _strip_fenced_code_blocks(md_text: str) -> str:
+    out: list[str] = []
+    in_fence: tuple[str, int] | None = None
+    for ln in md_text.splitlines():
+        m = FENCE_LINE_RE.match(ln)
+        if m:
+            tok, rest = m.group(1), m.group(2)
+            if in_fence is None:
+                if not (tok[0] == "`" and "`" in rest):
+                    in_fence = (tok[0], len(tok))
+                    continue
+            elif tok[0] == in_fence[0] and len(tok) >= in_fence[1] and not rest.strip():
+                in_fence = None
+                continue
+        if in_fence is None:
+            out.append(ln)
+    return "\n".join(out)
+
+
+def _extract_review_verdict(rval: str) -> str:
+    segs = [s.strip().strip("`* ") for s in re.split(r"[，,]", rval) if s.strip()]
+    if len(segs) >= 2:
+        return segs[1].upper()
+    return ""
+
+
+def is_excluded_non_code_path(rel_path: str) -> bool:
+    """Exclude docs, tests, lockfiles, generated/vendor files, and migrations per Section 7."""
+    p = rel_path.strip().lstrip("./")
+    low = p.lower()
+    parts = [seg for seg in low.split("/") if seg]
+    name = parts[-1] if parts else low
+    stem = name.rsplit(".", 1)[0] if "." in name else name
+    ext = ("." + name.rsplit(".", 1)[1]) if "." in name else ""
+
+    # Docs
+    if low.endswith((".md", ".mdx", ".rst", ".txt", ".adoc")):
+        return True
+    if stem in ROOT_DOC_STEMS and ext in ("", ".md", ".txt", ".rst", ".adoc"):
+        return True
+    if any(seg in ("docs", "doc") for seg in parts[:-1]):
+        return True
+
+    # Tests
+    if any(seg in ("test", "tests", "__tests__", "__mocks__", "evals", "fixtures", "fixture", "testdata") for seg in parts[:-1]):
+        return True
+    if name.startswith("test_") or re.search(r"(?:_test|\.test|\.spec)\.[a-z0-9]+$", name):
+        return True
+
+    # Lockfiles
+    if name in (
+        "lock.json", "package-lock.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb",
+        "cargo.lock", "poetry.lock", "uv.lock", "pipfile.lock", "gemfile.lock",
+        "composer.lock", "go.sum", "flake.lock",
+    ) or low.endswith((".lock", ".lock.json", "-lock.json")):
+        return True
+
+    # Generated / vendor / snapshots
+    if any(seg in ("dist", "build", "out", "vendor", "third_party", "node_modules", "upstream", "__snapshots__", "snapshots", "generated") for seg in parts[:-1]):
+        return True
+    if re.search(r"(?:\.min\.js|\.min\.css|\.generated\.|\.pb\.go|_pb2\.py|\.snap)$", low):
+        return True
+
+    # Migrations
+    if any(seg in ("migrations", "migration", "alembic") for seg in parts[:-1]):
+        return True
+    if "db/migrate/" in low or "prisma/migrations/" in low:
+        return True
+
+    return False
+
+
+def _run_git(cwd: Path, args: list[str]) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(["git", "-C", str(cwd), "-c", "core.quotePath=false", *args], capture_output=True, text=True, check=False)
+
+
+def _detect_default_ref(cwd: Path) -> str:
+    sym = _run_git(cwd, ["symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD"])
+    if sym.returncode == 0 and sym.stdout.strip():
+        remote_ref = sym.stdout.strip()
+        local_branch = remote_ref.split("/", 1)[1] if "/" in remote_ref else remote_ref
+        if _run_git(cwd, ["rev-parse", "--verify", "-q", local_branch]).returncode == 0:
+            return local_branch
+        return remote_ref
+    for cand in ("main", "master", "HEAD"):
+        if _run_git(cwd, ["rev-parse", "--verify", "-q", cand]).returncode == 0:
+            return cand
+    return "HEAD"
+
+
+def _parse_iso_ts(raw: str | None) -> int | None:
+    if not raw:
+        return None
+    try:
+        s = raw.strip()
+        if s.endswith("Z"):
+            s = s[:-1] + "+00:00"
+        return int(datetime.fromisoformat(s).timestamp())
+    except ValueError:
+        return None
+
+
+def compute_rework_map(
+    cwd: Path,
+    first_parent_commits: list[tuple[str, int, str]],
+) -> dict[str, list[dict[str, Any]]]:
+    """Return mapping: reworked_commit_sha -> list of {fix_sha, file, lines} within 7 days."""
+    fp_ts = {sha: ts for sha, ts, _ in first_parent_commits}
+    reworked: dict[str, list[dict[str, Any]]] = {}
+
+    for f_sha, f_ts, subj in first_parent_commits:
+        if not FIX_SUBJECT_RE.match(subj.strip()):
+            continue
+        if _run_git(cwd, ["rev-parse", "--verify", "-q", f"{f_sha}^1"]).returncode != 0:
+            continue
+        diff_proc = _run_git(cwd, ["diff", "--no-color", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/", "-U0", "-M", f"{f_sha}^1", f_sha])
+        if diff_proc.returncode != 0:
+            continue
+
+        file_ranges: dict[str, list[tuple[int, int]]] = {}
+        cur_old_file: str | None = None
+        in_hunk = False
+        for ln in diff_proc.stdout.splitlines():
+            if ln.startswith("diff --git "):
+                cur_old_file = None
+                in_hunk = False
+            elif not in_hunk and ln.startswith("--- "):
+                raw_old = ln[4:].strip()
+                if raw_old.startswith('"') and raw_old.endswith('"'):
+                    raw_old = raw_old[1:-1]
+                if raw_old == "/dev/null":
+                    cur_old_file = None
+                else:
+                    old_rel = raw_old[2:] if raw_old.startswith("a/") else raw_old
+                    cur_old_file = None if is_excluded_non_code_path(old_rel) else old_rel
+            elif ln.startswith("@@ "):
+                in_hunk = True
+                if cur_old_file is not None:
+                    m = HUNK_RE.match(ln)
+                    if m:
+                        start = int(m.group(1))
+                        count = int(m.group(2)) if m.group(2) is not None else 1
+                        if count > 0:
+                            file_ranges.setdefault(cur_old_file, []).append((start, count))
+
+        for old_rel, ranges in file_ranges.items():
+            l_args: list[str] = []
+            for st_line, cnt in ranges:
+                l_args.extend(["-L", f"{st_line},+{cnt}"])
+            blame = _run_git(cwd, ["blame", "-w", "--first-parent", "--porcelain", *l_args, f"{f_sha}^1", "--", old_rel])
+            if blame.returncode != 0:
+                continue
+            seen_for_file: dict[str, list[int]] = {}
+            for bln in blame.stdout.splitlines():
+                pm = PORCELAIN_SHA_RE.match(bln)
+                if not pm:
+                    continue
+                orig_sha = pm.group(1)
+                parent_line = int(bln.split()[2])
+                if orig_sha == f_sha or orig_sha not in fp_ts:
+                    continue
+                delta = f_ts - fp_ts[orig_sha]
+                if 0 <= delta <= 7 * 86400:
+                    seen_for_file.setdefault(orig_sha, []).append(parent_line)
+            for orig_sha, lines in seen_for_file.items():
+                reworked.setdefault(orig_sha, []).append({
+                    "fix_sha": f_sha,
+                    "file": old_rel,
+                    "old_lines": sorted(set(lines))[:10],
+                })
+    return reworked
+
+
+def _probe_gh_repo(cwd: Path) -> str | None:
+    if not shutil.which("gh"):
+        return None
+    try:
+        auth = subprocess.run(["gh", "auth", "status"], cwd=cwd, capture_output=True, text=True, timeout=10, check=False)
+        if auth.returncode != 0:
+            return None
+        rv = subprocess.run(["gh", "repo", "view", "--json", "nameWithOwner"], cwd=cwd, capture_output=True, text=True, timeout=10, check=False)
+        if rv.returncode != 0:
+            return None
+        data = json.loads(rv.stdout)
+        nwo = data.get("nameWithOwner")
+        return str(nwo) if isinstance(nwo, str) and "/" in nwo else None
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+
+
+def _collect_gh_prs_and_needs_human(cwd: Path, nwo: str, since_ts: int, now_ts: int) -> tuple[list[dict[str, Any]], list[tuple[int, float | None]]]:
+    prs: list[dict[str, Any]] = []
+    try:
+        pr_proc = subprocess.run(
+            ["gh", "pr", "list", "--repo", nwo, "--state", "merged", "--limit", "500", "--json", "number,mergedAt,mergeCommit,body"],
+            cwd=cwd, capture_output=True, text=True, timeout=25, check=False,
+        )
+        if pr_proc.returncode == 0:
+            raw = json.loads(pr_proc.stdout)
+            if isinstance(raw, list):
+                prs = [x for x in raw if isinstance(x, dict)]
+    except (OSError, subprocess.SubprocessError, ValueError):
+        prs = []
+
+    # Collect needs-human label events via repo issue events endpoint (read-only, no author output).
+    nh_events: list[tuple[int, float | None]] = []
+    by_issue: dict[int, list[tuple[int, str]]] = {}
+    try:
+        for page in range(1, 31):
+            ev_proc = subprocess.run(
+                ["gh", "api", f"repos/{nwo}/issues/events?per_page=100&page={page}"],
+                cwd=cwd, capture_output=True, text=True, timeout=20, check=False,
+            )
+            if ev_proc.returncode != 0:
+                break
+            items = json.loads(ev_proc.stdout)
+            if not isinstance(items, list) or not items:
+                break
+            oldest_on_page = now_ts
+            for it in items:
+                if not isinstance(it, dict):
+                    continue
+                ev_type = str(it.get("event") or "")
+                ts = _parse_iso_ts(it.get("created_at"))
+                if ts is None:
+                    continue
+                oldest_on_page = min(oldest_on_page, ts)
+                issue = it.get("issue") or {}
+                inum = issue.get("number")
+                if not isinstance(inum, int):
+                    continue
+                if ev_type in ("labeled", "unlabeled"):
+                    lbl = (it.get("label") or {}).get("name")
+                    if lbl == "needs-human":
+                        by_issue.setdefault(inum, []).append((ts, ev_type))
+                elif ev_type == "closed":
+                    by_issue.setdefault(inum, []).append((ts, "closed"))
+            if oldest_on_page < since_ts or len(items) < 100:
+                break
+    except (OSError, subprocess.SubprocessError, ValueError):
+        pass
+
+    for _inum, evs in by_issue.items():
+        evs.sort(key=lambda x: x[0])
+        open_label_ts: int | None = None
+        for ts, kind in evs:
+            if kind == "labeled":
+                if open_label_ts is None:
+                    open_label_ts = ts
+            elif kind in ("unlabeled", "closed") and open_label_ts is not None:
+                if open_label_ts >= since_ts:
+                    nh_events.append((open_label_ts, max(0.0, (ts - open_label_ts) / 3600.0)))
+                open_label_ts = None
+        if open_label_ts is not None and open_label_ts >= since_ts:
+            nh_events.append((open_label_ts, None))
+
+    return prs, nh_events
+
+
+def _fmt_rate(num: int, den: int) -> str:
+    if den == 0:
+        return "—"
+    return f"{round(100 * num / den)}% ({num}/{den})"
+
+
+def compute_stats(cwd: Path, weeks: int = 8) -> dict[str, Any]:
+    top = _run_git(cwd, ["rev-parse", "--show-toplevel"])
+    if top.returncode != 0 or not top.stdout.strip():
+        raise RuntimeError(f"当前目录不是 Git 仓库：{cwd}")
+    repo_root = Path(top.stdout.strip())
+
+    now_ts = int(time.time())
+    window_start = now_ts - weeks * 7 * 86400
+    default_ref = _detect_default_ref(repo_root)
+
+    log_proc = _run_git(repo_root, [
+        "log", "--first-parent",
+        f"--since={window_start - 86400}",
+        "--format=%H%x09%ct%x09%s",
+        default_ref,
+    ])
+    if log_proc.returncode != 0:
+        fp_commits: list[tuple[str, int, str]] = []
+    else:
+        parsed: list[tuple[str, int, str]] = []
+        for ln in log_proc.stdout.splitlines():
+            parts = ln.split("\t", 2)
+            if len(parts) == 3:
+                parsed.append((parts[0], int(parts[1]), parts[2]))
+        parsed.reverse()
+        fp_commits = parsed
+
+    rework_map = compute_rework_map(repo_root, fp_commits)
+    nwo = _probe_gh_repo(repo_root)
+    gh_enabled = nwo is not None
+
+    pr_by_sha: dict[str, dict[str, Any]] = {}
+    pr_by_num: dict[int, dict[str, Any]] = {}
+    nh_events: list[tuple[int, float | None]] = []
+    if gh_enabled and nwo is not None:
+        prs, nh_events = _collect_gh_prs_and_needs_human(repo_root, nwo, window_start, now_ts)
+        for pr in prs:
+            mc = (pr.get("mergeCommit") or {}).get("oid")
+            if isinstance(mc, str) and mc:
+                pr_by_sha[mc] = pr
+            if isinstance(pr.get("number"), int):
+                pr_by_num[pr["number"]] = pr
+
+    def _find_pr_for_commit(sha: str, subj: str) -> dict[str, Any] | None:
+        if sha in pr_by_sha:
+            return pr_by_sha[sha]
+        m = PR_NUM_SUBJECT_RE.search(subj.strip())
+        if m:
+            return pr_by_num.get(int(m.group(1)))
+        return None
+
+    rows: list[dict[str, Any]] = []
+    # Build `weeks` 7-day buckets oldest -> newest; the last bucket is [now_ts - 7d, now_ts] ("未满 7 天").
+    for idx in range(weeks):
+        b_start = window_start + idx * 7 * 86400
+        b_end = b_start + 7 * 86400
+        is_immature_week = (idx == weeks - 1)
+        start_str = datetime.fromtimestamp(b_start, tz=timezone.utc).strftime("%m-%d")
+        end_str = datetime.fromtimestamp(b_end, tz=timezone.utc).strftime("%m-%d")
+        label = f"{start_str}~{end_str}"
+
+        w_commits = [(s, t, sub) for s, t, sub in fp_commits if b_start < t <= b_end]
+        merged_count = len(w_commits)
+
+        if not gh_enabled:
+            if is_immature_week:
+                rework_str = "未满 7 天" if merged_count > 0 else "—"
+            else:
+                rw_n = sum(1 for s, _, _ in w_commits if s in rework_map)
+                rework_str = _fmt_rate(rw_n, merged_count)
+            rows.append({
+                "week": label,
+                "merged": merged_count,
+                "rework": rework_str,
+            })
+            continue
+
+        rev_total = rev_rw = ctrl_total = ctrl_rw = 0
+        rounds_list: list[int] = []
+        first_pass_n = 0
+        reviewed_pr_n = 0
+        seen_prs: set[int] = set()
+
+        for s, _t, sub in w_commits:
+            pr = _find_pr_for_commit(s, sub)
+            body = _strip_fenced_code_blocks(str((pr or {}).get("body") or ""))
+            rm = REVIEW_LINE_RE.search(body)
+            is_rw = s in rework_map
+            if rm:
+                rev_total += 1
+                if is_rw:
+                    rev_rw += 1
+                pnum = (pr or {}).get("number")
+                if isinstance(pnum, int) and pnum not in seen_prs:
+                    seen_prs.add(pnum)
+                    rval = rm.group(1)
+                    rd_m = ROUNDS_RE.search(rval)
+                    if rd_m:
+                        rds = int(rd_m.group(1))
+                        reviewed_pr_n += 1
+                        rounds_list.append(rds)
+                        if rds == 1 and _extract_review_verdict(rval) in ("PASS", "PASS+NOTES"):
+                            first_pass_n += 1
+            else:
+                ctrl_total += 1
+                if is_rw:
+                    ctrl_rw += 1
+
+        if is_immature_week:
+            rework_str = "未满 7 天" if merged_count > 0 else "—"
+        else:
+            rework_str = f"有复核 {_fmt_rate(rev_rw, rev_total)} / 无复核 {_fmt_rate(ctrl_rw, ctrl_total)}"
+
+        first_pass_str = _fmt_rate(first_pass_n, reviewed_pr_n)
+        avg_rounds_str = f"{(sum(rounds_list) / len(rounds_list)):.1f}" if rounds_list else "—"
+
+        w_nh = [dur for ts, dur in nh_events if b_start < ts <= b_end]
+        if not w_nh:
+            nh_str = "0"
+        else:
+            closed_durs = [d for d in w_nh if d is not None]
+            if closed_durs:
+                med = statistics.median(closed_durs)
+                nh_str = f"{len(w_nh)} 次（中位 {med:.1f}h）"
+            else:
+                nh_str = f"{len(w_nh)} 次（待决）"
+
+        rows.append({
+            "week": label,
+            "merged": merged_count,
+            "rework": rework_str,
+            "first_pass": first_pass_str,
+            "avg_rounds": avg_rounds_str,
+            "needs_human": nh_str,
+        })
+
+    return {
+        "default_ref": default_ref,
+        "weeks": weeks,
+        "gh_enabled": gh_enabled,
+        "rows": rows,
+        "reworked_commits": [
+            {"commit": sha, "reworked_by": hits}
+            for sha, hits in sorted(rework_map.items())
+            if any(s == sha and t > window_start for s, t, _ in fp_commits)
+        ],
+    }
+
+
+def render_stats_table(report: dict[str, Any]) -> str:
+    rows = report["rows"]
+    if not report["gh_enabled"]:
+        lines = [
+            "| 周（UTC） | 合入数 | 返工率 |",
+            "|---|---:|---|",
+        ]
+        for r in rows:
+            lines.append(f"| {r['week']} | {r['merged']} | {r['rework']} |")
+        return "\n".join(lines)
+
+    lines = [
+        "| 周（UTC） | 合入数 | 返工率 | 一次过 | 平均轮数 | 问人 |",
+        "|---|---:|---|---|---|---|",
+    ]
+    for r in rows:
+        lines.append(
+            f"| {r['week']} | {r['merged']} | {r['rework']} | {r['first_pass']} | {r['avg_rounds']} | {r['needs_human']} |"
+        )
+    return "\n".join(lines)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = sys.argv[1:] if argv is None else argv
+    if any(a in ("-h", "--help", "help") for a in args):
+        print(USAGE, end="")
+        return 0
+
+    weeks = 8
+    as_json = False
+    i = 0
+    while i < len(args):
+        tok = args[i]
+        if tok == "--weeks":
+            if i + 1 >= len(args):
+                print("jstack: --weeks 后必须指定正整数", file=sys.stderr)
+                return 2
+            try:
+                weeks = int(args[i + 1])
+            except ValueError:
+                print(f"jstack: --weeks 参数无效：{args[i + 1]}", file=sys.stderr)
+                return 2
+            i += 2
+        elif tok.startswith("--weeks="):
+            try:
+                weeks = int(tok.split("=", 1)[1])
+            except ValueError:
+                print(f"jstack: --weeks 参数无效：{tok}", file=sys.stderr)
+                return 2
+            i += 1
+        elif tok == "--json":
+            as_json = True
+            i += 1
+        else:
+            print(f"jstack: 未知参数：{tok}\n{USAGE}", file=sys.stderr)
+            return 2
+
+    if weeks <= 0:
+        print("jstack: --weeks 必须大于 0", file=sys.stderr)
+        return 2
+
+    try:
+        report = compute_stats(Path.cwd(), weeks=weeks)
+    except RuntimeError as exc:
+        print(f"jstack: {exc}", file=sys.stderr)
+        return 1
+
+    if as_json:
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+    else:
+        print(render_stats_table(report))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

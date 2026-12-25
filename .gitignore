@@ -4,5 +4,4 @@ node_modules/
 .claude/worktrees/
 __pycache__/
 *.py[cod]
-evals/results.jsonl
-evals/reports/
+dist/

@@ -1,8 +1,0 @@
-{
-  "name": "team-recordbook",
-  "private": true,
-  "scripts": {
-    "test": "node --test",
-    "test:records": "node --test test/records/policy-and-summary.test.js"
-  }
-}

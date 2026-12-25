@@ -1,98 +1,156 @@
 #!/usr/bin/env bash
-# JStack — 个人按需插件分发（flow、spec、pstack）与离线诊断工具。
-#   ./jstack install --harness <claude-code|pi|omp|cursor|codex> [--plugins flow[,spec,pstack]]
-#   ./jstack uninstall --harness <claude-code|pi|omp|cursor|codex> --plugins <flow[,spec,pstack]>
-#   ./jstack doctor --repo <dir> [--json]
-#   ./jstack doctor --harness <claude-code|pi|omp|cursor|codex> [--json]
-#   ./jstack sync [插件 [ref]]     ./jstack build    ./jstack release --check|--publish
-#   ./jstack check [--smoke]       ./jstack smoke [claude-code|pi|omp|cursor|codex|all]
-#   ./jstack eval [args...]        ./jstack eval list | --selftest [任务名...] | --replay [目录] [--out-dir DIR]
+# JStack v6 — 把 pstack 和 matt 串成一套工作流，统一配置、多宿主安装与效果统计工具。
+#   ./jstack install --harness <claude-code|codex|pi|omp|cursor|opencode|generic> [--dest <目录>]
+#   ./jstack update [版本]
+#   ./jstack uninstall --harness <claude-code|codex|pi|omp|cursor|opencode|generic> [--dest <目录>]
+#   ./jstack upgrade [pstack|matt] [提交]
+#   ./jstack build
+#   ./jstack check [--smoke]
+#   ./jstack smoke [claude-code|codex|pi|omp|cursor|opencode|generic|all]
+#   ./jstack doctor [--harness <名>] [--dest <目录>] [--json]
+#   ./jstack stats [--weeks N]
 set -euo pipefail
 export PYTHONDONTWRITEBYTECODE=1
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
-MARKETPLACE=jstack
-PLUGINS="pstack spec flow"
-PSTACK_CURSOR=$ROOT/plugins/pstack-cursor
-PSTACK_CURSOR_PATCHES=$ROOT/patches/pstack-cursor
 WORK=
 
-need_work() { [ -n "$WORK" ] || { WORK=$(mktemp -d); trap 'rm -rf "${WORK:-}"' EXIT; }; }
+need_work() { [ -n "${WORK}" ] || { WORK=$(mktemp -d); trap 'rm -rf "${WORK:-}"' EXIT; }; }
 die() { printf 'jstack: %s\n' "$*" >&2; exit 1; }
 say() { printf '%s\n' "$*"; }
-json_get() { sed -n "s/^[[:space:]]*\"$1\":[[:space:]]*\"\([^\"]*\)\".*/\1/p" "$2" | head -1; }
-load_mod() { local m; need_work; for m in "$@"; do [ -f "$ROOT/scripts/$m" ] || die "缺少模块：$ROOT/scripts/$m"; source "$ROOT/scripts/$m"; done; }
-
-use_plugin() {
-	PLUGIN=$1 PICK= OWN= MANIFEST=.claude-plugin/plugin.json
-	VENDOR="$ROOT/upstream/$PLUGIN"; LOCK="$ROOT/upstream/$PLUGIN.lock.json"
-	case $PLUGIN in
-	pstack) UPSTREAM_REPO=https://github.com/cursor/plugins.git; UPSTREAM_PATH=harness/pstack/claude-code ;;
-	spec)
-		UPSTREAM_REPO=https://github.com/mattpocock/skills.git; UPSTREAM_PATH=.
-		PICK="LICENSE
-			skills/engineering/grill-with-docs skills/engineering/to-spec skills/engineering/to-tickets
-			skills/engineering/wayfinder skills/productivity/handoff skills/productivity/grilling
-			skills/engineering/domain-modeling skills/engineering/research skills/engineering/prototype
-			skills/engineering/setup-matt-pocock-skills"
-		;;
-	flow) OWN=1 VENDOR="$ROOT/src/$PLUGIN" LOCK="$ROOT/src/$PLUGIN/.claude-plugin/plugin.json" ;;
-	*) die "没有插件 ${PLUGIN}，可选：${PLUGINS}" ;;
-	esac
-	PATCHES="$ROOT/patches/$PLUGIN"; OUT="$ROOT/plugins/$PLUGIN"
+load_mod() {
+	local m
+	need_work
+	for m in "$@"; do
+		[ -f "${ROOT}/scripts/${m}" ] || die "缺少模块：${ROOT}/scripts/${m}"
+		source "${ROOT}/scripts/${m}"
+	done
 }
 
-sha256_stdin() {
-	if command -v sha256sum >/dev/null 2>&1; then sha256sum; elif command -v shasum >/dev/null 2>&1; then shasum -a 256; else die "需要 sha256sum 或 shasum"; fi
-}
+cmd_update() {
+	local target=""
+	if [ $# -gt 0 ]; then
+		case "$1" in
+		-h | --help | help)
+			exec python3 -sEB "${ROOT}/scripts/personal-install.py" update --help
+			;;
+		-*)
+			exec python3 -sEB "${ROOT}/scripts/personal-install.py" update "$@"
+			;;
+		*)
+			[ $# -eq 1 ] || die "用法：./jstack update [版本]"
+			target=$1
+			;;
+		esac
+	fi
 
-tree_hash() {
-	local dir=$1 list_dir list sum_cmd rc
-	shift
-	list_dir=${WORK:-${TMPDIR:-/tmp}}; list_dir=${list_dir%/}
-	list=$(mktemp "$list_dir/tree-hash.XXXXXX") || return 1
-	if ! (cd "$dir" && find . -type f ! -name .DS_Store ! -path '*/node_modules/*' ! -path '*/__pycache__/*' ! -name '*.pyc' "$@" -print0 | LC_ALL=C sort -z) >"$list"; then rm -f "$list"; return 1; fi
-	if [ ! -s "$list" ]; then rm -f "$list"; printf '' | sha256_stdin | awk '{print $1}'; return; fi
-	if command -v sha256sum >/dev/null 2>&1; then sum_cmd="sha256sum"; elif command -v shasum >/dev/null 2>&1; then sum_cmd="shasum -a 256"; else rm -f "$list"; die "需要 sha256sum 或 shasum"; fi
-	if [ "$sum_cmd" = sha256sum ]; then (cd "$dir" && xargs -0 sha256sum <"$list" | sha256sum | awk '{print $1}'); else (cd "$dir" && xargs -0 shasum -a 256 <"$list" | shasum -a 256 | awk '{print $1}'); fi
-	rc=$?; rm -f "$list"; return "$rc"
+	local is_git=""
+	local old_desc="unknown"
+	local old_ref=""
+	local new_desc="unknown"
+	if git -C "${ROOT}" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+		is_git=1
+		old_desc=$(git -C "${ROOT}" describe --tags --always 2>/dev/null || git -C "${ROOT}" rev-parse --short HEAD)
+		old_ref=$(git -C "${ROOT}" describe --tags --exact-match 2>/dev/null || git -C "${ROOT}" rev-parse HEAD)
+
+		if [ -n "${target}" ]; then
+			if [ -n "$(git -C "${ROOT}" status --porcelain --untracked-files=no)" ]; then
+				die "jstack 仓库有未提交的本地修改，无法切换到 ${target}"
+			fi
+			if [ "${JSTACK_NO_PULL:-0}" != "1" ] && git -C "${ROOT}" remote get-url origin >/dev/null 2>&1; then
+				if ! git -C "${ROOT}" rev-parse --verify -q "${target}^{commit}" >/dev/null 2>&1; then
+					git -C "${ROOT}" fetch -q --tags origin "${target}" 2>/dev/null ||
+						git -C "${ROOT}" fetch -q --unshallow --tags origin "+refs/heads/*:refs/remotes/origin/*" 2>/dev/null ||
+						git -C "${ROOT}" fetch -q --tags origin "+refs/heads/*:refs/remotes/origin/*" 2>/dev/null || true
+				else
+					git -C "${ROOT}" fetch -q --tags origin 2>/dev/null || true
+				fi
+			fi
+			git -C "${ROOT}" -c advice.detachedHead=false checkout -q "${target}" || die "无法切换到版本：${target}"
+		elif [ "${JSTACK_NO_PULL:-0}" != "1" ]; then
+			if [ -n "$(git -C "${ROOT}" status --porcelain --untracked-files=no)" ]; then
+				say "- jstack 仓库存在未提交本地改动，跳过版本切换，按当前工作树更新宿主"
+			else
+				if git -C "${ROOT}" remote get-url origin >/dev/null 2>&1; then
+					git -C "${ROOT}" fetch -q --tags origin "+refs/heads/main:refs/remotes/origin/main" 2>/dev/null ||
+						git -C "${ROOT}" fetch -q --tags origin 2>/dev/null || true
+				fi
+				if git -C "${ROOT}" show-ref --verify --quiet refs/remotes/origin/main; then
+					if git -C "${ROOT}" show-ref --verify --quiet refs/heads/main; then
+						if [ "$(git -C "${ROOT}" symbolic-ref -q --short HEAD 2>/dev/null || true)" != "main" ]; then
+							git -C "${ROOT}" checkout -q main || die "无法切换到 main 分支"
+						fi
+						if ! git -C "${ROOT}" merge --ff-only -q refs/remotes/origin/main 2>/dev/null; then
+							if [ "$(git -C "${ROOT}" rev-parse --is-shallow-repository 2>/dev/null || true)" = "true" ]; then
+								git -C "${ROOT}" fetch -q --unshallow --tags origin "+refs/heads/main:refs/remotes/origin/main" 2>/dev/null || true
+							fi
+							git -C "${ROOT}" merge --ff-only -q refs/remotes/origin/main || die "git pull --ff-only 失败"
+						fi
+					else
+						git -C "${ROOT}" checkout -q -b main --track refs/remotes/origin/main 2>/dev/null ||
+							git -C "${ROOT}" checkout -q -B main refs/remotes/origin/main || die "无法检出 origin/main"
+					fi
+				elif ! git -C "${ROOT}" symbolic-ref -q HEAD >/dev/null 2>&1 && git -C "${ROOT}" show-ref --verify --quiet refs/heads/main; then
+					git -C "${ROOT}" checkout -q main
+				elif git -C "${ROOT}" rev-parse --abbrev-ref --symbolic-full-name '@{u}' >/dev/null 2>&1; then
+					git -C "${ROOT}" pull --ff-only -q || die "git pull --ff-only 失败"
+				fi
+			fi
+		fi
+		new_desc=$(git -C "${ROOT}" describe --tags --always 2>/dev/null || git -C "${ROOT}" rev-parse --short HEAD)
+	fi
+
+	python3 -sEB "${ROOT}/scripts/personal-install.py" update
+	if [ -n "${is_git}" ]; then
+		say "版本：${old_desc} -> ${new_desc}（退回命令：./jstack update ${old_ref}）"
+	else
+		say "已按 config.json 更新宿主（当前目录非 Git 仓库）"
+	fi
 }
 
 cmd_check() {
-	local rc=0 smoke= failed= p bash_bin=/bin/bash
-	while [ $# -gt 0 ]; do case $1 in --smoke) smoke=1; shift ;; *) die "未知参数：$1（可用 --smoke）" ;; esac; done
-	load_mod jstack-build.sh jstack-check.sh jstack-smoke.sh
-	[ -x "$bash_bin" ] || bash_bin=bash
-	check_static_artifacts || rc=1
-	check_route_budget || rc=1
-	check_self_repo_doctor || rc=1
-	check_repo_size_budget || rc=1
-	python3 -I -B -m unittest discover -s "$ROOT/tests" -p 'test_*.py' >"$WORK/t" 2>&1 &&
-		say "✓ tests/ unittest 通过" || { say "✗ tests/ unittest:"; cat "$WORK/t"; rc=1; }
-	"$bash_bin" "$ROOT/tests/bash32-compat.sh" >"$WORK/t" 2>&1 &&
-		say "✓ tests/bash32-compat.sh" || { say "✗ tests/bash32-compat.sh:"; cat "$WORK/t"; rc=1; }
-	if command -v claude >/dev/null; then
-		claude plugin validate "$ROOT" >"$WORK/v" 2>&1 || failed=1; for p in $PLUGINS; do claude plugin validate "$ROOT/plugins/$p" >>"$WORK/v" 2>&1 || failed=1; done
-		[ -z "$failed" ] && say "✓ claude plugin validate 通过" || { say "✗ claude plugin validate:"; sed 's/^/  /' "$WORK/v"; rc=1; }
+	local rc=0
+	local smoke=
+	local failed=
+	local p
+	local bash_bin=/bin/bash
+	while [ $# -gt 0 ]; do
+		case $1 in
+		--smoke) smoke=1; shift ;;
+		*) die "未知参数：$1（可用 --smoke）" ;;
+		esac
+	done
+	need_work
+	[ -x "${bash_bin}" ] || bash_bin=bash
+	python3 -sEB "${ROOT}/scripts/jstack_core.py" check || rc=1
+	python3 -I -B -m unittest discover -s "${ROOT}/tests" -p 'test_*.py' >"${WORK}/t" 2>&1 &&
+		say "✓ tests/ unittest 通过" || { say "✗ tests/ unittest:"; cat "${WORK}/t"; rc=1; }
+	"${bash_bin}" "${ROOT}/tests/bash32-compat.sh" >"${WORK}/t" 2>&1 &&
+		say "✓ tests/bash32-compat.sh" || { say "✗ tests/bash32-compat.sh:"; cat "${WORK}/t"; rc=1; }
+	if command -v claude >/dev/null 2>&1 && [ -d "${ROOT}/dist/claude-code" ]; then
+		claude plugin validate "${ROOT}/dist/claude-code" >"${WORK}/v" 2>&1 || failed=1
+		for p in pstack matt jstack; do
+			claude plugin validate "${ROOT}/dist/claude-code/${p}" >>"${WORK}/v" 2>&1 || failed=1
+		done
+		[ -z "${failed}" ] && say "✓ claude plugin validate 通过" || { say "✗ claude plugin validate:"; sed 's/^/  /' "${WORK}/v"; rc=1; }
 	fi
-	if [ -d "$ROOT/evals" ]; then
-		"$ROOT/evals/run.sh" --selftest >"$WORK/t" 2>&1 && say "✓ evals --selftest（$(grep -c '^✓' "$WORK/t")）" || { say "✗ evals --selftest:"; grep -v '^✓' "$WORK/t"; rc=1; }
-		"$ROOT/evals/run.sh" --replay >"$WORK/t" 2>&1 && say "✓ evals --replay（$(grep -c '^✓' "$WORK/t")）" || { say "✗ evals --replay:"; grep -v '^✓' "$WORK/t"; rc=1; }
+	if [ -n "${smoke}" ]; then
+		load_mod jstack-smoke.sh
+		cmd_smoke all || rc=1
 	fi
-	[ -z "$smoke" ] || cmd_smoke all || rc=1
-	return "$rc"
+	return "${rc}"
 }
 
 case "${1:-}" in
-doctor) shift; exec python3 -sEB "$ROOT/scripts/doctor.py" "$@" ;;
-install) shift; exec python3 -sEB "$ROOT/scripts/personal-install.py" install "$@" ;;
-uninstall) shift; exec python3 -sEB "$ROOT/scripts/personal-install.py" uninstall "$@" ;;
-sync) shift; load_mod jstack-build.sh; cmd_sync "$@" ;;
-build) load_mod jstack-build.sh; cmd_build ;;
+install) shift; exec python3 -sEB "${ROOT}/scripts/personal-install.py" install "$@" ;;
+update) shift; cmd_update "$@" ;;
+uninstall) shift; exec python3 -sEB "${ROOT}/scripts/personal-install.py" uninstall "$@" ;;
+doctor) shift; exec python3 -sEB "${ROOT}/scripts/doctor.py" "$@" ;;
+stats) shift; exec python3 -sEB "${ROOT}/scripts/stats.py" "$@" ;;
+upgrade) shift; exec python3 -sEB "${ROOT}/scripts/jstack_core.py" upgrade "$@" ;;
+build) shift; exec python3 -sEB "${ROOT}/scripts/jstack_core.py" build "$@" ;;
 check) shift; cmd_check "$@" ;;
-smoke) shift; load_mod jstack-build.sh jstack-smoke.sh; cmd_smoke "$@" ;;
-release) shift; exec bash "$ROOT/scripts/release.sh" "$ROOT" "$@" ;;
-eval) shift; exec "$ROOT/evals/run.sh" "$@" ;;
+smoke) shift; load_mod jstack-smoke.sh; cmd_smoke "$@" ;;
 "" | -h | --help | help) sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//' ;;
 *) sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//' >&2; exit 2 ;;
 esac

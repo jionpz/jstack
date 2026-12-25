@@ -1,0 +1,48 @@
+# 每周一看一次上游，有变化就开或更新一个 PR。只开 PR，不合并。急用时手动触发。
+# UPGRADE_TOKEN：只授权本仓的细粒度令牌，要 contents 和 pull-requests 写权限。
+# 不能用默认的 GITHUB_TOKEN，它开的 PR 不会触发 check。
+name: upgrade
+on:
+  schedule:
+    - cron: '17 1 * * 1'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  upgrade:
+    strategy:
+      fail-fast: false
+      matrix:
+        source: [pstack, matt]
+    concurrency: upgrade-${{ matrix.source }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      SOURCE: ${{ matrix.source }}
+      GH_TOKEN: ${{ secrets.UPGRADE_TOKEN }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          token: ${{ secrets.UPGRADE_TOKEN }}
+      - name: 升级，有变化才开 PR
+        run: |
+          body=$RUNNER_TEMP/body.md
+          ./jstack upgrade "$SOURCE" >"$body"
+          if [ -z "$(git status --porcelain)" ]; then
+            echo "上游没有变化"
+            exit 0
+          fi
+          { printf '\n## 检查\n\n```text\n'; ./jstack check 2>&1 || true; printf '```\n'; } >>"$body"
+          branch=upgrade/$SOURCE
+          title="升级 $SOURCE 到 $(jq -r --arg s "$SOURCE" '.sources[$s] | "\(.version)（\(.sha[:7])）"' jstack.json)"
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git switch -c "$branch"
+          git add -A
+          git commit -qm "$title"
+          git push --force origin "$branch"
+          if [ -n "$(gh pr list --head "$branch" --state open --json number --jq '.[].number')" ]; then
+            gh pr edit "$branch" --title "$title" --body-file "$body"
+          else
+            gh pr create --head "$branch" --title "$title" --body-file "$body"
+          fi

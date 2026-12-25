@@ -1,55 +1,67 @@
-# JStack
+# jstack
 
-> **仓库自足，个人按需安装。** 团队把入口、权威实现、关键决策与反例检查放进普通仓库文件里，零插件成员同样能独立完成任务；个人在自己的 AI 宿主按需安装 `flow`、`spec`、`pstack`（[ADR-0021](docs/adr/0021-self-contained-repo-and-personal-plugins.md)）。
+jstack 把选定的 `pstack` 和 `matt`（`mattpocock/skills`）技能串成一套工作流：明确什么时候调用哪个技能、做到什么程度进下一步，上游文件一个字不改，只在两个配置文件里统一管理并装到多个宿主。
 
-[![CI](https://github.com/jionpz/jstack/actions/workflows/check.yml/badge.svg)](https://github.com/jionpz/jstack/actions/workflows/check.yml)
-
-[v5 架构决策](docs/adr/0021-self-contained-repo-and-personal-plugins.md) · [自足接入指南](docs/onboarding.md) · [现行架构](docs/architecture.md) · [五端映射](docs/harness.md) · [交付边界](docs/adr/0007-flow-ends-at-pr-ready.md) · [运维与评测](docs/operations.md)
-
-## 快速开始
-
-### 1. 业务仓接入（普通 PR，不安装 JStack 插件）
-
-参考 [自足接入指南](docs/onboarding.md) 与可运行样板（[个人仓](examples/personal-recordbook/AGENTS.md) / [团队仓](examples/team-recordbook/AGENTS.md)）：根目录维护一份短 `AGENTS.md`，指向权威实现、已采纳 ADR、允许/拒绝/无副作用反例测试及远端保护规则。无需 `.jstack/` 目录、锁文件、配置文件或受管软链。
-
-### 2. 个人按需安装插件（不改动业务仓）
+## 安装
 
 ```bash
-git clone https://github.com/jionpz/jstack.git
-cd jstack
-
-# 默认仅安装个人 Flow（不改业务仓、模型、权限或用户全局指令）
-./jstack install --harness codex
-
-# 按需同时安装 spec、pstack（重复执行无变化，未列出的插件不删除）
-./jstack install --harness claude-code --plugins flow,spec,pstack
-
-# 卸载指定插件（仅移除可证明归属且未被用户改动的内容）
-./jstack uninstall --harness codex --plugins flow
+./jstack install --harness <claude-code|codex|pi|omp|cursor|opencode>
+./jstack install --harness generic --dest /path/to/skills   # 自包含导出到任意目录
+./jstack doctor                                              # 查看各宿主状态、版本与 here.md 路径
 ```
 
-支持宿主：`claude-code`、`pi`、`omp`、`cursor`、`codex`。`opencode` 保留通用根 `AGENTS.md` 接入，不提供个人插件安装器。
+安装器只打印提示，不修改业务仓与用户的全局说明文件。请在宿主的全局说明里手动加一句：
+> 改代码、写需求、评审、开 PR 之前，先读 `route` 技能。
 
-### 3. 只读双模诊断（离线，不触发付费模型）
+从 v5 升级前，先在旧版对每个用过的宿主运行 `./jstack uninstall --harness <名> --plugins flow,spec,pstack`，再拉 v6 安装。
+
+## 更新和退回
 
 ```bash
-./jstack doctor --repo /path/to/repo              # 检查根 AGENTS.md 与仓内相对链接（无入口报告“未采用”）
-./jstack doctor --harness codex                   # 区分没装、磁盘可读、已在宿主目录发现与运行未验证
-./jstack doctor --harness codex --json            # 机器可读输出（列出多来源冲突，不猜测有效版本）
+./jstack update                 # 更新到最新 main，并按 config.json 重装已列出的宿主
+./jstack update <版本或提交>    # 退回到指定版本并重装宿主
+./jstack uninstall --harness <宿主名>
 ```
 
-## 明确放弃的 v4 保证
+## 工作流一览
 
-- 团队不会自动获得完全一致的个人插件目录（离线或受控环境请固定 `plugins/release-manifest.json` 对应的发行包）。
-- 没有项目自带钩子时，不再提供 JStack 内置的本地 `pre-push` 回执拦截。
-- 没有远端分支保护与必需检查时，规则只能指导协作者，不得宣称已自动拦截。
-- 没有安装个人插件的成员不会自动获得上游 `spec`/`pstack` 方法库。
+小改动直接从「4 动手」开始；其余从符合情况的阶段进入，详见 [skills/route/SKILL.md](skills/route/SKILL.md)：
 
-## 维护命令（限 JStack 发行工程）
+| 阶段 | 主要用谁 | 做完的标志 |
+|---|---|---|
+| 1 想清楚 → 2 写下来 | `matt`（`grill-with-docs`、`grilling`、`wayfinder`、`to-spec`、`to-tickets`） | 会改做法的问题有答案，术语、决定、规格与拆单落定 |
+| 3 定方案 → 4 动手 | `matt`（`prototype`）+ `pstack`（`architect`、`blast-radius`、`interrogate`、`poteto-mode` 剧本） | 方案选定，真实入口能用，复现步骤不再出错 |
+| 5 验证、交付 → 6 收尾 | `route` 复核、交付边界与业务知识归档规则 + `pstack` 开 PR 剧本 | 代码答不出的业务知识入库（代码逻辑一律不写），默认止步于 `PR-ready` |
 
-```bash
-./jstack sync [pstack|spec]          # 拉取上游并原子校验补丁、Cursor 转换与发行清单
-./jstack build                       # 构建 plugins/{pstack,spec,flow,pstack-cursor} 与 release-manifest.json
-./jstack check [--smoke]             # 静态一致性、预算、本仓 doctor、单测、Bash 3.2、插件校验与 eval 自检/重放
-./jstack eval --replay               # 离线确定性重放成对场景（v5 A–E 评测口径）
-```
+## 怎么配置（两个文件）
+
+1. **仓库里的 [jstack.json](jstack.json)**：`sources` 锁定两家上游提交与收录技能；`workflow` 生成 `route` 的阶段表；`pstack_roles` 规定每个角色用哪档模型。
+2. **机器上的 `~/.config/jstack/config.json`**：首次安装生成，不填也能用（默认 `inherit-parent`）。`harnesses` 列了谁就只装谁，每宿主可填 `deep`、`main`、`light`、`other` 四档；`matt` 填新仓默认答案；`self_merge` 填允许低风险自动合并的 `<owner>/<repo>`（默认空）。改完跑 `./jstack update` 生效。
+
+## 支持的宿主和实测情况
+
+支持 Claude Code、Codex、Pi、OMP、Cursor、OpenCode 2 与 `generic` 通用导出。各宿主安装位置与实测结果见 [docs/harness.md](docs/harness.md)。
+
+## 怎么加减技能
+
+先明确“什么时候用它、和已有的重不重、做完的标志是什么”，写进 `jstack.json` 的 `pick` 和 `workflow`，若改动了 `pick` 范围先跑 `./jstack upgrade <pstack|matt> <当前锁定提交>` 同步 `upstream/`，再跑 `./jstack build` 与 `./jstack check`。维护者升级上游最新提交用 `./jstack upgrade [pstack|matt]`，每周一由 `upgrade.yml` 自动检查并开 PR（只开 PR，不自动合并）。
+
+## 怎么看效果
+
+在业务仓库里跑 `./jstack stats [--weeks N]`（只读现算，默认 8 周）：按周统计合入数、7 天内返工率（按 PR 有无 `复核` 行分组对照）、一次过比例、平均复核轮数与 `needs-human` 问人次数及中位耗时；未装或未登录 `gh` 时输出前两列。
+
+## 团队仓库要自己写的五条
+
+jstack 装在个人机器上，不往业务仓写文件。要所有人（含未装 jstack 的人和工具）都守的规则必须写进业务仓的 `AGENTS.md`，能用 CI 拦的就用 CI 拦：
+
+1. **哪几类改动要先问人**：写明权限、口径、持久化结构、对外接口等未决时必须停手提问的边界。
+2. **合并前谁来验**：写明哪些改动必须由未参与编写的独立会话或双路盲审复核，不能只靠作者自测。
+3. **怎样算不过**：区分必拦错误（用户可见缺陷、检查不过、文档规则冲突）与不挡交付的建议。
+4. **验完又改了，重验多少；连着不过怎么办**：按改动范围定重验粒度；连续两轮不过先停手验证共同假设。
+5. **谁能合，什么时候能合**：写明合并权限、必过 CI 与核对 `验证版本` / `复核` 行的门禁。
+
+## 来源和许可证
+
+- `pstack`：来自 [cursor/plugins](https://github.com/cursor/plugins/tree/main/pstack)（Lauren Tan），MIT。
+- `matt`：来自 [mattpocock/skills](https://github.com/mattpocock/skills)（Matt Pocock），MIT。
+- `jstack`（`route`、对照表与脚本）：MIT。
