@@ -117,3 +117,105 @@ class DoctorV6Tests(unittest.TestCase):
         r_sym = run_cmd([str(JSTACK), "doctor", "--json"], env=self.env)
         self.assertEqual(r_sym.returncode, 1)
         self.assertFalse(json.loads(r_sym.stdout)["ok"])
+
+    def test_doctor_detects_missing_workflow_method_files_with_harness_task_and_path(self) -> None:
+        exp_dir = self.iso.base / "gen-wf-check"
+        r_gen = run_cmd([str(JSTACK), "install", "--harness", "generic", "--dest", str(exp_dir)], env=self.env)
+        self.assertEqual(r_gen.returncode, 0, r_gen.stderr)
+
+        bugfix_md = exp_dir / "route/upstream/pstack/skills/poteto-mode/playbooks/bug-fix.md"
+        self.assertTrue(bugfix_md.is_file())
+        bugfix_md.unlink()
+
+        d_json = run_cmd([str(JSTACK), "doctor", "--harness", "generic", "--dest", str(exp_dir), "--json"], env=self.env)
+        self.assertEqual(d_json.returncode, 1, d_json.stdout + d_json.stderr)
+        rep = json.loads(d_json.stdout)
+        self.assertFalse(rep["ok"])
+        self.assertFalse(rep["here"]["ok"])
+        wf_diags = [d for d in rep["diagnostics"] if d["code"] == "WORKFLOW_FILE_MISSING"]
+        self.assertEqual(len(wf_diags), 1, rep["diagnostics"])
+        self.assertEqual(wf_diags[0]["harness"], "generic")
+        self.assertEqual(wf_diags[0]["task"], "修 bug")
+        self.assertEqual(wf_diags[0]["path"], str(bugfix_md))
+
+        d_txt = run_cmd([str(JSTACK), "doctor", "--harness", "generic", "--dest", str(exp_dir)], env=self.env)
+        self.assertEqual(d_txt.returncode, 1)
+        self.assertIn("generic", d_txt.stdout)
+        self.assertIn("修 bug", d_txt.stdout)
+        self.assertIn("playbooks/bug-fix.md", d_txt.stdout)
+
+    def test_doctor_codex_query_failure_and_unregistered_cache_fail_loudly(self) -> None:
+        import sys as _sys
+        from test_personal_install import _fake_codex_shim
+
+        self.iso.write_shim("codex", _fake_codex_shim())
+        self.assertEqual(run_cmd([str(JSTACK), "install", "--harness", "codex"], env=self.env).returncode, 0)
+        d_ok = run_cmd([str(JSTACK), "doctor", "--harness", "codex", "--json"], env=self.env)
+        self.assertEqual(d_ok.returncode, 0, d_ok.stdout)
+
+        # 1. `codex plugin list` fails (exit 42) -> doctor must report ok=False (PLUGIN_BROKEN), never infer active from cache!
+        self.iso.write_shim("codex", "#!/bin/sh\necho 'codex list crashed' >&2\nexit 42\n")
+        d_err = run_cmd([str(JSTACK), "doctor", "--harness", "codex", "--json"], env=self.env)
+        self.assertEqual(d_err.returncode, 1, d_err.stdout)
+        rep_err = json.loads(d_err.stdout)
+        self.assertFalse(rep_err["ok"])
+        self.assertIn("PLUGIN_BROKEN", {d["code"] for d in rep_err["diagnostics"]})
+
+        # 2. `codex plugin list` returns empty `{"installed": []}` while cache dirs exist -> ok=False (PLUGIN_INACTIVE)!
+        self.iso.write_shim("codex", f"#!{_sys.executable}\nprint('{{\"installed\": []}}')\n")
+        d_empty = run_cmd([str(JSTACK), "doctor", "--harness", "codex", "--json"], env=self.env)
+        self.assertEqual(d_empty.returncode, 1, d_empty.stdout)
+        rep_empty = json.loads(d_empty.stdout)
+        self.assertFalse(rep_empty["ok"])
+        self.assertIn("PLUGIN_INACTIVE", {d["code"] for d in rep_empty["diagnostics"]})
+
+    def test_doctor_omp_and_claude_query_disabled_unregistered_and_corrupt_json(self) -> None:
+        import shutil
+        import sys as _sys
+        from test_personal_install import _fake_claude_shim, _fake_omp_shim
+
+        self.iso.write_shim("omp", _fake_omp_shim())
+        self.iso.write_shim("claude", _fake_claude_shim())
+        self.assertEqual(run_cmd([str(JSTACK), "install", "--harness", "omp"], env=self.env).returncode, 0)
+        self.assertEqual(run_cmd([str(JSTACK), "install", "--harness", "claude-code"], env=self.env).returncode, 0)
+        omp_pdir = Path(self.env["OMP_PLUGINS_DIR"])
+        cc_dir = Path(self.env["CLAUDE_CONFIG_DIR"])
+
+        # OMP: inactive old version cache dir alongside registered current version does NOT cause false SOURCE_CONFLICT.
+        cur_j_cache = next((omp_pdir / "cache/plugins").glob("jstack___jstack___*"))
+        shutil.copytree(cur_j_cache, omp_pdir / "cache/plugins/jstack___jstack___6.0.0-old")
+        self.assertEqual(run_cmd([str(JSTACK), "doctor", "--harness", "omp"], env=self.env).returncode, 0)
+        shutil.rmtree(omp_pdir / "cache/plugins/jstack___jstack___6.0.0-old")
+
+        # OMP: disabled plugin in omp-plugins.lock.json -> PLUGIN_INACTIVE (rc=1).
+        run_cmd(["omp", "plugin", "disable", "jstack"], env=self.env)
+        r_dis = run_cmd([str(JSTACK), "doctor", "--harness", "omp", "--json"], env=self.env)
+        self.assertEqual(r_dis.returncode, 1)
+        self.assertIn("PLUGIN_INACTIVE", {d["code"] for d in json.loads(r_dis.stdout)["diagnostics"]})
+        run_cmd(["omp", "plugin", "enable", "jstack"], env=self.env)
+
+        # OMP: query exit 42 -> PLUGIN_BROKEN (rc=1); empty marketplace list -> PLUGIN_INACTIVE (rc=1).
+        self.iso.write_shim("omp", "#!/bin/sh\necho crashed >&2\nexit 42\n")
+        r_omp_err = run_cmd([str(JSTACK), "doctor", "--harness", "omp", "--json"], env=self.env)
+        self.assertEqual(r_omp_err.returncode, 1)
+        self.assertIn("PLUGIN_BROKEN", {d["code"] for d in json.loads(r_omp_err.stdout)["diagnostics"]})
+
+        self.iso.write_shim("omp", f"#!{_sys.executable}\nprint('{{\"npm\":[],\"marketplace\":[]}}')\n")
+        r_omp_unreg = run_cmd([str(JSTACK), "doctor", "--harness", "omp", "--json"], env=self.env)
+        self.assertEqual(r_omp_unreg.returncode, 1)
+        self.assertIn("PLUGIN_INACTIVE", {d["code"] for d in json.loads(r_omp_unreg.stdout)["diagnostics"]})
+
+        # Claude Code: corrupt installed_plugins.json -> PLUGIN_BROKEN (rc=1, never not_installed/ok=True!).
+        inst_p = cc_dir / "plugins/installed_plugins.json"
+        orig_inst = inst_p.read_text(encoding="utf-8")
+        inst_p.write_text("{corrupt\n", encoding="utf-8")
+        r_cc_corrupt = run_cmd([str(JSTACK), "doctor", "--harness", "claude-code", "--json"], env=self.env)
+        self.assertEqual(r_cc_corrupt.returncode, 1)
+        self.assertIn("PLUGIN_BROKEN", {d["code"] for d in json.loads(r_cc_corrupt.stdout)["diagnostics"]})
+
+        # Claude Code: empty installed_plugins.json while cache/receipts remain -> PLUGIN_INACTIVE (rc=1).
+        inst_p.write_text('{"version": 2, "plugins": {}}\n', encoding="utf-8")
+        r_cc_unreg = run_cmd([str(JSTACK), "doctor", "--harness", "claude-code", "--json"], env=self.env)
+        self.assertEqual(r_cc_unreg.returncode, 1)
+        self.assertIn("PLUGIN_INACTIVE", {d["code"] for d in json.loads(r_cc_unreg.stdout)["diagnostics"]})
+        inst_p.write_text(orig_inst, encoding="utf-8")

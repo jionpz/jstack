@@ -20,7 +20,7 @@ USAGE = """用法：
 说明：
   - 在业务 Git 仓库中只读现算，默认统计最近 8 周，不存数据，不输出人名。
   - 统计列：合入数、返工率（有复核 / 无复核；无 gh 时出总返工率）、一次过、平均轮数、问人。
-  - 最近 7 天合入的提交尚未满观察窗口，标为「未满 7 天」；某周查询未取全时标为「数据不全」。
+  - 最近 7 天合入的提交尚未满观察窗口，标为「未满 7 天」；某周本地 Git 历史或 GitHub 查询未取全时标为「数据不全」。
 """
 
 FIX_SUBJECT_RE = re.compile(r"^(?:(?:hot)?fix(?:\([^)]*\))?[!:]?(?:\s|$)|修复)", re.I)
@@ -140,7 +140,7 @@ def is_excluded_non_code_path(rel_path: str) -> bool:
     # Generated / vendor / snapshots
     if any(seg in ("dist", "build", "out", "vendor", "third_party", "node_modules", "upstream", "__snapshots__", "snapshots", "generated") for seg in parts[:-1]):
         return True
-    if re.search(r"(?:\.min\.js|\.min\.css|\.generated\.|\.pb\.go|_pb2\.py|\.snap)$", low):
+    if re.search(r"(?:(?:\.min\.js|\.min\.css|\.pb\.go|_pb2\.py|\.snap|\.generated)$|\.generated\.[^/]+$)", low):
         return True
 
     # Migrations
@@ -183,21 +183,64 @@ def _parse_iso_ts(raw: str | None) -> int | None:
         return None
 
 
+def _read_shallow_shas(repo_root: Path) -> tuple[bool, set[str]]:
+    sh_proc = _run_git(repo_root, ["rev-parse", "--is-shallow-repository"])
+    is_shallow = (sh_proc.returncode == 0 and sh_proc.stdout.strip() == "true")
+    if not is_shallow:
+        return False, set()
+    shas: set[str] = set()
+    gp = _run_git(repo_root, ["rev-parse", "--git-path", "shallow"])
+    if gp.returncode == 0 and gp.stdout.strip():
+        sp = Path(gp.stdout.strip())
+        if not sp.is_absolute():
+            sp = repo_root / sp
+        if sp.is_file():
+            try:
+                for ln in sp.read_text(encoding="utf-8", errors="replace").splitlines():
+                    tok = ln.strip()
+                    if len(tok) == 40:
+                        shas.add(tok)
+            except OSError:
+                pass
+    return True, shas
+
+
 def compute_rework_map(
     cwd: Path,
     first_parent_commits: list[tuple[str, int, str]],
-) -> dict[str, list[dict[str, Any]]]:
-    """Return mapping: reworked_commit_sha -> list of {fix_sha, file, lines} within 7 days."""
+    *,
+    shallow_shas: set[str] | None = None,
+    is_shallow: bool = False,
+) -> tuple[dict[str, list[dict[str, Any]]], list[tuple[str, int, int]], list[str]]:
+    """Return (reworked_map, failed_fix_windows, failure_reasons)."""
     fp_ts = {sha: ts for sha, ts, _ in first_parent_commits}
     reworked: dict[str, list[dict[str, Any]]] = {}
+    failed_windows: list[tuple[str, int, int]] = []
+    reasons: list[str] = []
+    sh_set = shallow_shas or set()
+
+    def _add_reason(msg: str) -> None:
+        if msg not in reasons:
+            reasons.append(msg)
 
     for f_sha, f_ts, subj in first_parent_commits:
         if not FIX_SUBJECT_RE.match(subj.strip()):
             continue
-        if _run_git(cwd, ["rev-parse", "--verify", "-q", f"{f_sha}^1"]).returncode != 0:
+        p_proc = _run_git(cwd, ["rev-list", "--parents", "-n", "1", f_sha])
+        if p_proc.returncode != 0:
+            failed_windows.append((f_sha, f_ts - 7 * 86400, f_ts))
+            _add_reason("git rev-list 执行失败")
+            continue
+        p_toks = p_proc.stdout.strip().split()
+        if len(p_toks) <= 1:
+            if f_sha in sh_set or is_shallow:
+                failed_windows.append((f_sha, f_ts - 7 * 86400, f_ts))
+                _add_reason("浅克隆缺失修复提交的父提交")
             continue
         diff_proc = _run_git(cwd, ["diff", "--no-color", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/", "-U0", "-M", f"{f_sha}^1", f_sha])
         if diff_proc.returncode != 0:
+            failed_windows.append((f_sha, f_ts - 7 * 86400, f_ts))
+            _add_reason("git diff 执行失败")
             continue
 
         file_ranges: dict[str, list[tuple[int, int]]] = {}
@@ -232,7 +275,9 @@ def compute_rework_map(
                 l_args.extend(["-L", f"{st_line},+{cnt}"])
             blame = _run_git(cwd, ["blame", "-w", "--first-parent", "--porcelain", *l_args, f"{f_sha}^1", "--", old_rel])
             if blame.returncode != 0:
-                continue
+                failed_windows.append((f_sha, f_ts - 7 * 86400, f_ts))
+                _add_reason("git blame 执行失败")
+                break
             seen_for_file: dict[str, list[int]] = {}
             for bln in blame.stdout.splitlines():
                 pm = PORCELAIN_SHA_RE.match(bln)
@@ -240,7 +285,7 @@ def compute_rework_map(
                     continue
                 orig_sha = pm.group(1)
                 parent_line = int(bln.split()[2])
-                if orig_sha == f_sha or orig_sha not in fp_ts:
+                if orig_sha == f_sha or orig_sha not in fp_ts or orig_sha in sh_set:
                     continue
                 delta = f_ts - fp_ts[orig_sha]
                 if 0 <= delta <= 7 * 86400:
@@ -251,7 +296,7 @@ def compute_rework_map(
                     "file": old_rel,
                     "old_lines": sorted(set(lines))[:10],
                 })
-    return reworked
+    return reworked, failed_windows, reasons
 
 
 def _sanitize_gh_reason(raw: str) -> str:
@@ -499,25 +544,64 @@ def compute_stats(cwd: Path, weeks: int = 8) -> dict[str, Any]:
     now_ts = int(time.time())
     window_start = now_ts - weeks * 7 * 86400
     default_ref = _detect_default_ref(repo_root)
+    is_shallow, shallow_shas = _read_shallow_shas(repo_root)
+    git_incomplete_reasons: list[str] = []
 
-    log_proc = _run_git(repo_root, [
-        "log", "--first-parent",
-        f"--since={window_start - 86400}",
-        "--format=%H%x09%ct%x09%s",
-        default_ref,
-    ])
-    if log_proc.returncode != 0:
-        fp_commits: list[tuple[str, int, str]] = []
+    has_target_commit = (_run_git(repo_root, ["rev-parse", "--verify", "-q", f"{default_ref}^{{commit}}"]).returncode == 0)
+    if not has_target_commit:
+        any_rev = _run_git(repo_root, ["rev-list", "-n", "1", "--all"])
+        if any_rev.returncode == 0 and not any_rev.stdout.strip():
+            git_log_ok = True
+            fp_commits: list[tuple[str, int, str]] = []
+        else:
+            git_log_ok = False
+            fp_commits = []
+            git_incomplete_reasons.append("git log 执行失败")
     else:
-        parsed: list[tuple[str, int, str]] = []
-        for ln in log_proc.stdout.splitlines():
-            parts = ln.split("\t", 2)
-            if len(parts) == 3:
-                parsed.append((parts[0], int(parts[1]), parts[2]))
-        parsed.reverse()
-        fp_commits = parsed
+        log_proc = _run_git(repo_root, [
+            "log", "--first-parent",
+            f"--since={window_start - 86400}",
+            "--format=%H%x09%ct%x09%s",
+            default_ref,
+        ])
+        git_log_ok = (log_proc.returncode == 0)
+        if not git_log_ok:
+            fp_commits = []
+            git_incomplete_reasons.append("git log 执行失败")
+        else:
+            parsed: list[tuple[str, int, str]] = []
+            for ln in log_proc.stdout.splitlines():
+                parts = ln.split("\t", 2)
+                if len(parts) == 3:
+                    parsed.append((parts[0], int(parts[1]), parts[2]))
+            parsed.reverse()
+            fp_commits = parsed
 
-    rework_map = compute_rework_map(repo_root, fp_commits)
+    shallow_cutoff_ts: int | None = None
+    if is_shallow and git_log_ok:
+        hit_ts = [ts for sha, ts, _ in fp_commits if sha in shallow_shas]
+        if hit_ts:
+            shallow_cutoff_ts = max(hit_ts)
+        elif fp_commits and not shallow_shas:
+            shallow_cutoff_ts = fp_commits[0][1]
+        elif not fp_commits:
+            tip_p = _run_git(repo_root, ["log", "-n", "1", "--format=%H%x09%ct", default_ref])
+            if tip_p.returncode == 0 and "\t" in tip_p.stdout.strip():
+                _t_sha, t_raw = tip_p.stdout.strip().split("\t", 1)
+                t_val = int(t_raw)
+                if t_val > window_start:
+                    shallow_cutoff_ts = t_val
+        if shallow_cutoff_ts is not None and shallow_cutoff_ts > window_start:
+            c_day = datetime.fromtimestamp(shallow_cutoff_ts, tz=timezone.utc).strftime("%Y-%m-%d")
+            git_incomplete_reasons.append(f"当前为浅克隆仓库，本地 Git 历史在 {c_day} 截断")
+
+    rework_map, failed_fix_windows, rw_reasons = (
+        compute_rework_map(repo_root, fp_commits, shallow_shas=shallow_shas, is_shallow=is_shallow)
+        if git_log_ok else ({}, [], [])
+    )
+    for r_msg in rw_reasons:
+        if r_msg not in git_incomplete_reasons:
+            git_incomplete_reasons.append(r_msg)
     nwo, gh_host, gh_reason = _probe_gh_repo(repo_root)
     gh_enabled = nwo is not None
 
@@ -562,22 +646,39 @@ def compute_stats(cwd: Path, weeks: int = 8) -> dict[str, Any]:
         label = f"{start_str}~{end_str}"
 
         w_commits = [(s, t, sub) for s, t, sub in fp_commits if b_start < t <= b_end]
+        week_git_ok = git_log_ok and (shallow_cutoff_ts is None or b_start > shallow_cutoff_ts)
+        week_rework_ok = week_git_ok and not any(
+            (s != bad_sha and w0 <= t <= w1)
+            for s, t, _ in w_commits
+            for bad_sha, w0, w1 in failed_fix_windows
+        )
         merged_count = len(w_commits)
+        merged_out: int | None = merged_count if week_git_ok else None
 
         if not gh_enabled:
-            if is_immature_week:
+            if not week_git_ok:
+                rework_str = INCOMPLETE_LABEL
+            elif is_immature_week:
                 rework_str = "未满 7 天" if merged_count > 0 else "—"
+            elif not week_rework_ok:
+                rework_str = INCOMPLETE_LABEL
             else:
                 rw_n = sum(1 for s, _, _ in w_commits if s in rework_map)
                 rework_str = _fmt_rate(rw_n, merged_count)
             rows.append({
                 "week": label,
-                "merged": merged_count,
+                "merged": merged_out,
                 "rework": rework_str,
+                "git_complete": week_git_ok,
+                "rework_complete": week_rework_ok,
             })
             continue
 
-        if not week_pr_ok[idx]:
+        if not week_git_ok:
+            rework_str = INCOMPLETE_LABEL
+            first_pass_str = INCOMPLETE_LABEL
+            avg_rounds_str = INCOMPLETE_LABEL
+        elif not week_pr_ok[idx]:
             rework_str = ("未满 7 天" if merged_count > 0 else "—") if is_immature_week else INCOMPLETE_LABEL
             first_pass_str = INCOMPLETE_LABEL
             avg_rounds_str = INCOMPLETE_LABEL
@@ -615,6 +716,8 @@ def compute_stats(cwd: Path, weeks: int = 8) -> dict[str, Any]:
 
             if is_immature_week:
                 rework_str = "未满 7 天" if merged_count > 0 else "—"
+            elif not week_rework_ok:
+                rework_str = INCOMPLETE_LABEL
             else:
                 rework_str = f"有复核 {_fmt_rate(rev_rw, rev_total)} / 无复核 {_fmt_rate(ctrl_rw, ctrl_total)}"
 
@@ -637,18 +740,24 @@ def compute_stats(cwd: Path, weeks: int = 8) -> dict[str, Any]:
 
         rows.append({
             "week": label,
-            "merged": merged_count,
+            "merged": merged_out,
             "rework": rework_str,
             "first_pass": first_pass_str,
             "avg_rounds": avg_rounds_str,
             "needs_human": nh_str,
+            "git_complete": week_git_ok,
+            "rework_complete": week_rework_ok,
             "pr_complete": week_pr_ok[idx],
             "needs_human_complete": nh_ok,
         })
 
+    git_complete = bool(git_log_ok and not git_incomplete_reasons and all(r["git_complete"] and r["rework_complete"] for r in rows))
     return {
         "default_ref": default_ref,
         "weeks": weeks,
+        "is_shallow": is_shallow,
+        "git_complete": git_complete,
+        "git_incomplete_reason": "；".join(git_incomplete_reasons) if git_incomplete_reasons else None,
         "gh_enabled": gh_enabled,
         "gh_disabled_reason": gh_reason,
         "rows": rows,
@@ -662,15 +771,21 @@ def compute_stats(cwd: Path, weeks: int = 8) -> dict[str, Any]:
 
 def render_stats_table(report: dict[str, Any]) -> str:
     rows = report["rows"]
+    notes: list[str] = []
+    if git_reason := report.get("git_incomplete_reason"):
+        notes.append(f"注：Git 历史统计不完整（{git_reason}）")
     if not report["gh_enabled"]:
         lines = [
             "| 周（UTC） | 合入数 | 返工率 |",
             "|---|---:|---|",
         ]
         for r in rows:
-            lines.append(f"| {r['week']} | {r['merged']} | {r['rework']} |")
+            m_cell = INCOMPLETE_LABEL if r["merged"] is None else str(r["merged"])
+            lines.append(f"| {r['week']} | {m_cell} | {r['rework']} |")
         if reason := report.get("gh_disabled_reason"):
-            lines.append(f"\n注：未显示 GitHub PR / Issue 统计列（{reason}）")
+            notes.append(f"注：未显示 GitHub PR / Issue 统计列（{reason}）")
+        if notes:
+            lines.append("\n" + "\n".join(notes))
         return "\n".join(lines)
 
     lines = [
@@ -678,9 +793,12 @@ def render_stats_table(report: dict[str, Any]) -> str:
         "|---|---:|---|---|---|---|",
     ]
     for r in rows:
+        m_cell = INCOMPLETE_LABEL if r["merged"] is None else str(r["merged"])
         lines.append(
-            f"| {r['week']} | {r['merged']} | {r['rework']} | {r['first_pass']} | {r['avg_rounds']} | {r['needs_human']} |"
+            f"| {r['week']} | {m_cell} | {r['rework']} | {r['first_pass']} | {r['avg_rounds']} | {r['needs_human']} |"
         )
+    if notes:
+        lines.append("\n" + "\n".join(notes))
     return "\n".join(lines)
 
 
@@ -727,6 +845,11 @@ def main(argv: list[str] | None = None) -> int:
         report = compute_stats(Path.cwd(), weeks=weeks)
     except RuntimeError as exc:
         print(f"jstack: {exc}", file=sys.stderr)
+        return 1
+    except BrokenPipeError:
+        return 141
+    except OSError as exc:
+        print(f"jstack: 文件系统操作失败：{exc}", file=sys.stderr)
         return 1
 
     if as_json:

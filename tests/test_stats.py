@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import os
 import subprocess
 import sys
 import time
@@ -451,3 +452,108 @@ sys.exit(1)
             self.assertEqual(row["needs_human"], "数据不全")
             if w_i < 7:
                 self.assertEqual(row["first_pass"], "100% (270/270)")
+
+    def test_generated_ts_excluded_shallow_clone_and_git_command_failures_marked_incomplete(self) -> None:
+        now = int(time.time())
+        no_gh_env = self._prepare_no_gh_env()
+
+        # 1. Two-commit repo where day-2 `fix:` only touches `client.generated.ts` -> 0% rework (excluded per #244 Section 7!).
+        gen_repo = self.iso.base / "gen-repo"
+        gen_repo.mkdir(parents=True)
+        run_cmd(["git", "init", "-qb", "main"], cwd=gen_repo)
+        run_cmd(["git", "config", "user.name", "Dev"], cwd=gen_repo)
+        run_cmd(["git", "config", "user.email", "dev@example.com"], cwd=gen_repo)
+        t_base = now - 12 * 86400
+        for ts, msg, content in (
+            (t_base, "feat: add api client", "export const v = 1;\n"),
+            (t_base + 86400, "fix: update generated client", "export const v = 2;\n"),
+        ):
+            (gen_repo / "client.generated.ts").write_text(content, encoding="utf-8")
+            run_cmd(["git", "add", "-A"], cwd=gen_repo)
+            d_s = f"{ts} +0000"
+            run_cmd(["git", "commit", "-qm", msg], cwd=gen_repo, env={**no_gh_env, "GIT_AUTHOR_DATE": d_s, "GIT_COMMITTER_DATE": d_s})
+
+        rep_gen = json.loads(run_cmd([str(JSTACK), "stats", "--weeks", "2", "--json"], cwd=gen_repo, env=no_gh_env).stdout)
+        self.assertTrue(rep_gen["git_complete"])
+        self.assertEqual(rep_gen["rows"][0]["merged"], 2)
+        self.assertEqual(rep_gen["rows"][0]["rework"], "0% (0/2)")
+        self.assertEqual(rep_gen["reworked_commits"], [])
+
+        # 2. Full repo (8 commits in Week 1, 16 commits in Week 2; 2/8 = 25% reworked in Week 1) vs `--depth 1` shallow clone!
+        full_repo = self.iso.base / "full-repo"
+        full_repo.mkdir(parents=True)
+        run_cmd(["git", "init", "-qb", "main"], cwd=full_repo)
+        run_cmd(["git", "config", "user.name", "Dev"], cwd=full_repo)
+        run_cmd(["git", "config", "user.email", "dev@example.com"], cwd=full_repo)
+
+        w1_base = now - 12 * 86400
+        for i in range(6):
+            (full_repo / f"m{i}.py").write_text(f"v = {i}\n", encoding="utf-8")
+            run_cmd(["git", "add", "-A"], cwd=full_repo)
+            ds = f"{w1_base + i * 600} +0000"
+            run_cmd(["git", "commit", "-qm", f"feat: m{i}"], cwd=full_repo, env={**no_gh_env, "GIT_AUTHOR_DATE": ds, "GIT_COMMITTER_DATE": ds})
+        # 2 fixes reworking m0.py and m1.py -> total 8 commits in Week 1, 2 reworked (25% = 2/8).
+        for i in range(2):
+            (full_repo / f"m{i}.py").write_text(f"v = {i + 100}\n", encoding="utf-8")
+            run_cmd(["git", "add", "-A"], cwd=full_repo)
+            ds = f"{w1_base + 7200 + i * 600} +0000"
+            run_cmd(["git", "commit", "-qm", f"fix: m{i}"], cwd=full_repo, env={**no_gh_env, "GIT_AUTHOR_DATE": ds, "GIT_COMMITTER_DATE": ds})
+
+        w2_base = now - 3 * 86400
+        for j in range(16):
+            (full_repo / "curr.py").write_text(f"c = {j}\n", encoding="utf-8")
+            run_cmd(["git", "add", "-A"], cwd=full_repo)
+            ds = f"{w2_base + j * 600} +0000"
+            run_cmd(["git", "commit", "-qm", f"feat: curr {j}"], cwd=full_repo, env={**no_gh_env, "GIT_AUTHOR_DATE": ds, "GIT_COMMITTER_DATE": ds})
+
+        rep_full = json.loads(run_cmd([str(JSTACK), "stats", "--weeks", "2", "--json"], cwd=full_repo, env=no_gh_env).stdout)
+        self.assertTrue(rep_full["git_complete"])
+        self.assertEqual([r["merged"] for r in rep_full["rows"]], [8, 16])
+        self.assertEqual(rep_full["rows"][0]["rework"], "25% (2/8)")
+
+        # Depth-1 shallow clone of the exact same HEAD must NOT output `[0, 1]`; both weeks are marked incomplete (`None` / `数据不全`)!
+        shallow_repo = self.iso.base / "shallow-repo"
+        run_cmd(["git", "clone", "-q", "--depth", "1", f"file://{full_repo}", str(shallow_repo)], env=no_gh_env)
+        r_sh_txt = run_cmd([str(JSTACK), "stats", "--weeks", "2"], cwd=shallow_repo, env=no_gh_env)
+        self.assertEqual(r_sh_txt.returncode, 0, r_sh_txt.stderr)
+        self.assertIn("数据不全", r_sh_txt.stdout)
+        self.assertIn("浅克隆", r_sh_txt.stdout)
+        rep_sh = json.loads(run_cmd([str(JSTACK), "stats", "--weeks", "2", "--json"], cwd=shallow_repo, env=no_gh_env).stdout)
+        self.assertTrue(rep_sh["is_shallow"])
+        self.assertFalse(rep_sh["git_complete"])
+        self.assertEqual([r["merged"] for r in rep_sh["rows"]], [None, None])
+        self.assertEqual([r["rework"] for r in rep_sh["rows"]], ["数据不全", "数据不全"])
+
+        # 3. Inject `git blame` failure on `full_repo` -> Week 1 rework becomes `数据不全` (never `0% (0/8)`)!
+        real_git = os.readlink(self.iso.bin_dir / "git")
+        (self.iso.bin_dir / "git").unlink()
+        self.iso.write_shim("git", f"""#!{sys.executable}
+import os, subprocess, sys
+subcmd = os.environ.get("FAIL_GIT_SUBCMD", "")
+if subcmd and subcmd in sys.argv[1:]:
+    print(f"injected git {{subcmd}} error", file=sys.stderr)
+    sys.exit(128)
+raise SystemExit(subprocess.call([{real_git!r}, *sys.argv[1:]]))
+""")
+        rep_blame_err = json.loads(run_cmd([str(JSTACK), "stats", "--weeks", "2", "--json"], cwd=full_repo, env={**no_gh_env, "FAIL_GIT_SUBCMD": "blame"}).stdout)
+        self.assertFalse(rep_blame_err["git_complete"])
+        self.assertFalse(rep_blame_err["rows"][0]["rework_complete"])
+        self.assertEqual(rep_blame_err["rows"][0]["merged"], 8)
+        self.assertEqual(rep_blame_err["rows"][0]["rework"], "数据不全")
+        txt_blame_err = run_cmd([str(JSTACK), "stats", "--weeks", "2"], cwd=full_repo, env={**no_gh_env, "FAIL_GIT_SUBCMD": "blame"}).stdout
+        self.assertIn("git blame 执行失败", txt_blame_err)
+
+        # 4. Inject `git log` failure -> `git_complete=False`, all merged & rework cells become `数据不全`!
+        rep_log_err = json.loads(run_cmd([str(JSTACK), "stats", "--weeks", "2", "--json"], cwd=full_repo, env={**no_gh_env, "FAIL_GIT_SUBCMD": "log"}).stdout)
+        self.assertFalse(rep_log_err["git_complete"])
+        self.assertEqual([r["merged"] for r in rep_log_err["rows"]], [None, None])
+        self.assertEqual([r["rework"] for r in rep_log_err["rows"]], ["数据不全", "数据不全"])
+
+        # 5. Brand-new empty `git init` repository (unborn HEAD) reports clean 0 merged commits (`git_complete=True`), not `git log 执行失败`.
+        empty_repo = self.iso.base / "empty-unborn"
+        empty_repo.mkdir(parents=True)
+        run_cmd(["git", "init", "-qb", "main"], cwd=empty_repo, env=no_gh_env)
+        rep_empty = json.loads(run_cmd([str(JSTACK), "stats", "--weeks", "2", "--json"], cwd=empty_repo, env=no_gh_env).stdout)
+        self.assertTrue(rep_empty["git_complete"])
+        self.assertEqual([r["merged"] for r in rep_empty["rows"]], [0, 0])
+        self.assertEqual([r["rework"] for r in rep_empty["rows"]], ["—", "—"])

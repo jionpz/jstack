@@ -33,8 +33,8 @@ description: 工作流路由索引（本身不含具体任务做法）：改代�
 | 2 写下来 | 一个会话做不完，或能并行 | `<matt>/skills/engineering/to-tickets/SKILL.md` | 每张单能单独验收，先后关系写明 |
 | 3 定方案 | 界面或状态逻辑拿不准，要先看样子 | `<matt>/skills/engineering/prototype/SKILL.md` | 选定一版，并写下选了哪版、为什么 |
 | 3 定方案 | 跨模块的接口或数据结构 | `<pstack>/skills/architect/SKILL.md` | 选定一种，并说得出为什么不选另一种 |
-| 3 定方案 | 不清楚会波及哪里 | `<pstack>/skills/blast-radius/SKILL.md` | 受影响的地方已列全 |
-| 3 定方案 | 方案有争议 | `<pstack>/skills/interrogate/SKILL.md` | 反对意见都有处理 |
+| 3 定方案 / 评审 | 不清楚会波及哪里，或评审小改动的影响 | `<pstack>/skills/blast-radius/SKILL.md` | 受影响的地方已列全，关键安全前提已实跑证实 |
+| 3 定方案 / 评审 | 方案有争议，或单独做深度评审（只报告、不改代码） | `<pstack>/skills/interrogate/SKILL.md` | 只保留实跑证实的问题，或反对意见都有处理 |
 | 4 动手 | 改动小，做法明确 | 不用读，直接做 | 改完 |
 | 4 动手 | 修 bug | `<pstack>/skills/poteto-mode/playbooks/bug-fix.md` | 原来的复现步骤不再出错 |
 | 4 动手 | 加功能 | `<pstack>/skills/poteto-mode/playbooks/feature.md` | 在真实入口上能用 |
@@ -51,13 +51,14 @@ description: 工作流路由索引（本身不含具体任务做法）：改代�
 - 单文件且做法明确的小改直接走「改动小，做法明确」，不跑 `playbooks/`。方法里已带的步骤不重复做（如 `feature.md` 自带 `architect` 和开 PR；不用开 PR 时跳过开 PR 步骤）。
 - `here.md` 或要读的文件不在，就直接做，并在最后回复里说明。
 
-它们和本文不一致时，以本文为准，主要是五处：
+它们和本文不一致时，以本文为准，主要是六处：
 
 - 它们让你自动合并、发布或直接做对外操作：按第 3、5 节。
 - 它们写死了模型名：按 `here.md`，没写就跟随主会话。
 - 它们规定的复核次数和结论格式：按第 4 节。
 - 它们要求逐条报告用了哪些原则：不用报。
 - 它们的 `no-prose`、`no-comments` 要删的内容里，有代码答不出的业务原因：先挪到第 6 节说的位置，再删。
+- 新仓第一次用 `matt` 技能缺配置（它们让你先跑 setup）：读 `<matt>/skills/engineering/setup-matt-pocock-skills/SKILL.md`，用 `here.md` 的默认答案初始化（缺说明文件时默认建 `AGENTS.md`），不再逐项问。
 
 ## 3. 先问再做
 

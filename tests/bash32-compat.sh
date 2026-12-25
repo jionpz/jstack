@@ -44,7 +44,14 @@ export PATH="${T}/bin:${PATH}"
 "${ROOT}/jstack" install --harness generic --dest "${T}/exported" >/dev/null
 "${ROOT}/jstack" update >/dev/null
 "${ROOT}/jstack" doctor >/dev/null
-PATH="/usr/bin:/bin" "${ROOT}/jstack" stats --weeks 2 | grep -q '返工率'
+mkdir -p "${T}/sample-repo"
+git -C "${T}/sample-repo" -c init.defaultBranch=main init -q
+git -C "${T}/sample-repo" config user.name Compat
+git -C "${T}/sample-repo" config user.email compat@example.com
+printf 'x = 1\n' >"${T}/sample-repo/app.py"
+git -C "${T}/sample-repo" add app.py
+git -C "${T}/sample-repo" commit -qm "feat: init sample"
+(cd "${T}/sample-repo" && PATH="/usr/bin:/bin" "${ROOT}/jstack" stats --weeks 2) | grep -q '返工率'
 "${ROOT}/jstack" uninstall --harness cursor >/dev/null
 "${ROOT}/jstack" uninstall --harness opencode >/dev/null
 "${ROOT}/jstack" uninstall --harness generic >/dev/null

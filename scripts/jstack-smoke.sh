@@ -35,6 +35,25 @@ _smoke_check_clean_repo() {
 	say "✓ ${label}: 业务仓库零改动"
 }
 
+_smoke_verify_uninstalled() {
+	local label=$1
+	local harness=$2
+	local log=$3
+	shift 3
+	local extra_args=("$@")
+	"${ROOT}/jstack" doctor --harness "${harness}" ${extra_args[@]+"${extra_args[@]}"} --json >"${log}" 2>&1 || {
+		say "✗ ${label}: 卸载后 doctor 仍报错"
+		sed 's/^/  /' "${log}"
+		return 1
+	}
+	jq -e '.ok == true and .status == "not_installed"' "${log}" >/dev/null || {
+		say "✗ ${label}: 卸载后 doctor 状态非 not_installed"
+		sed 's/^/  /' "${log}"
+		return 1
+	}
+	say "✓ ${label}: 卸载后 doctor 确认为未安装"
+}
+
 _smoke_verify_upstream_zero_diff() {
 	local label=$1
 	local doctor_json=$2
@@ -122,6 +141,8 @@ smoke_claude_code() {
 	(cd "${repo}" && _smoke_lifecycle "Claude Code" claude-code "${dir}/cc") || return 1
 	grep -q 'bug-fix: smoke-model high' "${CLAUDE_CONFIG_DIR}/rules/pstack-models.md" || { say "✗ Claude Code: pstack-models.md 未同步"; return 1; }
 	"${ROOT}/jstack" uninstall --harness claude-code >"${dir}/uninstall.log" 2>&1 || { say "✗ Claude Code: 卸载失败"; return 1; }
+	[ ! -e "${CLAUDE_CONFIG_DIR}/plugins/cache/jstack" ] && [ ! -e "${CLAUDE_CONFIG_DIR}/plugins/.jstack-marketplace" ] || { say "✗ Claude Code: 卸载残留缓存或 marketplace"; return 1; }
+	_smoke_verify_uninstalled "Claude Code" claude-code "${dir}/post-uninstall.doctor" || return 1
 	jq -e '.model == "sonnet"' "${CLAUDE_CONFIG_DIR}/settings.json" >/dev/null || { say "✗ Claude Code: 用户 settings.json 被破坏"; return 1; }
 	_smoke_check_clean_repo "Claude Code" "${repo}" || return 1
 }
@@ -137,13 +158,19 @@ smoke_codex() {
 	mkdir -p "${dir}" "${CODEX_HOME}"
 	_smoke_make_clean_repo "${repo}" || return 1
 	(cd "${repo}" && _smoke_lifecycle "Codex" codex "${dir}/codex") || return 1
-	if env -i PATH="${PATH}" HOME="${HOME}" CODEX_HOME="${CODEX_HOME}" bash -c 'cd "$1" && exec codex debug prompt-input' _ "${repo}" >"${dir}/catalog.json" 2>/dev/null; then
-		jq -er '.[] | select(.role=="developer") | .content[]?.text // empty' "${dir}/catalog.json" | grep -q 'jstack:route' || {
-			say "✗ Codex: 未在目录中发现 jstack:route"
-			return 1
-		}
-	fi
+	env -i PATH="${PATH}" HOME="${HOME}" CODEX_HOME="${CODEX_HOME}" bash -c 'cd "$1" && exec codex debug prompt-input' _ "${repo}" >"${dir}/catalog.json" 2>"${dir}/catalog.err" || {
+		say "✗ Codex: codex debug prompt-input 执行失败"
+		tail -15 "${dir}/catalog.err" | sed 's/^/  /'
+		return 1
+	}
+	jq -er '.[] | select(.role=="developer") | .content[]?.text // empty' "${dir}/catalog.json" | grep -q 'jstack:route' || {
+		say "✗ Codex: 未在目录中发现 jstack:route"
+		return 1
+	}
+	[ -d "${CODEX_HOME}/plugins/.jstack-marketplace" ] || { say "✗ Codex: 未暂存持久 marketplace 目录"; return 1; }
 	"${ROOT}/jstack" uninstall --harness codex >"${dir}/uninstall.log" 2>&1 || { say "✗ Codex: 卸载失败"; return 1; }
+	[ ! -e "${CODEX_HOME}/plugins/.jstack-marketplace" ] && [ ! -e "${CODEX_HOME}/plugins/cache/jstack" ] || { say "✗ Codex: 卸载残留缓存或 marketplace"; return 1; }
+	_smoke_verify_uninstalled "Codex" codex "${dir}/post-uninstall.doctor" || return 1
 	_smoke_check_clean_repo "Codex" "${repo}" || return 1
 }
 
@@ -166,6 +193,7 @@ smoke_pi() {
 		[ -f "${PI_CODING_AGENT_DIR}/agents/$(basename "${af}")" ] || { say "✗ Pi: 未生成 $(basename "${af}")"; return 1; }
 	done
 	"${ROOT}/jstack" uninstall --harness pi >"${dir}/uninstall.log" 2>&1 || { say "✗ Pi: 卸载失败"; return 1; }
+	_smoke_verify_uninstalled "Pi" pi "${dir}/post-uninstall.doctor" || return 1
 	jq -e '.defaultThinkingLevel == "high"' "${PI_CODING_AGENT_DIR}/settings.json" >/dev/null || { say "✗ Pi: 用户 settings.json 被破坏"; return 1; }
 	_smoke_check_clean_repo "Pi" "${repo}" || return 1
 }
@@ -181,7 +209,10 @@ smoke_omp() {
 	mkdir -p "${dir}" "${OMP_PLUGINS_DIR}"
 	_smoke_make_clean_repo "${repo}" || return 1
 	(cd "${repo}" && _smoke_lifecycle "OMP" omp "${dir}/omp") || return 1
+	[ -d "${OMP_PLUGINS_DIR}/.jstack-marketplace" ] || { say "✗ OMP: 未暂存持久 marketplace 目录"; return 1; }
 	"${ROOT}/jstack" uninstall --harness omp >"${dir}/uninstall.log" 2>&1 || { say "✗ OMP: 卸载失败"; return 1; }
+	[ ! -e "${OMP_PLUGINS_DIR}/.jstack-marketplace" ] || { say "✗ OMP: 卸载残留 .jstack-marketplace"; return 1; }
+	_smoke_verify_uninstalled "OMP" omp "${dir}/post-uninstall.doctor" || return 1
 	_smoke_check_clean_repo "OMP" "${repo}" || return 1
 }
 
@@ -199,7 +230,8 @@ smoke_cursor() {
 	(cd "${repo}" && _smoke_lifecycle "Cursor" cursor "${dir}/cursor") || return 1
 	grep -q 'bug-fix: smoke-model high' "${CURSOR_HOME}/rules/pstack-models.mdc" || { say "✗ Cursor: pstack-models.mdc 未同步"; return 1; }
 	if [ -f "${loader}" ]; then
-		node - "${HOME}" "${loader}" "${repo}" >"${dir}/loader.out" 2>"${dir}/loader.err" <<'JS' || { say "✗ Cursor 加载器校验失败"; cat "${dir}/loader.err"; return 1; }
+		if command -v node >/dev/null 2>&1; then
+			node - "${HOME}" "${loader}" "${repo}" >"${dir}/loader.out" 2>"${dir}/loader.err" <<'JS' || { say "✗ Cursor 加载器校验失败"; cat "${dir}/loader.err"; return 1; }
 const { loadPlugins } = require(process.argv[3]);
 (async () => {
   const r = await loadPlugins({ roots: [process.argv[4]], home: process.argv[2], backend: null, userLocal: true, localVariables: async () => new Map(), skipInstalls: async () => new Map() });
@@ -212,9 +244,13 @@ const { loadPlugins } = require(process.argv[3]);
   if (!has('jstack','skills','route') || !nonEmpty('pstack','skills') || !nonEmpty('matt','skills')) process.exit(1);
 })();
 JS
-		say "✓ Cursor: 原生 plugins-loader 加载 jstack/matt/pstack 通过"
+			say "✓ Cursor: 原生 plugins-loader 加载 jstack/matt/pstack 通过"
+		else
+			say "- Cursor: 未找到 node，跳过原生 plugins-loader 加载校验"
+		fi
 	fi
 	"${ROOT}/jstack" uninstall --harness cursor >"${dir}/uninstall.log" 2>&1 || { say "✗ Cursor: 卸载失败"; return 1; }
+	_smoke_verify_uninstalled "Cursor" cursor "${dir}/post-uninstall.doctor" || return 1
 	_smoke_check_clean_repo "Cursor" "${repo}" || return 1
 }
 
@@ -246,6 +282,7 @@ smoke_opencode() {
 	done
 	jq -e '.user_setting == true' "${oc_dir}/opencode.json" >/dev/null || { say "✗ OpenCode: opencode.json 被修改"; return 1; }
 	"${ROOT}/jstack" uninstall --harness opencode >"${dir}/uninstall.log" 2>&1 || { say "✗ OpenCode: 卸载失败"; return 1; }
+	_smoke_verify_uninstalled "OpenCode" opencode "${dir}/post-uninstall.doctor" || return 1
 	[ -f "${skills_dir}/user-own-skill/SKILL.md" ] || { say "✗ OpenCode: 用户自有技能被误删"; return 1; }
 	jq -e '.user_setting == true' "${oc_dir}/opencode.json" >/dev/null || { say "✗ OpenCode: 卸载后 opencode.json 被破坏"; return 1; }
 	[ ! -e "${skills_dir}/route" ] && [ ! -e "${oc_dir}/jstack" ] && [ ! -e "${oc_dir}/agents" ] || { say "✗ OpenCode: 卸载残留文件"; return 1; }
@@ -274,6 +311,7 @@ smoke_generic() {
 	jq -e '.ok == true and .here.ok == true' "${dir}/moved.doctor" >/dev/null || { say "✗ Generic: 搬移后 here.md 相对路径失效"; return 1; }
 	"${ROOT}/jstack" uninstall --harness generic >"${dir}/uninstall.log" 2>&1 || { say "✗ Generic: 卸载失败"; return 1; }
 	[ ! -e "${export_dir}/route" ] || { say "✗ Generic: route 目录未卸载"; return 1; }
+	_smoke_verify_uninstalled "Generic" generic "${dir}/post-uninstall.doctor" --dest "${export_dir}" || return 1
 	[ -f "${export_dir}/custom-skill/SKILL.md" ] || { say "✗ Generic: 导出目录内用户自有技能被误删"; return 1; }
 	_smoke_check_clean_repo "Generic" "${repo}" || return 1
 }
@@ -291,19 +329,25 @@ cmd_smoke() {
 	*) die "用法：./jstack smoke [claude-code|codex|pi|omp|cursor|opencode|generic|all]" ;;
 	esac
 	for harness in ${harnesses}; do
-		if { [ "${harness}" = cursor ] || [ "${harness}" = generic ] || harness_present "${harness}"; } && "smoke_${harness//-/_}"; then
-			say "✓ ${harness} smoke 通过"
-			continue
+		if [ "${harness}" != cursor ] && [ "${harness}" != generic ] && ! harness_present "${harness}"; then
+			case ${which}:${harness} in
+			all:omp | all:codex | all:opencode | all:pi)
+				say "- ${harness} 未安装，跳过 smoke"
+				continue
+				;;
+			*)
+				say "✗ ${harness} 未安装，无法执行 smoke"
+				rc=1
+				continue
+				;;
+			esac
 		fi
-		case ${which}:${harness} in
-		all:omp | all:cursor | all:codex | all:opencode | all:pi)
-			say "! ${harness} smoke 未通过或未安装"
-			;;
-		*)
-			say "✗ ${harness} smoke 未通过或未安装"
+		if "smoke_${harness//-/_}"; then
+			say "✓ ${harness} smoke 通过"
+		else
+			say "✗ ${harness} smoke 失败"
 			rc=1
-			;;
-		esac
+		fi
 	done
 	[ "${rc}" -eq 0 ] && say "✓ smoke 通过" || say "✗ smoke 未通过"
 	return "${rc}"

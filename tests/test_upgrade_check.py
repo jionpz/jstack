@@ -310,3 +310,77 @@ class UpgradeAndCheckGatesTests(unittest.TestCase):
             r_doc = run_cmd([str(ws / "jstack"), "doctor", "--harness", h, "--json"], cwd=ws, env=env)
             self.assertEqual(r_doc.returncode, 0, r_doc.stdout + r_doc.stderr)
             self.assertTrue(json.loads(r_doc.stdout)["ok"])
+
+    def test_dist_route_and_adapter_tampering_caught_by_check_and_rebuilt_on_install(self) -> None:
+        ws = _clone_mini_workspace(self.iso.base / "ws-dist-tamper")
+        shutil.copy2(REPO / "jstack", ws / "jstack")
+        (ws / "jstack").chmod(0o755)
+        shutil.copytree(REPO / "scripts", ws / "scripts", ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+
+        # 1. Tamper dist/opencode/jstack/skills/route/SKILL.md -> Gate 8 fails!
+        dist_route = ws / "dist/opencode/jstack/skills/route/SKILL.md"
+        dist_route.write_text(dist_route.read_text(encoding="utf-8") + "\n<!-- harmless tamper marker -->\n", encoding="utf-8")
+        rc, out = self._run_check_capture(ws)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("检查 8", out)
+        self.assertIn("dist/opencode/jstack/skills/route", out)
+
+        # 2. Running generic install detects dirty dist output stamp, rebuilds clean dist from repo, and never distributes tampered marker!
+        exp_dir = self.iso.base / "clean-generic-out"
+        r_inst = run_cmd([str(ws / "jstack"), "install", "--harness", "generic", "--dest", str(exp_dir)], cwd=ws, env=self.iso.env())
+        self.assertEqual(r_inst.returncode, 0, r_inst.stdout + r_inst.stderr)
+        self.assertNotIn("<!-- harmless tamper marker -->", (exp_dir / "route/SKILL.md").read_text(encoding="utf-8"))
+
+        # 3. Tamper an adapter table in dist/codex/jstack/skills/route/harness/codex.md -> Gate 8 also fails!
+        dist_adapter = ws / "dist/codex/jstack/skills/route/harness/codex.md"
+        dist_adapter.write_text(dist_adapter.read_text(encoding="utf-8") + "\n<!-- adapter tamper -->\n", encoding="utf-8")
+        rc2, out2 = self._run_check_capture(ws)
+        self.assertEqual(rc2, 1, out2)
+        self.assertIn("检查 8", out2)
+        self.assertIn("harness/codex.md", out2)
+
+    def test_dual_source_upgrade_is_atomic_when_second_source_fails(self) -> None:
+        ws = _clone_mini_workspace(self.iso.base / "ws-dual-up")
+        pstack_up = self.iso.base / "pstack-local-up"
+        shutil.copytree(ws / "upstream/pstack", pstack_up / "harness/pstack/claude-code")
+        run_cmd(["git", "init", "-qb", "main"], cwd=pstack_up)
+        run_cmd(["git", "config", "user.name", "P"], cwd=pstack_up)
+        run_cmd(["git", "config", "user.email", "p@e.com"], cwd=pstack_up)
+        mf = pstack_up / "harness/pstack/claude-code/.claude-plugin/plugin.json"
+        mf_obj = json.loads(mf.read_text(encoding="utf-8"))
+        mf_obj["version"] = "0.99.0"
+        mf.write_text(json.dumps(mf_obj, indent=2) + "\n", encoding="utf-8")
+        (pstack_up / "harness/pstack/claude-code/skills/poteto-mode/playbooks/bug-fix.md").write_text("### Bug fix v0.99\n", encoding="utf-8")
+        run_cmd(["git", "add", "-A"], cwd=pstack_up)
+        run_cmd(["git", "commit", "-qm", "pstack 0.99.0"], cwd=pstack_up)
+
+        cfg = json.loads((ws / "jstack.json").read_text(encoding="utf-8"))
+        orig_pstack_tree = cfg["sources"]["pstack"]["tree"]
+        orig_pstack_ver = cfg["sources"]["pstack"]["version"]
+        cfg["sources"]["pstack"]["repo"] = str(pstack_up)
+        cfg["sources"]["matt"]["repo"] = str(self.iso.base / "nonexistent-matt-repo")
+        (ws / "jstack.json").write_text(json.dumps(cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+        with self.assertRaises(core.CoreError):
+            core.cmd_upgrade(ws, [])
+
+        # `upstream/pstack` and `jstack.json` remain completely consistent; Gate 1 passes!
+        after_cfg = json.loads((ws / "jstack.json").read_text(encoding="utf-8"))
+        self.assertEqual(after_cfg["sources"]["pstack"]["version"], orig_pstack_ver)
+        self.assertEqual(after_cfg["sources"]["pstack"]["tree"], orig_pstack_tree)
+        self.assertEqual(core.tree_hash(ws / "upstream/pstack"), orig_pstack_tree)
+        rc, out = self._run_check_capture(ws)
+        self.assertEqual(rc, 0, out)
+
+    def test_bash32_compat_succeeds_in_non_git_source_archive(self) -> None:
+        archive = _clone_mini_workspace(self.iso.base / "source-archive")
+        shutil.copy2(REPO / "jstack", archive / "jstack")
+        (archive / "jstack").chmod(0o755)
+        shutil.copytree(REPO / "scripts", archive / "scripts", ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+        (archive / "tests").mkdir(parents=True, exist_ok=True)
+        shutil.copy2(REPO / "tests/bash32-compat.sh", archive / "tests/bash32-compat.sh")
+        self.assertFalse((archive / ".git").exists())
+
+        bash_bin = "/bin/bash" if Path("/bin/bash").is_file() else "bash"
+        res = run_cmd([bash_bin, str(archive / "tests/bash32-compat.sh")], cwd=archive, env=self.iso.env())
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)

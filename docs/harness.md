@@ -20,4 +20,4 @@
 
 1. **只允许三种安装期加工**：新增宿主清单文件、`agents/` 按宿主换文件头（正文逐字节不变）、在已装好的 `route/` 内生成 `here.md`。
 2. **用户改动保护**：每个插件在 `.jstack-receipts/`（Pi 与 OpenCode 2 为 `jstack/.receipts/`）记录文件 SHA-256 回执；发现用户手改过已装文件时拒绝覆盖或删除。`pstack-models.md` 与 `pstack-models.mdc` 若已存在且非 `jstack` 独占写入，不覆盖并打印差异。
-3. **零业务仓侵入**：安装、更新、卸载不往业务仓写任何文件，不改宿主 `settings.json` / `opencode.json` 与用户的全局说明文件；OpenCode 1.x 在写入任何文件前直接拒绝并提示升级。
+3. **零业务仓侵入**：安装、更新、卸载不往业务仓写任何文件，不改用户的全局说明文件与 `opencode.json`；除宿主 CLI 登记或移除本插件条目外，不改动宿主 `settings.json` 中的模型、思考档位、权限等用户自有设置；OpenCode 1.x 在写入任何文件前直接拒绝并提示升级。
