@@ -846,6 +846,11 @@ def main(argv: list[str] | None = None) -> int:
     except RuntimeError as exc:
         print(f"jstack: {exc}", file=sys.stderr)
         return 1
+    except BrokenPipeError:
+        return 141
+    except OSError as exc:
+        print(f"jstack: 文件系统操作失败：{exc}", file=sys.stderr)
+        return 1
 
     if as_json:
         print(json.dumps(report, ensure_ascii=False, indent=2))

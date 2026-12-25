@@ -79,13 +79,10 @@ if args[:2] == ["plugin", "enable"]:
     sys.exit(0)
 if args[:2] == ["plugin", "uninstall"]:
     pid = args[2]
-    inst = load(inst_p, {{"version": 2, "plugins": {{}}}})
-    items = inst.get("plugins", {{}}).pop(pid, [])
-    for it in items:
-        ip = Path(it.get("installPath", ""))
-        if ip.is_dir():
-            shutil.rmtree(ip)
-    save(inst_p, inst)
+    if os.environ.get("CLAUDE_NOOP_UNINSTALL") != "1":
+        inst = load(inst_p, {{"version": 2, "plugins": {{}}}})
+        inst.get("plugins", {{}}).pop(pid, None)
+        save(inst_p, inst)
     sys.exit(0)
 sys.exit(2)
 """
@@ -157,6 +154,8 @@ if args[:3] == ["plugin", "marketplace", "remove"]:
     if args[3] == "jstack" and mp_cache_dir.is_dir():
         shutil.rmtree(mp_cache_dir)
     sys.exit(0)
+if args[:3] == ["plugin", "marketplace", "update"]:
+    sys.exit(0)
 if args[:2] == ["plugin", "list"]:
     print(json.dumps({{"npm": [], "marketplace": load(inst_p, [])}}))
     sys.exit(0)
@@ -191,6 +190,8 @@ if args[:2] in (["plugin", "enable"], ["plugin", "disable"]):
     save(lock_p, lock)
     sys.exit(0)
 if args[:2] == ["plugin", "uninstall"]:
+    if os.environ.get("OMP_NOOP_UNINSTALL") == "1":
+        sys.exit(0)
     pid = args[2]
     name = pid.split("@", 1)[0]
     keep = []
@@ -231,8 +232,14 @@ def save(p, obj):
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(json.dumps(obj, indent=2) + "\\n")
 
+if args == ["--version"]:
+    print("codex 0.1.0")
+    sys.exit(0)
 if args[:3] == ["plugin", "marketplace", "list"]:
     mp = load(mp_p, None)
+    if mp and not (Path(mp["source"]) / ".claude-plugin/marketplace.json").is_file():
+        print(f"marketplace root does not contain a supported manifest: {{mp['source']}}", file=sys.stderr)
+        sys.exit(1)
     print(json.dumps({{"marketplaces": [{{"name": "jstack", "root": mp["source"], "marketplaceSource": {{"sourceType": "local", "source": mp["source"]}}}}] if mp else []}}))
     sys.exit(0)
 if args[:3] == ["plugin", "marketplace", "add"]:
@@ -248,6 +255,10 @@ if args[:2] == ["plugin", "list"]:
     if "--marketplace" not in args:
         print("unscoped codex plugin list forbidden (#241)", file=sys.stderr)
         sys.exit(2)
+    mp = load(mp_p, None)
+    if mp and not (Path(mp["source"]) / ".claude-plugin/marketplace.json").is_file():
+        print(f"marketplace root does not contain a supported manifest: {{mp['source']}}", file=sys.stderr)
+        sys.exit(1)
     print(json.dumps({{"installed": load(inst_p, [])}}))
     sys.exit(0)
 if args[:2] == ["plugin", "add"]:
@@ -424,10 +435,13 @@ class PersonalInstallV6Tests(unittest.TestCase):
         self.assertEqual(all_doc.returncode, 0, all_doc.stdout + all_doc.stderr)
         self.assertEqual(set(json.loads(all_doc.stdout)["harnesses"].keys()), {"claude-code", "codex", "pi", "omp", "cursor", "opencode", "generic"})
 
-        # Uninstall all 7 cleanly.
-        for h, _ in cases:
+        # Uninstall all 7 cleanly and verify post-uninstall doctor reports not_installed (ok=True).
+        for h, extra in cases:
             u = run_cmd([str(JSTACK), "uninstall", "--harness", h], env=self.env)
             self.assertEqual(u.returncode, 0, f"{h} uninstall failed: {u.stdout}{u.stderr}")
+            d_after = run_cmd([str(JSTACK), "doctor", "--harness", h, *extra, "--json"], env=self.env)
+            self.assertEqual(d_after.returncode, 0, f"{h} post-uninstall doctor failed: {d_after.stdout}{d_after.stderr}")
+            self.assertEqual(json.loads(d_after.stdout)["status"], "not_installed")
         self.assertFalse((self.iso.home / ".claude/rules/pstack-models.md").exists())
         self.assertFalse((self.iso.home / ".cursor/rules/pstack-models.mdc").exists())
 
@@ -1136,3 +1150,170 @@ sys.exit(2)
         r_dbg_fail = run_cmd([str(JSTACK), "smoke", "codex"], env=s_env, timeout=60)
         self.assertNotEqual(r_dbg_fail.returncode, 0)
         self.assertIn("prompt-input", r_dbg_fail.stdout)
+
+    def test_marketplace_staging_cache_lifecycle_fresh_clone_preflight_and_oserror(self) -> None:
+        # Build a clean mini git repo clone (without pre-built dist/) to test repo clean/move + fresh clone preflight.
+        origin = self.iso.base / "mp-origin"
+        origin.mkdir(parents=True)
+        shutil.copy2(REPO / "jstack", origin / "jstack")
+        (origin / "jstack").chmod(0o755)
+        shutil.copy2(REPO / "jstack.json", origin / "jstack.json")
+        shutil.copytree(REPO / "scripts", origin / "scripts", ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+        shutil.copytree(REPO / "skills", origin / "skills")
+        (origin / ".gitignore").write_text("dist/\n", encoding="utf-8")
+        ignore_fn = shutil.ignore_patterns("node_modules", "__pycache__", "*.pyc", ".DS_Store")
+        shutil.copytree(REPO / "upstream/pstack", origin / "upstream/pstack", ignore=ignore_fn)
+        shutil.copytree(REPO / "upstream/matt", origin / "upstream/matt", ignore=ignore_fn)
+        run_cmd(["git", "init", "-qb", "main"], cwd=origin)
+        run_cmd(["git", "config", "user.name", "Rel"], cwd=origin)
+        run_cmd(["git", "config", "user.email", "rel@example.com"], cwd=origin)
+        run_cmd(["git", "add", "-A"], cwd=origin)
+        run_cmd(["git", "commit", "-qm", "v6.0.2"], cwd=origin)
+        run_cmd(["git", "tag", "v6.0.2"], cwd=origin)
+
+        repo1 = self.iso.base / "repo1"
+        run_cmd(["git", "clone", "-q", str(origin), str(repo1)])
+
+        # 1. Unregistered user files inside Claude Code & OMP cache dirs must block install without deleting user files!
+        cc_dir = Path(self.env["CLAUDE_CONFIG_DIR"])
+        omp_pdir = Path(self.env["OMP_PLUGINS_DIR"])
+        codex_home = Path(self.env["CODEX_HOME"])
+        cc_note = cc_dir / "plugins/cache/jstack/jstack/6.0.2/USER_NOTE.md"
+        omp_note = omp_pdir / "cache/plugins/jstack___jstack___6.0.2/USER_NOTE.md"
+        cc_note.parent.mkdir(parents=True, exist_ok=True)
+        omp_note.parent.mkdir(parents=True, exist_ok=True)
+        cc_note.write_text("keep cc\n", encoding="utf-8")
+        omp_note.write_text("keep omp\n", encoding="utf-8")
+
+        self.assertNotEqual(run_cmd([str(repo1 / "jstack"), "install", "--harness", "claude-code"], env=self.env).returncode, 0)
+        self.assertTrue(cc_note.is_file())
+        self.assertNotEqual(run_cmd([str(repo1 / "jstack"), "install", "--harness", "omp"], env=self.env).returncode, 0)
+        self.assertTrue(omp_note.is_file())
+        shutil.rmtree(cc_dir / "plugins")
+        shutil.rmtree(omp_pdir / "cache")
+
+        # 2. Install codex, claude-code, omp -> `git clean -fdx` + `mv repo1 repo1-moved` -> doctor, update, reinstall, uninstall, post-uninstall doctor all rc=0!
+        for h in ("codex", "claude-code", "omp"):
+            self.assertEqual(run_cmd([str(repo1 / "jstack"), "install", "--harness", h], env=self.env).returncode, 0)
+        self.assertTrue((codex_home / "plugins/.jstack-marketplace/.claude-plugin/marketplace.json").is_file())
+        self.assertTrue((omp_pdir / ".jstack-marketplace/.claude-plugin/marketplace.json").is_file())
+
+        run_cmd(["git", "clean", "-fdx"], cwd=repo1)
+        self.assertFalse((repo1 / "dist").exists())
+        repo_moved = self.iso.base / "repo1-moved"
+        repo1.rename(repo_moved)
+
+        self.assertEqual(run_cmd([str(repo_moved / "jstack"), "doctor"], env=self.env).returncode, 0)
+        self.assertEqual(run_cmd([str(repo_moved / "jstack"), "update"], env={**self.env, "JSTACK_NO_PULL": "1"}).returncode, 0)
+
+        # Legacy pre-v6.0.2 stale Codex marketplace source (`mp.json` + `config.toml` pointing to deleted path) self-heals on update & uninstall!
+        dead_mp = str(self.iso.base / "deleted-old-repo/dist/codex")
+        (codex_home / "mp.json").write_text(json.dumps({"source": dead_mp}) + "\n", encoding="utf-8")
+        (codex_home / "config.toml").write_text(f'[marketplaces.jstack]\nsource_type = "local"\nsource = "{dead_mp}"\n', encoding="utf-8")
+        self.assertEqual(run_cmd([str(repo_moved / "jstack"), "update"], env={**self.env, "JSTACK_NO_PULL": "1"}).returncode, 0)
+        self.assertEqual(json.loads((codex_home / "mp.json").read_text(encoding="utf-8"))["source"], str(codex_home / "plugins/.jstack-marketplace"))
+
+        # Simulate Codex background daemon having auto-synced raw `dist/codex/jstack` (without `here.md`) over an older v6.0.1 receipt -> `update` heals `here.md` & receipt!
+        j_cache_602 = next((codex_home / "plugins/cache/jstack/jstack").iterdir())
+        (j_cache_602 / "skills/route/here.md").unlink()
+        stale_rec = json.loads((codex_home / "plugins/.jstack-receipts/jstack.json").read_text(encoding="utf-8"))
+        stale_rec["version"] = "6.0.1"
+        stale_rec["files"][".claude-plugin/plugin.json"]["sha256"] = "0" * 64
+        (codex_home / "plugins/.jstack-receipts/jstack.json").write_text(json.dumps(stale_rec, indent=2) + "\n", encoding="utf-8")
+        heal_daemon = run_cmd([str(repo_moved / "jstack"), "update"], env={**self.env, "JSTACK_NO_PULL": "1"})
+        self.assertEqual(heal_daemon.returncode, 0, heal_daemon.stdout + heal_daemon.stderr)
+        self.assertTrue((j_cache_602 / "skills/route/here.md").is_file())
+        self.assertEqual(run_cmd([str(repo_moved / "jstack"), "doctor", "--harness", "codex"], env=self.env).returncode, 0)
+
+        # Add an inactive old OMP cache copy (`jstack___jstack___6.0.0`) + test no-op uninstall CLI read-back on Claude & OMP!
+        cur_omp_j = next((omp_pdir / "cache/plugins").glob("jstack___jstack___*"))
+        shutil.copytree(cur_omp_j, omp_pdir / "cache/plugins/jstack___jstack___6.0.0")
+        self.assertEqual(run_cmd([str(repo_moved / "jstack"), "doctor", "--harness", "omp"], env=self.env).returncode, 0)
+
+        self.assertNotEqual(run_cmd([str(repo_moved / "jstack"), "uninstall", "--harness", "claude-code"], env={**self.env, "CLAUDE_NOOP_UNINSTALL": "1"}).returncode, 0)
+        self.assertTrue((cc_dir / "plugins/.jstack-receipts/jstack.json").is_file())
+        self.assertIn("claude-code", json.loads(Path(self.env["JSTACK_CONFIG"]).read_text(encoding="utf-8"))["harnesses"])
+
+        self.assertNotEqual(run_cmd([str(repo_moved / "jstack"), "uninstall", "--harness", "omp"], env={**self.env, "OMP_NOOP_UNINSTALL": "1"}).returncode, 0)
+        self.assertTrue((omp_pdir / ".jstack-receipts/jstack.json").is_file())
+        self.assertIn("omp", json.loads(Path(self.env["JSTACK_CONFIG"]).read_text(encoding="utf-8"))["harnesses"])
+
+        # Also test Codex uninstall when marketplace source points to deleted repo path!
+        (codex_home / "mp.json").write_text(json.dumps({"source": dead_mp}) + "\n", encoding="utf-8")
+        (codex_home / "config.toml").write_text(f'[marketplaces.jstack]\nsource_type = "local"\nsource = "{dead_mp}"\n', encoding="utf-8")
+        for h in ("codex", "claude-code", "omp"):
+            u_res = run_cmd([str(repo_moved / "jstack"), "uninstall", "--harness", h], env=self.env)
+            self.assertEqual(u_res.returncode, 0, f"{h}: {u_res.stdout}{u_res.stderr}")
+            d_res = run_cmd([str(repo_moved / "jstack"), "doctor", "--harness", h, "--json"], env=self.env)
+            self.assertEqual(d_res.returncode, 0, f"{h} post-uninstall doctor: {d_res.stdout}{d_res.stderr}")
+            self.assertEqual(json.loads(d_res.stdout)["status"], "not_installed")
+        self.assertFalse((codex_home / "plugins/.jstack-marketplace").exists())
+        self.assertFalse((cc_dir / "plugins/cache/jstack").exists())
+        self.assertFalse((omp_pdir / ".jstack-marketplace").exists())
+        self.assertEqual(list((omp_pdir / "cache/plugins").glob("jstack___*")) if (omp_pdir / "cache/plugins").is_dir() else [], [])
+
+        # 3. Fresh clone WITHOUT `dist/`:
+        # 3a. Receiptless clean Cursor install (keeping generated `here.md`!) succeeds on `update`; tampered `here.md` without receipt is rejected!
+        fresh_a = self.iso.base / "fresh-a"
+        run_cmd(["git", "clone", "-q", str(origin), str(fresh_a)])
+        self.assertEqual(run_cmd([str(repo_moved / "jstack"), "install", "--harness", "cursor"], env=self.env).returncode, 0)
+        cur_pdir = self.iso.home / ".cursor/plugins"
+        shutil.rmtree(cur_pdir / ".jstack-receipts")
+        self.assertFalse((fresh_a / "dist").exists())
+        up_fresh = run_cmd([str(fresh_a / "jstack"), "update"], env={**self.env, "JSTACK_NO_PULL": "1"})
+        self.assertEqual(up_fresh.returncode, 0, up_fresh.stdout + up_fresh.stderr)
+        self.assertTrue((cur_pdir / ".jstack-receipts/jstack.json").is_file())
+
+        shutil.rmtree(cur_pdir / ".jstack-receipts")
+        (cur_pdir / "local/jstack/skills/route/here.md").write_text("# user custom note\n", encoding="utf-8")
+        self.assertNotEqual(run_cmd([str(fresh_a / "jstack"), "update"], env={**self.env, "JSTACK_NO_PULL": "1"}).returncode, 0)
+        shutil.rmtree(cur_pdir)
+
+        # 3b. Fresh clone WITHOUT `dist/` + OpenCode user custom `agents/poteto-agent.md` conflict -> blocked in `--prepare-update` BEFORE git checkout or generic write!
+        fresh_b = self.iso.base / "fresh-b"
+        run_cmd(["git", "clone", "-q", str(origin), str(fresh_b)])
+        gen_b = self.iso.base / "gen-b"
+        cfg_p = Path(self.env["JSTACK_CONFIG"])
+        cfg_p.write_text('{"harnesses":{},"matt":{"tracker":"github","domain_docs":"single"},"self_merge":[]}\n', encoding="utf-8")
+        self.assertEqual(run_cmd([str(fresh_b / "jstack"), "install", "--harness", "generic", "--dest", str(gen_b)], env=self.env).returncode, 0)
+        run_cmd(["git", "clean", "-fdx"], cwd=fresh_b)
+        self.assertFalse((fresh_b / "dist").exists())
+
+        oc_ag = Path(self.env["OPENCODE_CONFIG_DIR"]) / "agents/poteto-agent.md"
+        oc_ag.parent.mkdir(parents=True, exist_ok=True)
+        oc_ag.write_text("# user custom opencode agent\n", encoding="utf-8")
+        cfg_b = json.loads(cfg_p.read_text(encoding="utf-8"))
+        cfg_b["harnesses"]["opencode"] = {}
+        cfg_p.write_text(json.dumps(cfg_b, indent=2) + "\n", encoding="utf-8")
+
+        co_log = self.iso.base / "checkout.log"
+        hook_p = fresh_b / ".git/hooks/post-checkout"
+        hook_p.write_text(f"#!/bin/sh\necho \"$1 -> $2\" >> {str(co_log)!r}\n", encoding="utf-8")
+        hook_p.chmod(0o755)
+        bad_conflict = run_cmd([str(fresh_b / "jstack"), "update", "v6.0.2"], env={**self.env, "JSTACK_NO_PULL": "1"})
+        self.assertNotEqual(bad_conflict.returncode, 0)
+        self.assertIn("poteto-agent.md", bad_conflict.stderr)
+        self.assertFalse(co_log.exists(), "git checkout ran despite preflight conflict on fresh clone!")
+
+        # 4. Read-only target directory (`chmod 500`) produces a clean `jstack: ...` error without Python Traceback.
+        ro_home = self.iso.base / "ro-home"
+        ro_pdir = ro_home / ".cursor/plugins"
+        ro_pdir.mkdir(parents=True)
+        ro_pdir.chmod(0o500)
+        try:
+            ro_res = run_cmd(
+                [str(JSTACK), "install", "--harness", "cursor"],
+                env={
+                    **self.env,
+                    "HOME": str(ro_home),
+                    "XDG_CONFIG_HOME": str(ro_home / ".config"),
+                    "JSTACK_CONFIG": str(ro_home / ".config/jstack/config.json"),
+                    "CURSOR_HOME": str(ro_home / ".cursor"),
+                    "CURSOR_PLUGINS_DIR": str(ro_pdir),
+                },
+            )
+            self.assertNotEqual(ro_res.returncode, 0)
+            self.assertIn("jstack:", ro_res.stderr)
+            self.assertNotIn("Traceback", ro_res.stderr + ro_res.stdout)
+        finally:
+            ro_pdir.chmod(0o755)

@@ -489,6 +489,31 @@ def verify_dir_matches(
     return diff_trees(scan_tree_files(dir_path, ignore_node_modules=ignore_node_modules, ignore_rel_paths=ignore_rel_paths), expected)
 
 
+def _is_jstack_generated_here_md(path: Path, harness: str) -> bool:
+    if path.is_symlink() or not path.is_file():
+        return False
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return False
+    lines = text.splitlines()
+    if len(lines) < 7:
+        return False
+    if lines[0] != f"- 宿主：{harness}":
+        return False
+    if lines[1] != f"- 对照表：harness/{harness}.md":
+        return False
+    if not lines[2].startswith("- `<pstack>`：") or not lines[3].startswith("- `<matt>`："):
+        return False
+    if lines[4] != "- 模型：":
+        return False
+    if not lines[-2].startswith("- 可以自己合："):
+        return False
+    if not lines[-1].startswith("- matt 在新仓的默认答案："):
+        return False
+    return all(ln.startswith("  - ") and ": " in ln for ln in lines[5:-2])
+
+
 def check_target_ownership(
     target: Path,
     receipt: dict[str, Any] | None,
@@ -497,6 +522,7 @@ def check_target_ownership(
     *,
     ignore_node_modules: bool = True,
     ignore_rel_paths: set[str] | None = None,
+    fallback_here: tuple[str, str] | None = None,
 ) -> tuple[bool, list[str]]:
     if target.parent.is_symlink():
         return False, [f"{label} 的父目录是符号链接，拒绝写入或删除：{target.parent}"]
@@ -506,16 +532,26 @@ def check_target_ownership(
         return True, []
     if not target.is_dir():
         return False, [f"{label} 不是普通目录：{target}"]
+    receipt_errs: list[str] = []
     if receipt is not None:
         diffs = verify_dir_matches(target, receipt["files"], ignore_node_modules=ignore_node_modules, ignore_rel_paths=ignore_rel_paths)
-        return len(diffs) == 0, [f"{label}：{d}" for d in diffs]
+        if not diffs:
+            return True, []
+        receipt_errs = [f"{label}：{d}" for d in diffs]
     if fallback_src is not None and fallback_src.is_dir():
+        fb_ign = set(ignore_rel_paths or set())
+        if fallback_here is not None:
+            h_name, here_rel = fallback_here
+            if _is_jstack_generated_here_md(target / here_rel, h_name):
+                fb_ign.add(here_rel)
         diffs = diff_trees(
-            scan_tree_files(target, ignore_node_modules=ignore_node_modules, ignore_rel_paths=ignore_rel_paths),
+            scan_tree_files(target, ignore_node_modules=ignore_node_modules, ignore_rel_paths=fb_ign),
             scan_tree_files(fallback_src, ignore_node_modules=ignore_node_modules),
         )
         if not diffs:
             return True, []
+    if receipt_errs:
+        return False, receipt_errs
     return False, [f"{label} 已存在且无法证明由 JStack 独占管理（无匹配回执且与构建树不同）：{target}"]
 
 
@@ -667,7 +703,11 @@ def cursor_sync(repo_cfg: dict[str, Any], role_models: list[tuple[str, str]], ma
         rpath = receipts_dir / f"{p}.json"
         receipt = load_receipt(rpath)
         ignore_nm = (p == "pstack")
-        ok, errs = check_target_ownership(target, receipt, sdir, f"Cursor {p}", ignore_node_modules=ignore_nm)
+        ok, errs = check_target_ownership(
+            target, receipt, sdir, f"Cursor {p}",
+            ignore_node_modules=ignore_nm,
+            fallback_here=("cursor", "skills/route/here.md") if p == "jstack" else None,
+        )
         if not ok:
             raise InstallError("；".join(errs))
         plans.append((p, sdir, ver, target, rpath, receipt, ignore_nm))
@@ -732,7 +772,11 @@ def cursor_uninstall() -> None:
         if not target.exists() and not target.is_symlink():
             plans.append((p, target, rpath, False))
             continue
-        ok, errs = check_target_ownership(target, receipt, sdir, f"Cursor {p}", ignore_node_modules=(p == "pstack"))
+        ok, errs = check_target_ownership(
+            target, receipt, sdir, f"Cursor {p}",
+            ignore_node_modules=(p == "pstack"),
+            fallback_here=("cursor", "skills/route/here.md") if p == "jstack" else None,
+        )
         if not ok:
             raise InstallError("；".join(errs))
         plans.append((p, target, rpath, True))
@@ -774,12 +818,12 @@ def opencode_sync(repo_cfg: dict[str, Any], role_models: list[tuple[str, str]], 
     m_receipt = load_receipt(receipts_dir / "matt.json")
     r_receipt = load_receipt(receipts_dir / "jstack.json")
 
-    for target, rec, sdir, lbl, ign_nm in (
-        (pstack_target, p_receipt, pstack_sdir, "OpenCode pstack", True),
-        (matt_target, m_receipt, matt_sdir, "OpenCode matt", False),
-        (route_target, r_receipt, route_sdir, "OpenCode jstack", False),
+    for target, rec, sdir, lbl, ign_nm, fb_h in (
+        (pstack_target, p_receipt, pstack_sdir, "OpenCode pstack", True, None),
+        (matt_target, m_receipt, matt_sdir, "OpenCode matt", False, None),
+        (route_target, r_receipt, route_sdir, "OpenCode jstack", False, ("opencode", "here.md")),
     ):
-        ok, errs = check_target_ownership(target, rec, sdir, lbl, ignore_node_modules=ign_nm)
+        ok, errs = check_target_ownership(target, rec, sdir, lbl, ignore_node_modules=ign_nm, fallback_here=fb_h)
         if not ok:
             raise InstallError("；".join(errs))
     _check_custom_agent_ownership(agents_dir, p_receipt, pstack_sdir, "OpenCode")
@@ -899,7 +943,11 @@ def opencode_uninstall() -> None:
         if not target.exists() and not target.is_symlink():
             plans.append((p, target, rpath, receipt, False))
             continue
-        ok, errs = check_target_ownership(target, receipt, fallback, f"OpenCode {p}", ignore_node_modules=ign_nm)
+        ok, errs = check_target_ownership(
+            target, receipt, fallback, f"OpenCode {p}",
+            ignore_node_modules=ign_nm,
+            fallback_here=("opencode", "here.md") if p == "jstack" else None,
+        )
         if not ok:
             raise InstallError("；".join(errs))
         plans.append((p, target, rpath, receipt, True))
@@ -982,7 +1030,10 @@ def generic_sync(
 
     _check_generic_upstream_clean(upstream_base, label_h)
 
-    ok_r, errs_r = check_target_ownership(route_target, r_receipt, route_sdir, f"{label_h} jstack", ignore_rel_paths={"upstream"})
+    ok_r, errs_r = check_target_ownership(
+        route_target, r_receipt, route_sdir, f"{label_h} jstack",
+        ignore_rel_paths={"upstream"}, fallback_here=("generic", "here.md"),
+    )
     if not ok_r:
         raise InstallError("；".join(errs_r))
     ok_p, errs_p = check_target_ownership(pstack_target, p_receipt, pstack_sdir, f"{label_h} pstack", ignore_node_modules=True)
@@ -1067,7 +1118,10 @@ def generic_uninstall(dest_dir: Path) -> None:
     _check_generic_upstream_clean(upstream_base, label_h)
     if route_target.exists() or route_target.is_symlink():
         r_fb = dist_plugin_dir("generic", "jstack") / "skills/route"
-        ok, errs = check_target_ownership(route_target, r_receipt, r_fb if r_fb.is_dir() else None, f"{label_h} jstack", ignore_rel_paths={"upstream"})
+        ok, errs = check_target_ownership(
+            route_target, r_receipt, r_fb if r_fb.is_dir() else None, f"{label_h} jstack",
+            ignore_rel_paths={"upstream"}, fallback_here=("generic", "here.md"),
+        )
         if not ok:
             raise InstallError("；".join(errs))
     if matt_target.exists() or matt_target.is_symlink():
@@ -1145,7 +1199,10 @@ def pi_sync(repo_cfg: dict[str, Any], role_models: list[tuple[str, str]], matt_c
         pkg_dir = agent_dir / "jstack" / p
         rpath = receipts_dir / f"{p}.json"
         receipt = load_receipt(rpath)
-        ok, errs = check_target_ownership(pkg_dir, receipt, None, f"Pi {p}")
+        ok, errs = check_target_ownership(
+            pkg_dir, receipt, sdir, f"Pi {p}",
+            fallback_here=("pi", "skills/route/here.md") if p == "jstack" else None,
+        )
         if not ok:
             raise InstallError("；".join(errs))
         if p == "pstack":
@@ -1353,9 +1410,14 @@ def pi_uninstall() -> None:
         registered = pi_settings_has_pkg(agent_dir, pkg_dir)
         any_registered = any_registered or registered
         if pkg_dir.exists() or pkg_dir.is_symlink():
-            if receipt is None:
+            p_sdir = dist_plugin_dir("pi", p)
+            fb_sdir = p_sdir if p_sdir.is_dir() else None
+            if receipt is None and fb_sdir is None:
                 raise InstallError(f"Pi {p} 缺少 JStack 归属回执，无法确认是否包含用户改动，停止卸载：{pkg_dir}")
-            ok, errs = check_target_ownership(pkg_dir, receipt, None, f"Pi {p}")
+            ok, errs = check_target_ownership(
+                pkg_dir, receipt, fb_sdir, f"Pi {p}",
+                fallback_here=("pi", "skills/route/here.md") if p == "jstack" else None,
+            )
             if not ok:
                 raise InstallError("；".join(errs))
         if p == "pstack":
@@ -1441,6 +1503,25 @@ def claude_is_disabled(cfg_dir: Path, plugin_id: str) -> bool:
     return False
 
 
+def claude_cache_dirs(cfg_dir: Path, plugin: str) -> list[Path]:
+    base = cfg_dir / "plugins/cache" / MARKETPLACE / plugin
+    if base.is_symlink() or (base.exists() and not base.is_dir()):
+        return [base]
+    if not base.is_dir():
+        return []
+    return sorted(p for p in base.iterdir() if p.exists() or p.is_symlink())
+
+
+def claude_targets_for_plugin(cfg_dir: Path, plugin: str, existing: dict[str, Any] | None) -> list[Path]:
+    out = list(claude_cache_dirs(cfg_dir, plugin))
+    seen = {p.resolve(strict=False) for p in out}
+    if existing and existing.get("installPath"):
+        ep = Path(existing["installPath"])
+        if (ep.exists() or ep.is_symlink()) and ep.resolve(strict=False) not in seen:
+            out.append(ep)
+    return out
+
+
 def claude_sync(repo_cfg: dict[str, Any], role_models: list[tuple[str, str]], matt_cfg: dict[str, Any], self_merge: list[str]) -> bool:
     if not shutil.which("claude"):
         raise InstallError("需要 Claude Code CLI（claude）")
@@ -1454,7 +1535,7 @@ def claude_sync(repo_cfg: dict[str, Any], role_models: list[tuple[str, str]], ma
     by_id = {e["id"]: e for e in entries}
 
     for leg in LEGACY_V5_PLUGINS:
-        if f"{leg}@{MARKETPLACE}" in by_id or (receipts_dir / f"{leg}.json").exists():
+        if f"{leg}@{MARKETPLACE}" in by_id or claude_cache_dirs(cfg_dir, leg) or (receipts_dir / f"{leg}.json").exists():
             raise InstallError(f"检测到旧版 v5 Claude Code 插件 {leg}@{MARKETPLACE}，请先用旧版卸载后再安装 v6")
 
     plans = []
@@ -1474,12 +1555,11 @@ def claude_sync(repo_cfg: dict[str, Any], role_models: list[tuple[str, str]], ma
         rpath = receipts_dir / f"{p}.json"
         receipt = load_receipt(rpath)
         existing = by_id.get(pid)
-        if existing and existing.get("installPath"):
-            ep = Path(existing["installPath"])
-            if ep.exists() or ep.is_symlink():
-                ok, errs = check_target_ownership(ep, receipt, sdir, f"Claude Code {p}")
-                if not ok:
-                    raise InstallError("；".join(errs))
+        fb_here = ("claude-code", "skills/route/here.md") if p == "jstack" else None
+        for tgt in claude_targets_for_plugin(cfg_dir, p, existing):
+            ok, errs = check_target_ownership(tgt, receipt, sdir, f"Claude Code {p}", fallback_here=fb_here)
+            if not ok:
+                raise InstallError("；".join(errs))
         plans.append((p, pid, sdir, ver, rpath, receipt, existing))
 
     def _sync_local_mp_stage() -> None:
@@ -1515,7 +1595,9 @@ def claude_sync(repo_cfg: dict[str, Any], role_models: list[tuple[str, str]], ma
         src_files = scan_tree_files(sdir)
         disabled = claude_is_disabled(cfg_dir, pid)
         ep = Path(existing["installPath"]) if (existing and existing.get("installPath")) else None
-        if existing and existing.get("version") == ver and not disabled and ep and ep.is_dir() and not diff_trees(scan_tree_files(ep), src_files):
+        cdirs = claude_cache_dirs(cfg_dir, p)
+        single_ok = bool(ep and ep.is_dir() and len(cdirs) == 1 and cdirs[0].resolve(strict=False) == ep.resolve(strict=False))
+        if existing and existing.get("version") == ver and not disabled and single_ok and not diff_trees(scan_tree_files(ep), src_files):
             if receipt is None or receipt.get("version") != ver or receipt.get("files") != src_files:
                 write_receipt(rpath, {"harness": "claude-code", "plugin": p, "version": ver, "install_path": str(ep), "files": src_files})
             installed_paths[p] = ep
@@ -1529,8 +1611,9 @@ def claude_sync(repo_cfg: dict[str, Any], role_models: list[tuple[str, str]], ma
 
         if existing:
             run_cli(["claude", "plugin", "uninstall", pid, "--scope", "user"], env_extra=env_extra)
-            if existing.get("installPath") and Path(existing["installPath"]).is_dir():
-                shutil.rmtree(Path(existing["installPath"]), ignore_errors=True)
+        for cd in claude_targets_for_plugin(cfg_dir, p, existing):
+            if cd.is_dir() and not cd.is_symlink():
+                shutil.rmtree(cd)
         run_cli(["claude", "plugin", "install", pid, "--scope", "user"], env_extra=env_extra)
         if claude_is_disabled(cfg_dir, pid):
             run_cli(["claude", "plugin", "enable", pid, "--scope", "user"], env_extra=env_extra)
@@ -1561,18 +1644,20 @@ def claude_sync(repo_cfg: dict[str, Any], role_models: list[tuple[str, str]], ma
 
     j_disabled = claude_is_disabled(cfg_dir, j_pid)
     j_ep = Path(j_existing["installPath"]) if (j_existing and j_existing.get("installPath")) else None
+    j_cdirs = claude_cache_dirs(cfg_dir, "jstack")
+    j_single_ok = bool(j_ep and j_ep.is_dir() and len(j_cdirs) == 1 and j_cdirs[0].resolve(strict=False) == j_ep.resolve(strict=False))
     mp_here = mp_root / "jstack/skills/route/here.md"
 
     if (
         j_existing and j_existing.get("version") == j_ver and not j_disabled
-        and j_ep and j_ep.is_dir() and not diff_trees(scan_tree_files(j_ep), expected_j_files)
+        and j_single_ok and not diff_trees(scan_tree_files(j_ep), expected_j_files)
         and mp_here.is_file() and mp_here.read_bytes() == here_bytes
     ):
         if j_receipt is None or j_receipt.get("version") != j_ver or j_receipt.get("files") != expected_j_files or j_receipt.get("model_rule_sha256") != rule_sha:
             write_receipt(j_rpath, {"harness": "claude-code", "plugin": "jstack", "version": j_ver, "install_path": str(j_ep), "files": expected_j_files, "model_rule_sha256": rule_sha})
         j_ip = j_ep
         print(f"✓ Claude Code jstack 已是当前版本 {j_ver}（无变化）")
-    elif j_existing and j_existing.get("version") == j_ver and not j_disabled and j_ep and j_ep.is_dir() and not diff_trees(scan_tree_files(j_ep, ignore_rel_paths={"skills/route/here.md"}), scan_tree_files(j_sdir)):
+    elif j_existing and j_existing.get("version") == j_ver and not j_disabled and j_single_ok and not diff_trees(scan_tree_files(j_ep, ignore_rel_paths={"skills/route/here.md"}), scan_tree_files(j_sdir)):
         atomic_write_bytes(j_ep / "skills/route/here.md", here_bytes, mode=0o644)
         if (mp_root / "jstack/skills/route").is_dir():
             atomic_write_bytes(mp_here, here_bytes, mode=0o644)
@@ -1587,8 +1672,9 @@ def claude_sync(repo_cfg: dict[str, Any], role_models: list[tuple[str, str]], ma
         atomic_write_bytes(mp_here, here_bytes, mode=0o644)
         if j_existing:
             run_cli(["claude", "plugin", "uninstall", j_pid, "--scope", "user"], env_extra=env_extra)
-            if j_existing.get("installPath") and Path(j_existing["installPath"]).is_dir():
-                shutil.rmtree(Path(j_existing["installPath"]), ignore_errors=True)
+        for cd in claude_targets_for_plugin(cfg_dir, "jstack", j_existing):
+            if cd.is_dir() and not cd.is_symlink():
+                shutil.rmtree(cd)
         run_cli(["claude", "plugin", "install", j_pid, "--scope", "user"], env_extra=env_extra)
         if claude_is_disabled(cfg_dir, j_pid):
             run_cli(["claude", "plugin", "enable", j_pid, "--scope", "user"], env_extra=env_extra)
@@ -1623,23 +1709,41 @@ def claude_uninstall() -> None:
         rpath = receipts_dir / f"{p}.json"
         receipt = load_receipt(rpath)
         existing = by_id.get(pid)
-        if existing and existing.get("installPath"):
-            ep = Path(existing["installPath"])
-            sdir = dist_plugin_dir("claude-code", p) if dist_plugin_dir("claude-code", p).is_dir() else None
-            if ep.exists() or ep.is_symlink():
-                ok, errs = check_target_ownership(ep, receipt, sdir, f"Claude Code {p}")
-                if not ok:
-                    raise InstallError("；".join(errs))
-        plans.append((p, pid, rpath, existing))
+        sdir = dist_plugin_dir("claude-code", p) if dist_plugin_dir("claude-code", p).is_dir() else None
+        fb_here = ("claude-code", "skills/route/here.md") if p == "jstack" else None
+        targets = claude_targets_for_plugin(cfg_dir, p, existing)
+        for tgt in targets:
+            ok, errs = check_target_ownership(tgt, receipt, sdir, f"Claude Code {p}", fallback_here=fb_here)
+            if not ok:
+                raise InstallError("；".join(errs))
+        plans.append((p, pid, rpath, existing, targets))
 
-    for p, pid, rpath, existing in plans:
+    removed_by_plugin: dict[str, bool] = {}
+    for p, pid, _rpath, existing, targets in plans:
+        did_cli = False
         if existing:
             run_cli(["claude", "plugin", "uninstall", pid, "--scope", "user"], env_extra=env_extra)
+            did_cli = True
+        removed_by_plugin[p] = did_cli or bool(targets)
+
+    after_by_id = {e["id"]: e for e in claude_user_entries(cfg_dir, env_extra)}
+    still_active = [f"{p}@{MARKETPLACE}" for p in ALL_PLUGINS if f"{p}@{MARKETPLACE}" in after_by_id]
+    if still_active:
+        raise InstallError(f"Claude Code 卸载校验失败，宿主配置中仍保留已登记的插件：{', '.join(still_active)}")
+
+    for p, _pid, rpath, existing, _targets in plans:
+        for cd in claude_targets_for_plugin(cfg_dir, p, existing):
+            if cd.is_dir() and not cd.is_symlink():
+                shutil.rmtree(cd)
+        remove_if_empty(cfg_dir / "plugins/cache" / MARKETPLACE / p)
+        if rpath.exists():
+            rpath.unlink()
+        if removed_by_plugin[p]:
             print(f"✓ 已卸载 Claude Code {p}")
         else:
             print(f"- Claude Code 未安装 {p}，无需卸载")
-        if rpath.exists():
-            rpath.unlink()
+    remove_if_empty(cfg_dir / "plugins/cache" / MARKETPLACE)
+    remove_if_empty(cfg_dir / "plugins/cache")
     mp_stage = cfg_dir / "plugins/.jstack-marketplace"
     remaining_jstack = [e for e in claude_all_entries(cfg_dir, env_extra) if e["id"].endswith(f"@{MARKETPLACE}")]
     if not remaining_jstack:
@@ -1651,6 +1755,26 @@ def claude_uninstall() -> None:
 
 
 # ---- OMP ----
+def omp_cache_dirs(pdir: Path, plugin: str) -> list[Path]:
+    base = pdir / "cache/plugins"
+    if base.is_symlink() or (base.exists() and not base.is_dir()):
+        return [base]
+    if not base.is_dir():
+        return []
+    prefix = f"{MARKETPLACE}___{plugin}___"
+    return sorted(p for p in base.iterdir() if p.name.startswith(prefix) and (p.exists() or p.is_symlink()))
+
+
+def omp_targets_for_plugin(pdir: Path, plugin: str, existing: dict[str, str] | None) -> list[Path]:
+    out = list(omp_cache_dirs(pdir, plugin))
+    seen = {p.resolve(strict=False) for p in out}
+    if existing and existing.get("installPath"):
+        ep = Path(existing["installPath"])
+        if (ep.exists() or ep.is_symlink()) and ep.resolve(strict=False) not in seen:
+            out.append(ep)
+    return out
+
+
 def omp_user_entries(env_extra: dict[str, str] | None = None) -> dict[str, dict[str, str]]:
     proc = run_cli(["omp", "plugin", "list", "--json"], env_extra=env_extra, check_ok=False)
     if proc.returncode != 0:
@@ -1703,13 +1827,14 @@ def omp_sync(repo_cfg: dict[str, Any], role_models: list[tuple[str, str]], matt_
     if not shutil.which("omp"):
         raise InstallError("需要 OMP CLI（omp）")
     pdir = omp_plugins_dir()
-    mp_root = ROOT / "dist/omp"
+    dist_src = ROOT / "dist/omp"
+    mp_root = pdir / ".jstack-marketplace"
     receipts_dir = pdir / ".jstack-receipts"
     env_extra = {"OMP_PLUGINS_DIR": str(pdir)}
     by_id = omp_user_entries(env_extra)
 
     for leg in LEGACY_V5_PLUGINS:
-        if f"{leg}@{MARKETPLACE}" in by_id or (receipts_dir / f"{leg}.json").exists():
+        if f"{leg}@{MARKETPLACE}" in by_id or omp_cache_dirs(pdir, leg) or (receipts_dir / f"{leg}.json").exists():
             raise InstallError(f"检测到旧版 v5 OMP 插件 {leg}@{MARKETPLACE}，请先用旧版卸载后再安装 v6")
 
     plans = []
@@ -1720,21 +1845,34 @@ def omp_sync(repo_cfg: dict[str, Any], role_models: list[tuple[str, str]], matt_
         rpath = receipts_dir / f"{p}.json"
         receipt = load_receipt(rpath)
         existing = by_id.get(pid)
-        if existing and existing.get("installPath"):
-            ep = Path(existing["installPath"])
-            if ep.exists() or ep.is_symlink():
-                ok, errs = check_target_ownership(ep, receipt, sdir, f"OMP {p}")
-                if not ok:
-                    raise InstallError("；".join(errs))
+        fb_here = ("omp", "skills/route/here.md") if p == "jstack" else None
+        for tgt in omp_targets_for_plugin(pdir, p, existing):
+            ok, errs = check_target_ownership(tgt, receipt, sdir, f"OMP {p}", fallback_here=fb_here)
+            if not ok:
+                raise InstallError("；".join(errs))
         plans.append((p, pid, sdir, ver, rpath, receipt, existing))
 
-    def _ensure_omp_marketplace() -> None:
+    def _sync_omp_mp_stage() -> None:
+        existing_here = (mp_root / "jstack/skills/route/here.md").read_bytes() if (mp_root / "jstack/skills/route/here.md").is_file() else None
+        replace_dir_atomic(dist_src, mp_root)
+        if existing_here is not None:
+            atomic_write_bytes(mp_root / "jstack/skills/route/here.md", existing_here, mode=0o644)
+
+    def _omp_current_mp_source() -> Path | None:
         mp_list = run_cli(["omp", "plugin", "marketplace", "list"], env_extra=env_extra, check_ok=False)
         mp_match = re.search(rf"^\s*{MARKETPLACE}\s+(.+?)\s*$", mp_list.stdout, re.M)
-        if mp_match:
-            if Path(mp_match.group(1)).resolve(strict=False) != mp_root.resolve(strict=False):
+        return Path(mp_match.group(1).strip()) if mp_match else None
+
+    def _ensure_omp_marketplace() -> None:
+        pdir.mkdir(parents=True, exist_ok=True)
+        _sync_omp_mp_stage()
+        cur_mp = _omp_current_mp_source()
+        if cur_mp is not None:
+            if cur_mp.resolve(strict=False) != mp_root.resolve(strict=False):
                 run_cli(["omp", "plugin", "marketplace", "remove", MARKETPLACE], env_extra=env_extra)
                 run_cli(["omp", "plugin", "marketplace", "add", str(mp_root)], env_extra=env_extra)
+            else:
+                run_cli(["omp", "plugin", "marketplace", "update", MARKETPLACE], env_extra=env_extra, check_ok=False)
         else:
             run_cli(["omp", "plugin", "marketplace", "add", str(mp_root)], env_extra=env_extra)
 
@@ -1745,9 +1883,11 @@ def omp_sync(repo_cfg: dict[str, Any], role_models: list[tuple[str, str]], matt_
     for p, pid, sdir, ver, rpath, receipt, existing in plans[:2]:
         src_files = scan_tree_files(sdir)
         ep = Path(existing["installPath"]) if (existing and existing.get("installPath")) else None
+        cdirs = omp_cache_dirs(pdir, p)
+        single_ok = bool(ep and ep.is_dir() and len(cdirs) == 1 and cdirs[0].resolve(strict=False) == ep.resolve(strict=False))
         disabled = _omp_is_disabled(pdir, p)
         link_ok = bool(ep and _omp_runtime_link_ok(pdir, p, ep))
-        if existing and existing.get("version") == ver and not disabled and link_ok and ep and ep.is_dir() and not diff_trees(scan_tree_files(ep), src_files):
+        if existing and existing.get("version") == ver and not disabled and link_ok and single_ok and not diff_trees(scan_tree_files(ep), src_files):
             if receipt is None or receipt.get("version") != ver or receipt.get("files") != src_files:
                 write_receipt(rpath, {"harness": "omp", "plugin": p, "version": ver, "install_path": str(ep), "files": src_files})
             installed_paths[p] = ep
@@ -1761,6 +1901,9 @@ def omp_sync(repo_cfg: dict[str, Any], role_models: list[tuple[str, str]], matt_
 
         if existing:
             run_cli(["omp", "plugin", "uninstall", pid, "--scope", "user"], env_extra=env_extra)
+        for cd in omp_targets_for_plugin(pdir, p, existing):
+            if cd.is_dir() and not cd.is_symlink():
+                shutil.rmtree(cd)
         run_cli(["omp", "plugin", "install", pid, "--scope", "user"], env_extra=env_extra)
         if _omp_is_disabled(pdir, p):
             run_cli(["omp", "plugin", "enable", p], env_extra=env_extra)
@@ -1789,16 +1932,21 @@ def omp_sync(repo_cfg: dict[str, Any], role_models: list[tuple[str, str]], matt_
     expected_j_files = scan_tree_files(j_sdir)
     expected_j_files["skills/route/here.md"] = _here_file_entry(here_bytes)
     j_ep = Path(j_existing["installPath"]) if (j_existing and j_existing.get("installPath")) else None
+    j_cdirs = omp_cache_dirs(pdir, "jstack")
+    j_single_ok = bool(j_ep and j_ep.is_dir() and len(j_cdirs) == 1 and j_cdirs[0].resolve(strict=False) == j_ep.resolve(strict=False))
     j_disabled = _omp_is_disabled(pdir, "jstack")
     j_link_ok = bool(j_ep and _omp_runtime_link_ok(pdir, "jstack", j_ep))
+    mp_here = mp_root / "jstack/skills/route/here.md"
 
-    if j_existing and j_existing.get("version") == j_ver and not j_disabled and j_link_ok and j_ep and j_ep.is_dir() and not diff_trees(scan_tree_files(j_ep), expected_j_files):
+    if j_existing and j_existing.get("version") == j_ver and not j_disabled and j_link_ok and j_single_ok and not diff_trees(scan_tree_files(j_ep), expected_j_files):
         if j_receipt is None or j_receipt.get("version") != j_ver or j_receipt.get("files") != expected_j_files:
             write_receipt(j_rpath, {"harness": "omp", "plugin": "jstack", "version": j_ver, "install_path": str(j_ep), "files": expected_j_files})
         j_ip = j_ep
         print(f"✓ OMP jstack 已是当前版本 {j_ver}（无变化）")
-    elif j_existing and j_existing.get("version") == j_ver and not j_disabled and j_link_ok and j_ep and j_ep.is_dir() and not diff_trees(scan_tree_files(j_ep, ignore_rel_paths={"skills/route/here.md"}), scan_tree_files(j_sdir)):
+    elif j_existing and j_existing.get("version") == j_ver and not j_disabled and j_link_ok and j_single_ok and not diff_trees(scan_tree_files(j_ep, ignore_rel_paths={"skills/route/here.md"}), scan_tree_files(j_sdir)):
         atomic_write_bytes(j_ep / "skills/route/here.md", here_bytes, mode=0o644)
+        if (mp_root / "jstack/skills/route").is_dir():
+            atomic_write_bytes(mp_here, here_bytes, mode=0o644)
         write_receipt(j_rpath, {"harness": "omp", "plugin": "jstack", "version": j_ver, "install_path": str(j_ep), "files": expected_j_files})
         j_ip = j_ep
         print(f"✓ OMP jstack 已更新（{j_ver}）")
@@ -1807,8 +1955,12 @@ def omp_sync(repo_cfg: dict[str, Any], role_models: list[tuple[str, str]], matt_
             _ensure_omp_marketplace()
             mp_ready = True
             j_existing = omp_user_entries(env_extra).get(j_pid)
+        atomic_write_bytes(mp_here, here_bytes, mode=0o644)
         if j_existing:
             run_cli(["omp", "plugin", "uninstall", j_pid, "--scope", "user"], env_extra=env_extra)
+        for cd in omp_targets_for_plugin(pdir, "jstack", j_existing):
+            if cd.is_dir() and not cd.is_symlink():
+                shutil.rmtree(cd)
         run_cli(["omp", "plugin", "install", j_pid, "--scope", "user"], env_extra=env_extra)
         if _omp_is_disabled(pdir, "jstack"):
             run_cli(["omp", "plugin", "enable", "jstack"], env_extra=env_extra)
@@ -1825,6 +1977,13 @@ def omp_sync(repo_cfg: dict[str, Any], role_models: list[tuple[str, str]], matt_
         action = "已更新" if j_receipt is not None else "已安装"
         fresh_any = fresh_any or (j_receipt is None)
         print(f"✓ OMP jstack {action}（{j_ver}）")
+
+    cur_omp_mp = _omp_current_mp_source()
+    if not mp_ready and (cur_omp_mp is None or cur_omp_mp.resolve(strict=False) != mp_root.resolve(strict=False) or not (mp_root / ".claude-plugin/marketplace.json").is_file()):
+        _ensure_omp_marketplace()
+        atomic_write_bytes(mp_here, here_bytes, mode=0o644)
+    elif (mp_root / "jstack/skills/route").is_dir() and (not mp_here.is_file() or mp_here.read_bytes() != here_bytes):
+        atomic_write_bytes(mp_here, here_bytes, mode=0o644)
 
     verify_here_paths_exist(j_ip / "skills/route", "omp", installed_paths["pstack"], installed_paths["matt"])
     return fresh_any
@@ -1844,31 +2003,58 @@ def omp_uninstall() -> None:
         rpath = receipts_dir / f"{p}.json"
         receipt = load_receipt(rpath)
         existing = by_id.get(pid)
-        if existing and existing.get("installPath"):
-            ep = Path(existing["installPath"])
-            sdir = dist_plugin_dir("omp", p) if dist_plugin_dir("omp", p).is_dir() else None
-            if ep.exists() or ep.is_symlink():
-                ok, errs = check_target_ownership(ep, receipt, sdir, f"OMP {p}")
-                if not ok:
-                    raise InstallError("；".join(errs))
-        plans.append((p, pid, rpath, existing))
+        sdir = dist_plugin_dir("omp", p) if dist_plugin_dir("omp", p).is_dir() else None
+        fb_here = ("omp", "skills/route/here.md") if p == "jstack" else None
+        targets = omp_targets_for_plugin(pdir, p, existing)
+        for tgt in targets:
+            ok, errs = check_target_ownership(tgt, receipt, sdir, f"OMP {p}", fallback_here=fb_here)
+            if not ok:
+                raise InstallError("；".join(errs))
+        plans.append((p, pid, rpath, existing, targets))
 
-    for p, pid, rpath, existing in plans:
+    removed_by_plugin: dict[str, bool] = {}
+    for p, pid, _rpath, existing, targets in plans:
+        did_cli = False
         if existing:
             run_cli(["omp", "plugin", "uninstall", pid, "--scope", "user"], env_extra=env_extra)
+            did_cli = True
+        removed_by_plugin[p] = did_cli or bool(targets)
+
+    after_by_id = omp_user_entries(env_extra)
+    still_active = [f"{p}@{MARKETPLACE}" for p in ALL_PLUGINS if f"{p}@{MARKETPLACE}" in after_by_id]
+    if still_active:
+        raise InstallError(f"OMP 卸载校验失败，宿主配置中仍保留已登记的插件：{', '.join(still_active)}")
+
+    for p, _pid, rpath, existing, _targets in plans:
+        for cd in omp_targets_for_plugin(pdir, p, existing):
+            if cd.is_dir() and not cd.is_symlink():
+                shutil.rmtree(cd)
+        lnk = pdir / "node_modules" / p
+        if lnk.is_symlink() and not lnk.exists():
+            lnk.unlink()
+        if rpath.exists():
+            rpath.unlink()
+        if removed_by_plugin[p]:
             print(f"✓ 已卸载 OMP {p}")
         else:
             print(f"- OMP 未安装 {p}，无需卸载")
-        if rpath.exists():
-            rpath.unlink()
-    remaining_omp = [k for k in omp_user_entries(env_extra) if k.endswith(f"@{MARKETPLACE}")]
+    remove_if_empty(pdir / "node_modules")
+    remove_if_empty(pdir / "cache/plugins")
+    remaining_omp = [k for k in after_by_id if k.endswith(f"@{MARKETPLACE}")]
     if not remaining_omp:
         run_cli(["omp", "plugin", "marketplace", "remove", MARKETPLACE], env_extra=env_extra, check_ok=False)
+        mp_stage = pdir / ".jstack-marketplace"
+        if mp_stage.is_dir() and not mp_stage.is_symlink():
+            shutil.rmtree(mp_stage, ignore_errors=True)
+        remove_if_empty(pdir / "cache/marketplaces")
+        remove_if_empty(pdir / "cache")
     remove_if_empty(receipts_dir)
 
 
 # ---- Codex ----
 _TOML_PLUGIN_SECTION_RE = re.compile(r'^\[\s*plugins\s*\.\s*(?:"([^"]+)"|\'([^\']+)\'|([A-Za-z0-9_.@-]+))\s*\]\s*$')
+_TOML_MP_JSTACK_SECTION_RE = re.compile(r'^\[\s*marketplaces\s*\.\s*(?:"jstack"|\'jstack\'|jstack)\s*\]\s*$')
+_TOML_SOURCE_RE = re.compile(r'^source\s*=\s*(?:"((?:[^"\\]|\\.)*)"|\'([^\']*)\')\s*$')
 _TOML_SECTION_RE = re.compile(r"^\[.*\]\s*$")
 _TOML_ENABLED_RE = re.compile(r"^enabled\s*=\s*(true|false)\s*$", re.I)
 
@@ -1923,6 +2109,64 @@ def _codex_config_toml_plugins(codex_home: Path) -> dict[str, bool]:
     return states
 
 
+def _codex_configured_jstack_mp_source(codex_home: Path) -> Path | None:
+    cfg_p = codex_home / "config.toml"
+    if cfg_p.is_file() and not cfg_p.is_symlink():
+        try:
+            raw = cfg_p.read_text(encoding="utf-8")
+        except OSError:
+            raw = ""
+        in_mp = False
+        for raw_ln in raw.splitlines():
+            ln = _strip_toml_comment(raw_ln).strip()
+            if not ln:
+                continue
+            if _TOML_MP_JSTACK_SECTION_RE.match(ln):
+                in_mp = True
+                continue
+            if _TOML_SECTION_RE.match(ln):
+                in_mp = False
+                continue
+            if in_mp:
+                m_src = _TOML_SOURCE_RE.match(ln)
+                if m_src:
+                    if m_src.group(1) is not None:
+                        val = read_json_text(f'"{m_src.group(1)}"')
+                        sval = val if isinstance(val, str) else m_src.group(1)
+                    else:
+                        sval = m_src.group(2) or ""
+                    if sval:
+                        return Path(sval)
+    mp_json = codex_home / "mp.json"
+    if mp_json.is_file() and not mp_json.is_symlink():
+        mp_obj = read_json(mp_json)
+        if isinstance(mp_obj, dict) and isinstance(mp_obj.get("source"), str) and mp_obj["source"]:
+            return Path(mp_obj["source"])
+    return None
+
+
+def _stage_codex_marketplace(codex_home: Path) -> Path:
+    mp_stage = codex_home / "plugins/.jstack-marketplace"
+    dist_src = ROOT / "dist/codex"
+    if not (dist_src / ".claude-plugin/marketplace.json").is_file() or not is_dist_fresh_and_intact(ROOT):
+        try:
+            build_dist(ROOT)
+        except CoreError as exc:
+            raise InstallError(str(exc)) from exc
+    existing_here = (mp_stage / "jstack/skills/route/here.md").read_bytes() if (mp_stage / "jstack/skills/route/here.md").is_file() else None
+    replace_dir_atomic(dist_src, mp_stage)
+    if existing_here is not None:
+        atomic_write_bytes(mp_stage / "jstack/skills/route/here.md", existing_here, mode=0o644)
+    return mp_stage
+
+
+def _heal_codex_marketplace_if_missing(codex_home: Path, env_extra: dict[str, str]) -> None:
+    cur_src = _codex_configured_jstack_mp_source(codex_home)
+    if cur_src is not None and not (cur_src / ".claude-plugin/marketplace.json").is_file():
+        mp_stage = _stage_codex_marketplace(codex_home)
+        run_cli(["codex", "plugin", "marketplace", "add", str(mp_stage), "--json"], env_extra=env_extra)
+
+
 def codex_installed_entries(codex_home: Path, env_extra: dict[str, str]) -> dict[str, dict[str, Any]]:
     if not codex_home.is_dir():
         return {}
@@ -1942,9 +2186,11 @@ def codex_installed_entries(codex_home: Path, env_extra: dict[str, str]) -> dict
 
 def codex_cache_dirs(codex_home: Path, plugin: str) -> list[Path]:
     base = codex_home / "plugins/cache" / MARKETPLACE / plugin
+    if base.is_symlink() or (base.exists() and not base.is_dir()):
+        return [base]
     if not base.is_dir():
         return []
-    return sorted(p for p in base.iterdir() if p.is_dir() or p.is_symlink())
+    return sorted(p for p in base.iterdir() if p.exists() or p.is_symlink())
 
 
 def codex_sync(repo_cfg: dict[str, Any], role_models: list[tuple[str, str]], matt_cfg: dict[str, Any], self_merge: list[str]) -> bool:
@@ -1952,9 +2198,10 @@ def codex_sync(repo_cfg: dict[str, Any], role_models: list[tuple[str, str]], mat
         raise InstallError("需要 Codex CLI（codex）")
     codex_home = codex_home_dir()
     codex_home.mkdir(parents=True, exist_ok=True)
-    mp_root = ROOT / "dist/codex"
+    mp_root = codex_home / "plugins/.jstack-marketplace"
     env_extra = {"CODEX_HOME": str(codex_home)}
     receipts_dir = codex_home / "plugins/.jstack-receipts"
+    _heal_codex_marketplace_if_missing(codex_home, env_extra)
     installed = codex_installed_entries(codex_home, env_extra)
 
     for leg in LEGACY_V5_PLUGINS:
@@ -1970,13 +2217,15 @@ def codex_sync(repo_cfg: dict[str, Any], role_models: list[tuple[str, str]], mat
         receipt = load_receipt(rpath)
         existing = installed.get(pid)
         cdirs = codex_cache_dirs(codex_home, p)
+        fb_here = ("codex", "skills/route/here.md") if p == "jstack" else None
         for cd in cdirs:
-            ok, errs = check_target_ownership(cd, receipt, sdir, f"Codex {p}")
+            ok, errs = check_target_ownership(cd, receipt, sdir, f"Codex {p}", fallback_here=fb_here)
             if not ok:
                 raise InstallError("；".join(errs))
         plans.append((p, pid, sdir, ver, rpath, receipt, existing, cdirs))
 
     def _ensure_codex_marketplace() -> None:
+        _stage_codex_marketplace(codex_home)
         mp_proc = run_cli(["codex", "plugin", "marketplace", "list", "--json"], env_extra=env_extra, check_ok=False)
         if mp_proc.returncode != 0:
             detail = (mp_proc.stderr or mp_proc.stdout).strip()
@@ -1989,7 +2238,6 @@ def codex_sync(repo_cfg: dict[str, Any], role_models: list[tuple[str, str]], mat
         if existing_mp is not None:
             raw_loc = str(existing_mp.get("root") or ((existing_mp.get("marketplaceSource") or {}).get("source") if isinstance(existing_mp.get("marketplaceSource"), dict) else "") or "")
             if not raw_loc or Path(raw_loc).resolve(strict=False) != mp_root.resolve(strict=False):
-                run_cli(["codex", "plugin", "marketplace", "remove", MARKETPLACE], env_extra=env_extra)
                 run_cli(["codex", "plugin", "marketplace", "add", str(mp_root), "--json"], env_extra=env_extra)
         else:
             run_cli(["codex", "plugin", "marketplace", "add", str(mp_root), "--json"], env_extra=env_extra)
@@ -2050,6 +2298,7 @@ def codex_sync(repo_cfg: dict[str, Any], role_models: list[tuple[str, str]], mat
     expected_j_files = scan_tree_files(j_sdir)
     expected_j_files["skills/route/here.md"] = _here_file_entry(here_bytes)
     j_active = bool(j_existing and j_existing.get("installed") is not False and j_existing.get("enabled") is not False)
+    mp_here = mp_root / "jstack/skills/route/here.md"
 
     if (
         j_active and len(j_cdirs) == 1 and not j_cdirs[0].is_symlink()
@@ -2066,6 +2315,8 @@ def codex_sync(repo_cfg: dict[str, Any], role_models: list[tuple[str, str]], mat
         and not diff_trees(scan_tree_files(j_cdirs[0], ignore_rel_paths={"skills/route/here.md"}), scan_tree_files(j_sdir))
     ):
         atomic_write_bytes(j_cdirs[0] / "skills/route/here.md", here_bytes, mode=0o644)
+        if (mp_root / "jstack/skills/route").is_dir():
+            atomic_write_bytes(mp_here, here_bytes, mode=0o644)
         write_receipt(j_rpath, {"harness": "codex", "plugin": "jstack", "version": j_ver, "install_path": str(j_cdirs[0]), "files": expected_j_files})
         j_ip = j_cdirs[0]
         print(f"✓ Codex jstack 已更新（{j_ver}）")
@@ -2074,6 +2325,7 @@ def codex_sync(repo_cfg: dict[str, Any], role_models: list[tuple[str, str]], mat
             _ensure_codex_marketplace()
             mp_ready = True
             j_existing = codex_installed_entries(codex_home, env_extra).get(j_pid)
+        atomic_write_bytes(mp_here, here_bytes, mode=0o644)
         if j_existing:
             run_cli(["codex", "plugin", "remove", j_pid, "--json"], env_extra=env_extra, check_ok=True)
         for cd in codex_cache_dirs(codex_home, "jstack"):
@@ -2094,6 +2346,13 @@ def codex_sync(repo_cfg: dict[str, Any], role_models: list[tuple[str, str]], mat
         fresh_any = fresh_any or (j_receipt is None)
         print(f"✓ Codex jstack {action}（{j_ver}）")
 
+    cur_codex_mp = _codex_configured_jstack_mp_source(codex_home)
+    if not mp_ready and (cur_codex_mp is None or cur_codex_mp.resolve(strict=False) != mp_root.resolve(strict=False) or not (mp_root / ".claude-plugin/marketplace.json").is_file()):
+        _ensure_codex_marketplace()
+        atomic_write_bytes(mp_here, here_bytes, mode=0o644)
+    elif (mp_root / "jstack/skills/route").is_dir() and (not mp_here.is_file() or mp_here.read_bytes() != here_bytes):
+        atomic_write_bytes(mp_here, here_bytes, mode=0o644)
+
     verify_here_paths_exist(j_ip / "skills/route", "codex", installed_paths["pstack"], installed_paths["matt"])
     return fresh_any
 
@@ -2108,6 +2367,7 @@ def codex_uninstall() -> None:
         raise InstallError("需要 Codex CLI（codex）")
     env_extra = {"CODEX_HOME": str(codex_home)}
     receipts_dir = codex_home / "plugins/.jstack-receipts"
+    _heal_codex_marketplace_if_missing(codex_home, env_extra)
     installed = codex_installed_entries(codex_home, env_extra)
     toml_plugins = _codex_config_toml_plugins(codex_home)
     plans = []
@@ -2119,8 +2379,9 @@ def codex_uninstall() -> None:
         in_toml = pid in toml_plugins
         cdirs = codex_cache_dirs(codex_home, p)
         sdir = dist_plugin_dir("codex", p) if dist_plugin_dir("codex", p).is_dir() else None
+        fb_here = ("codex", "skills/route/here.md") if p == "jstack" else None
         for cd in cdirs:
-            ok, errs = check_target_ownership(cd, receipt, sdir, f"Codex {p}")
+            ok, errs = check_target_ownership(cd, receipt, sdir, f"Codex {p}", fallback_here=fb_here)
             if not ok:
                 raise InstallError("；".join(errs))
         plans.append((p, pid, rpath, existing, in_toml, cdirs))
@@ -2154,10 +2415,15 @@ def codex_uninstall() -> None:
             print(f"✓ 已卸载 Codex {p}")
         else:
             print(f"- Codex 未安装 {p}，无需卸载")
+    mp_stage = codex_home / "plugins/.jstack-marketplace"
     if not any(k.endswith(f"@{MARKETPLACE}") for k in after_installed) and not any(k.endswith(f"@{MARKETPLACE}") for k in after_toml):
         run_cli(["codex", "plugin", "marketplace", "remove", MARKETPLACE], env_extra=env_extra, check_ok=False)
+        if mp_stage.is_dir() and not mp_stage.is_symlink():
+            shutil.rmtree(mp_stage, ignore_errors=True)
     remove_if_empty(codex_home / "plugins/cache" / MARKETPLACE)
+    remove_if_empty(codex_home / "plugins/cache")
     remove_if_empty(receipts_dir)
+    remove_if_empty(codex_home / "plugins")
 
 
 # ---- Multi-Harness Update Preflight & Transactional Rollback ----
@@ -2182,7 +2448,9 @@ def preflight_harness_for_update(harness: str, repo_cfg: dict[str, Any], user_cf
         for p in ALL_PLUGINS:
             ok, errs = check_target_ownership(
                 pdir / "local" / p, load_receipt(rdir / f"{p}.json"),
-                _opt_sdir("cursor", p), f"Cursor {p}", ignore_node_modules=(p == "pstack"),
+                _opt_sdir("cursor", p), f"Cursor {p}",
+                ignore_node_modules=(p == "pstack"),
+                fallback_here=("cursor", "skills/route/here.md") if p == "jstack" else None,
             )
             if not ok:
                 raise InstallError("；".join(errs))
@@ -2199,12 +2467,12 @@ def preflight_harness_for_update(harness: str, repo_cfg: dict[str, Any], user_cf
         r_rec = load_receipt(rdir / "jstack.json")
         j_sdir = _opt_sdir("opencode", "jstack")
         r_sdir = (j_sdir / "skills/route") if (j_sdir and (j_sdir / "skills/route").is_dir()) else None
-        for tgt, rec, sd, lbl, ign in (
-            (oc_cfg / "jstack/pstack", p_rec, _opt_sdir("opencode", "pstack"), "OpenCode pstack", True),
-            (oc_cfg / "jstack/matt", m_rec, _opt_sdir("opencode", "matt"), "OpenCode matt", False),
-            (oc_cfg / "skills/route", r_rec, r_sdir, "OpenCode jstack", False),
+        for tgt, rec, sd, lbl, ign, fb_h in (
+            (oc_cfg / "jstack/pstack", p_rec, _opt_sdir("opencode", "pstack"), "OpenCode pstack", True, None),
+            (oc_cfg / "jstack/matt", m_rec, _opt_sdir("opencode", "matt"), "OpenCode matt", False, None),
+            (oc_cfg / "skills/route", r_rec, r_sdir, "OpenCode jstack", False, ("opencode", "here.md")),
         ):
-            ok, errs = check_target_ownership(tgt, rec, sd, lbl, ignore_node_modules=ign)
+            ok, errs = check_target_ownership(tgt, rec, sd, lbl, ignore_node_modules=ign, fallback_here=fb_h)
             if not ok:
                 raise InstallError("；".join(errs))
         _check_custom_agent_ownership(oc_cfg / "agents", p_rec, _opt_sdir("opencode", "pstack"), "OpenCode")
@@ -2222,12 +2490,12 @@ def preflight_harness_for_update(harness: str, repo_cfg: dict[str, Any], user_cf
         j_sdir = _opt_sdir("generic", "jstack")
         r_sdir = (j_sdir / "skills/route") if (j_sdir and (j_sdir / "skills/route").is_dir()) else None
         p_sdir = (ROOT / "dist/claude-code/pstack") if (ROOT / "dist/claude-code/pstack").is_dir() else None
-        for tgt, rec, sd, lbl, ign_nm, ign_rel in (
-            (route_tgt, load_receipt(rdir / "jstack.json"), r_sdir, f"{label_h} jstack", True, {"upstream"}),
-            (up_base / "pstack", load_receipt(rdir / "pstack.json"), p_sdir, f"{label_h} pstack", True, None),
-            (up_base / "matt", load_receipt(rdir / "matt.json"), _opt_sdir("generic", "matt"), f"{label_h} matt", False, None),
+        for tgt, rec, sd, lbl, ign_nm, ign_rel, fb_h in (
+            (route_tgt, load_receipt(rdir / "jstack.json"), r_sdir, f"{label_h} jstack", True, {"upstream"}, ("generic", "here.md")),
+            (up_base / "pstack", load_receipt(rdir / "pstack.json"), p_sdir, f"{label_h} pstack", True, None, None),
+            (up_base / "matt", load_receipt(rdir / "matt.json"), _opt_sdir("generic", "matt"), f"{label_h} matt", False, None, None),
         ):
-            ok, errs = check_target_ownership(tgt, rec, sd, lbl, ignore_node_modules=ign_nm, ignore_rel_paths=ign_rel)
+            ok, errs = check_target_ownership(tgt, rec, sd, lbl, ignore_node_modules=ign_nm, ignore_rel_paths=ign_rel, fallback_here=fb_h)
             if not ok:
                 raise InstallError("；".join(errs))
         return
@@ -2243,7 +2511,10 @@ def preflight_harness_for_update(harness: str, repo_cfg: dict[str, Any], user_cf
         pi_settings_packages(agent_dir)
         for p in ALL_PLUGINS:
             rec = load_receipt(rdir / f"{p}.json")
-            ok, errs = check_target_ownership(agent_dir / "jstack" / p, rec, None, f"Pi {p}")
+            ok, errs = check_target_ownership(
+                agent_dir / "jstack" / p, rec, _opt_sdir("pi", p), f"Pi {p}",
+                fallback_here=("pi", "skills/route/here.md") if p == "jstack" else None,
+            )
             if not ok:
                 raise InstallError("；".join(errs))
             if p == "pstack":
@@ -2264,7 +2535,7 @@ def preflight_harness_for_update(harness: str, repo_cfg: dict[str, Any], user_cf
         entries = [e for e in claude_all_entries(cfg_dir, env_extra) if e["scope"] == "user"]
         by_id = {e["id"]: e for e in entries}
         for leg in LEGACY_V5_PLUGINS:
-            if f"{leg}@{MARKETPLACE}" in by_id or (rdir / f"{leg}.json").exists():
+            if f"{leg}@{MARKETPLACE}" in by_id or claude_cache_dirs(cfg_dir, leg) or (rdir / f"{leg}.json").exists():
                 raise InstallError(f"检测到旧版 v5 Claude Code 插件 {leg}@{MARKETPLACE}，请先用旧版卸载后再安装 v6")
         for p in ALL_PLUGINS:
             pid = f"{p}@{MARKETPLACE}"
@@ -2278,12 +2549,12 @@ def preflight_harness_for_update(harness: str, repo_cfg: dict[str, Any], user_cf
             if conflicts:
                 raise InstallError(f"Claude Code 用户级已安装冲突插件 {', '.join(conflicts)}，请先卸载后再安装 {pid}")
             ex = by_id.get(pid)
-            if ex and ex.get("installPath"):
-                ep = Path(ex["installPath"])
-                if ep.exists() or ep.is_symlink():
-                    ok, errs = check_target_ownership(ep, load_receipt(rdir / f"{p}.json"), _opt_sdir("claude-code", p), f"Claude Code {p}")
-                    if not ok:
-                        raise InstallError("；".join(errs))
+            rec = load_receipt(rdir / f"{p}.json")
+            fb_here = ("claude-code", "skills/route/here.md") if p == "jstack" else None
+            for tgt in claude_targets_for_plugin(cfg_dir, p, ex):
+                ok, errs = check_target_ownership(tgt, rec, _opt_sdir("claude-code", p), f"Claude Code {p}", fallback_here=fb_here)
+                if not ok:
+                    raise InstallError("；".join(errs))
         return
 
     if harness == "omp":
@@ -2293,17 +2564,17 @@ def preflight_harness_for_update(harness: str, repo_cfg: dict[str, Any], user_cf
         rdir = pdir / ".jstack-receipts"
         by_id = omp_user_entries({"OMP_PLUGINS_DIR": str(pdir)})
         for leg in LEGACY_V5_PLUGINS:
-            if f"{leg}@{MARKETPLACE}" in by_id or (rdir / f"{leg}.json").exists():
+            if f"{leg}@{MARKETPLACE}" in by_id or omp_cache_dirs(pdir, leg) or (rdir / f"{leg}.json").exists():
                 raise InstallError(f"检测到旧版 v5 OMP 插件 {leg}@{MARKETPLACE}，请先用旧版卸载后再安装 v6")
         for p in ALL_PLUGINS:
             _omp_is_disabled(pdir, p)
             ex = by_id.get(f"{p}@{MARKETPLACE}")
-            if ex and ex.get("installPath"):
-                ep = Path(ex["installPath"])
-                if ep.exists() or ep.is_symlink():
-                    ok, errs = check_target_ownership(ep, load_receipt(rdir / f"{p}.json"), _opt_sdir("omp", p), f"OMP {p}")
-                    if not ok:
-                        raise InstallError("；".join(errs))
+            rec = load_receipt(rdir / f"{p}.json")
+            fb_here = ("omp", "skills/route/here.md") if p == "jstack" else None
+            for tgt in omp_targets_for_plugin(pdir, p, ex):
+                ok, errs = check_target_ownership(tgt, rec, _opt_sdir("omp", p), f"OMP {p}", fallback_here=fb_here)
+                if not ok:
+                    raise InstallError("；".join(errs))
         return
 
     if harness == "codex":
@@ -2311,18 +2582,27 @@ def preflight_harness_for_update(harness: str, repo_cfg: dict[str, Any], user_cf
             raise InstallError("需要 Codex CLI（codex）")
         codex_home = codex_home_dir()
         rdir = codex_home / "plugins/.jstack-receipts"
+        toml_plugins: dict[str, bool] = {}
         if codex_home.is_dir():
-            installed = codex_installed_entries(codex_home, {"CODEX_HOME": str(codex_home)})
-            _codex_config_toml_plugins(codex_home)
+            toml_plugins = _codex_config_toml_plugins(codex_home)
+            cur_mp = _codex_configured_jstack_mp_source(codex_home)
+            if cur_mp is not None and not (cur_mp / ".claude-plugin/marketplace.json").is_file():
+                # Read-only preflight: verify CLI binary works without mutating CODEX_HOME before snapshot;
+                # `codex_sync` will stage `$CODEX_HOME/plugins/.jstack-marketplace` inside the transaction.
+                run_cli(["codex", "--version"], env_extra={"CODEX_HOME": str(codex_home)})
+                installed = {}
+            else:
+                installed = codex_installed_entries(codex_home, {"CODEX_HOME": str(codex_home)})
         else:
             installed = {}
         for leg in LEGACY_V5_PLUGINS:
-            if f"{leg}@{MARKETPLACE}" in installed or codex_cache_dirs(codex_home, leg) or (rdir / f"{leg}.json").exists():
+            if f"{leg}@{MARKETPLACE}" in installed or f"{leg}@{MARKETPLACE}" in toml_plugins or codex_cache_dirs(codex_home, leg) or (rdir / f"{leg}.json").exists():
                 raise InstallError(f"检测到旧版 v5 Codex 插件 {leg}@{MARKETPLACE}，请先用旧版卸载后再安装 v6")
         for p in ALL_PLUGINS:
             rec = load_receipt(rdir / f"{p}.json")
+            fb_here = ("codex", "skills/route/here.md") if p == "jstack" else None
             for cd in codex_cache_dirs(codex_home, p):
-                ok, errs = check_target_ownership(cd, rec, _opt_sdir("codex", p), f"Codex {p}")
+                ok, errs = check_target_ownership(cd, rec, _opt_sdir("codex", p), f"Codex {p}", fallback_here=fb_here)
                 if not ok:
                     raise InstallError("；".join(errs))
         return
@@ -2442,6 +2722,7 @@ def _snapshot_harness_for_tx(harness: str, user_cfg: dict[str, Any], h_slot: Pat
         extra["pre_top_files"] = top_files
         for fn in top_files or []:
             add(pdir / fn)
+        add(pdir / ".jstack-marketplace")
         add(pdir / ".jstack-receipts")
         for p in ALL_PLUGINS:
             add(pdir / "node_modules" / p)
@@ -2469,6 +2750,7 @@ def _snapshot_harness_for_tx(harness: str, user_cfg: dict[str, Any], h_slot: Pat
         for fn in p_files or []:
             add(p_root / fn)
         add(ch / "plugins/cache" / MARKETPLACE)
+        add(ch / "plugins/.jstack-marketplace")
         add(ch / "plugins/.jstack-receipts")
 
     return {"harness": harness, "items": items, "extra": extra}
@@ -2536,15 +2818,19 @@ def prepare_update_transaction(tx_dir: Path) -> list[str]:
     user_cfg = load_or_init_user_config(create_if_missing=False)
     harnesses_map = user_cfg.get("harnesses") or {}
     harnesses = list(harnesses_map.keys())
-    try:
-        repo_cfg = load_jstack_json(ROOT)
-    except CoreError as exc:
-        raise InstallError(str(exc)) from exc
-    for h in harnesses:
-        preflight_harness_for_update(h, repo_cfg, user_cfg)
+    had_dist = (ROOT / "dist").exists()
+    if harnesses:
+        try:
+            repo_cfg = load_jstack_json(ROOT)
+            if not is_dist_fresh_and_intact(ROOT):
+                build_dist(ROOT)
+        except CoreError as exc:
+            raise InstallError(str(exc)) from exc
+        for h in harnesses:
+            preflight_harness_for_update(h, repo_cfg, user_cfg)
 
     tx_dir.mkdir(parents=True, exist_ok=True)
-    manifest: dict[str, Any] = {"harnesses": harnesses, "snapshots": {}}
+    manifest: dict[str, Any] = {"harnesses": harnesses, "had_dist": had_dist, "snapshots": {}}
     for h in harnesses:
         manifest["snapshots"][h] = _snapshot_harness_for_tx(h, user_cfg, tx_dir / h)
     write_receipt(tx_dir / "manifest.json", {"files": {}, **manifest})
@@ -2555,6 +2841,14 @@ def restore_update_transaction(tx_dir: Path, *, old_ref: str = "", touched: list
     m_data = read_json(tx_dir / "manifest.json")
     if not isinstance(m_data, dict) or not isinstance(m_data.get("harnesses"), list):
         return 0
+    if m_data.get("had_dist") is False:
+        if (ROOT / "dist").is_dir() and not (ROOT / "dist").is_symlink():
+            shutil.rmtree(ROOT / "dist", ignore_errors=True)
+    elif (ROOT / "dist").is_dir() and not is_dist_fresh_and_intact(ROOT):
+        try:
+            build_dist(ROOT)
+        except (CoreError, OSError):
+            pass
     all_h: list[str] = list(m_data["harnesses"])
     if not all_h:
         return 0
@@ -2800,6 +3094,11 @@ def main(argv: list[str] | None = None) -> int:
     except InstallError as exc:
         print(f"jstack: {exc}", file=sys.stderr)
         return exc.code
+    except BrokenPipeError:
+        return 141
+    except OSError as exc:
+        print(f"jstack: 文件系统操作失败：{exc}", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":

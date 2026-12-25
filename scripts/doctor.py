@@ -1081,45 +1081,54 @@ def main(argv: list[str] | None = None) -> int:
             print(f"jstack: 未知参数：{tok}\n{USAGE}", file=sys.stderr)
             return 1
 
-    if harness_arg is not None:
-        rc, rep = check_one_harness(harness_arg, dest_override=dest_arg)
+    try:
+        if harness_arg is not None:
+            rc, rep = check_one_harness(harness_arg, dest_override=dest_arg)
+            if as_json:
+                print(json.dumps(rep, ensure_ascii=False, indent=2))
+            else:
+                print(_render_one_human(rep))
+            return rc
+
+        if dest_arg is not None:
+            print(f"jstack: --dest 需配合 --harness generic 使用\n{USAGE}", file=sys.stderr)
+            return 1
+
+        targets = list(STANDARD_HARNESSES)
+        cfg_path = _user_config_path()
+        ucfg, cfg_err = _validate_user_config_file(cfg_path)
+        if cfg_err is not None:
+            if as_json:
+                print(json.dumps({"ok": False, "error": cfg_err, "harnesses": {}}, ensure_ascii=False, indent=2))
+            else:
+                print(f"jstack: {cfg_err}", file=sys.stderr)
+            return 1
+        if isinstance(ucfg, dict) and "generic" in (ucfg.get("harnesses") or {}):
+            targets.append("generic")
+
+        overall_rc = 0
+        reports: dict[str, Any] = {}
+        lines: list[str] = []
+        for h in targets:
+            rc, rep = check_one_harness(h)
+            if rc != 0:
+                overall_rc = 1
+            reports[h] = rep
+            lines.append(_render_one_human(rep))
+
         if as_json:
-            print(json.dumps(rep, ensure_ascii=False, indent=2))
+            print(json.dumps({"ok": overall_rc == 0, "harnesses": reports}, ensure_ascii=False, indent=2))
         else:
-            print(_render_one_human(rep))
-        return rc
-
-    if dest_arg is not None:
-        print(f"jstack: --dest 需配合 --harness generic 使用\n{USAGE}", file=sys.stderr)
-        return 1
-
-    targets = list(STANDARD_HARNESSES)
-    cfg_path = _user_config_path()
-    ucfg, cfg_err = _validate_user_config_file(cfg_path)
-    if cfg_err is not None:
+            print("\n".join(lines))
+        return overall_rc
+    except BrokenPipeError:
+        return 141
+    except OSError as exc:
         if as_json:
-            print(json.dumps({"ok": False, "error": cfg_err, "harnesses": {}}, ensure_ascii=False, indent=2))
+            print(json.dumps({"ok": False, "error": f"文件系统操作失败：{exc}", "harnesses": {}}, ensure_ascii=False, indent=2))
         else:
-            print(f"jstack: {cfg_err}", file=sys.stderr)
+            print(f"jstack: 文件系统操作失败：{exc}", file=sys.stderr)
         return 1
-    if isinstance(ucfg, dict) and "generic" in (ucfg.get("harnesses") or {}):
-        targets.append("generic")
-
-    overall_rc = 0
-    reports: dict[str, Any] = {}
-    lines: list[str] = []
-    for h in targets:
-        rc, rep = check_one_harness(h)
-        if rc != 0:
-            overall_rc = 1
-        reports[h] = rep
-        lines.append(_render_one_human(rep))
-
-    if as_json:
-        print(json.dumps({"ok": overall_rc == 0, "harnesses": reports}, ensure_ascii=False, indent=2))
-    else:
-        print("\n".join(lines))
-    return overall_rc
 
 
 if __name__ == "__main__":
