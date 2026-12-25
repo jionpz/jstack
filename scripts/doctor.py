@@ -524,8 +524,15 @@ def check_one_harness(harness: str, *, dest_override: str | None = None) -> tupl
         cli_ok, raw_sources, route_dir = _collect_opencode(home)
     else:
         user_cfg = _read_json(_user_config_path())
+        if dest_override is not None and not dest_override.strip():
+            return 1, {
+                "ok": False,
+                "harness": "generic",
+                "status": "missing_dest",
+                "diagnostics": [{"code": "MISSING_DEST", "severity": "error", "message": "--dest 目录路径不能为空"}],
+            }
         cfg_dest = ((user_cfg.get("harnesses") or {}).get("generic") or {}).get("dest") if isinstance(user_cfg, dict) else None
-        raw_dest = dest_override or cfg_dest
+        raw_dest = dest_override if dest_override is not None else cfg_dest
         if not raw_dest:
             return 1, {
                 "ok": False,
@@ -564,6 +571,13 @@ def check_one_harness(harness: str, *, dest_override: str | None = None) -> tupl
         elif readable:
             state = "disk_readable"
             ver = readable[0]["version"]
+            ok = False
+            diagnostics.append({
+                "code": "PLUGIN_INACTIVE",
+                "severity": "error",
+                "plugin": p,
+                "message": f"{harness} 中 {p} 未激活或缺少宿主清单：{readable[0]['reason'] or '未启用'}",
+            })
         else:
             state = "broken"
             ver = srcs[0]["version"]

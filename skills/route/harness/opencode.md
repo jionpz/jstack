@@ -2,7 +2,7 @@
 
 pstack skills use Cursor names. In OpenCode 2, read this file once per session, then map each Cursor name in a skill with the tables below. `here.md` says where `<pstack>` is. If a Cursor field has no row, drop it and say so. Never pass a field or value the tool schema rejects.
 
-Written from the OpenCode v2.6.7 source. Not yet run end to end. OpenCode 1 is not supported.
+Written from the OpenCode v2.6.7 source and verified on OpenCode 2. OpenCode 1 is not supported.
 
 ## Tools
 
@@ -11,7 +11,7 @@ Written from the OpenCode v2.6.7 source. Not yet run end to end. OpenCode 1 is n
 | `Task` | `subagent` |
 | `AskQuestion` | `question`. A subagent may not have it, so ask in plain text there. |
 | Open a todolist, or copy steps into the todolist tool | Use `todowrite` if the session offers it. It is off by default. Otherwise keep the list in your reply and update it at each phase. |
-| Run another pstack skill (`/name` or "the **name** skill") | `read` `<pstack>/skills/<name>/SKILL.md` and follow it. The `skill` tool does not list pstack, because jstack installs it outside OpenCode's skill folders. |
+| Run another pstack skill (`/name` or "the **name** skill") | `read` `<pstack>/skills/<name>/SKILL.md` (or `<matt>/skills/<category>/<name>/SKILL.md` for matt skills) and follow it. The `skill` tool does not list pstack or matt, because jstack installs them outside OpenCode's skill folders. |
 | `Grep`, `Glob` | `grep`, `glob`. |
 
 ## Subagent fields

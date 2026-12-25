@@ -141,3 +141,62 @@ sys.exit(1)
         self.assertIn("有复核 50% (1/2) / 无复核 50% (1/2)", r_on.stdout)
         self.assertIn("| 50% (1/2) | 1.5 | 2 次（中位 6.0h） |", r_on.stdout)
         self.assertNotIn("AliceSensitiveName", r_on.stdout)
+
+    def test_non_ascii_paths_sql_hunk_dashes_license_code_backtick_review_and_deep_events(self) -> None:
+        now = int(time.time())
+        t0 = now - 16 * 86400
+        self._commit_at(t0 - 10 * 86400, "init", {
+            "业务 模块/订单.py": "x = 1\n",
+            "src/license_service.py": "ok = True\n",
+            "src/query.sql": "-- header v1\n" + "".join(f"SELECT {i};\n" for i in range(1, 12)),
+        })
+        sha_cn = self._commit_at(t0, "feat: cn & sql & license (#11)", {
+            "业务 模块/订单.py": "x = -1\n",
+            "src/license_service.py": "ok = False\n",
+            "src/query.sql": "-- header v1\n" + "".join(f"SELECT {i};\n" for i in range(1, 11)) + "SELECT 999;\n",
+        })
+        sha_fail_pr = self._commit_at(t0 + 1800, "feat: fail review mentioning PASS (#12)", {
+            "src/other.py": "y = 2\n",
+        })
+        self._commit_at(t0 + 86400, "修复：修正中文路径、SQL 与 license_service (#13)", {
+            "业务 模块/订单.py": "x = 2\n",
+            "src/license_service.py": "ok = True\n",
+            "src/query.sql": "-- header v2\n" + "".join(f"SELECT {i};\n" for i in range(1, 12)),
+        })
+
+        for tool in ("bash", "git", "python3", "dirname", "pwd", "mktemp", "rm"):
+            real = run_cmd(["which", tool]).stdout.strip()
+            if real and not (self.iso.bin_dir / tool).exists():
+                (self.iso.bin_dir / tool).symlink_to(real)
+        env = self.iso.env(inherit_path=False)
+
+        prs = [
+            {"number": 11, "mergedAt": _iso_utc(t0), "mergeCommit": {"oid": sha_cn}, "body": f"- `验证版本：{sha_cn}`\n- `复核：1 轮，PASS+NOTES，subagent`\n"},
+            {"number": 12, "mergedAt": _iso_utc(t0 + 1800), "mergeCommit": {"oid": sha_fail_pr}, "body": f"验证版本：{sha_fail_pr}\n- **复核**：1 轮，FAIL（未达 PASS），subagent\n"},
+        ]
+        ev_noise = [{"event": "subscribed", "created_at": _iso_utc(now - 3600), "issue": {"number": 99}} for _ in range(100)]
+        ev_page5 = [
+            {"event": "labeled", "created_at": _iso_utc(t0 + 3600), "label": {"name": "needs-human"}, "issue": {"number": 21}},
+            {"event": "unlabeled", "created_at": _iso_utc(t0 + 7200), "label": {"name": "needs-human"}, "issue": {"number": 21}},
+        ]
+        self.iso.write_shim("gh", f"""#!{sys.executable}
+import json, sys
+a = sys.argv[1:]
+if a[:2] == ["auth", "status"]: sys.exit(0)
+if a[:2] == ["repo", "view"]: print('{{"nameWithOwner":"acme/biz"}}'); sys.exit(0)
+if a[:2] == ["pr", "list"]: print(json.dumps({json.dumps(prs)})); sys.exit(0)
+if a[:1] == ["api"]:
+    if "page=5" in a[1]:
+        print(json.dumps({json.dumps(ev_page5)}))
+    else:
+        print(json.dumps({json.dumps(ev_noise)}))
+    sys.exit(0)
+sys.exit(1)
+""")
+
+        rep = json.loads(run_cmd([str(JSTACK), "stats", "--weeks", "3", "--json"], cwd=self.repo, env=env).stdout)
+        hits_by_file = {h["file"] for item in rep["reworked_commits"] if item["commit"] == sha_cn for h in item["reworked_by"]}
+        self.assertEqual(hits_by_file, {"业务 模块/订单.py", "src/license_service.py", "src/query.sql"})
+        target_row = next(r for r in rep["rows"] if r["merged"] > 0)
+        self.assertEqual(target_row["first_pass"], "50% (1/2)")
+        self.assertEqual(target_row["needs_human"], "1 次（中位 1.0h）")

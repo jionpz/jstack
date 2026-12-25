@@ -44,7 +44,7 @@ jstack 把选定的 `pstack` 和 `matt`（`mattpocock/skills`）技能串成一�
 
 ## 怎么加减技能
 
-先明确“什么时候用它、和已有的重不重、做完的标志是什么”，写进 `jstack.json` 的 `pick` 和 `workflow`，再跑 `./jstack build` 与 `./jstack check`。维护者升级上游用 `./jstack upgrade [pstack|matt] [提交]`，每周一由 `upgrade.yml` 自动检查并开 PR（只开 PR，不自动合并）。
+先明确“什么时候用它、和已有的重不重、做完的标志是什么”，写进 `jstack.json` 的 `pick` 和 `workflow`，若改动了 `pick` 范围先跑 `./jstack upgrade <pstack|matt> <当前锁定提交>` 同步 `upstream/`，再跑 `./jstack build` 与 `./jstack check`。维护者升级上游最新提交用 `./jstack upgrade [pstack|matt]`，每周一由 `upgrade.yml` 自动检查并开 PR（只开 PR，不自动合并）。
 
 ## 怎么看效果
 

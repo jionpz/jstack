@@ -62,21 +62,29 @@ class UpgradeAndCheckGatesTests(unittest.TestCase):
         bf.write_text(orig_bf, encoding="utf-8")
         core.build_dist(ws)
 
-        # Gate 2: missing pick path & duplicate skill name
+        # Gate 2: missing pick path, unpicked extra residue, & duplicate picked skill name
         shutil.rmtree(ws / "upstream/matt/skills/productivity/handoff")
         dup = ws / "upstream/matt/skills/productivity/architect"
         dup.mkdir(parents=True)
         (dup / "SKILL.md").write_text("---\nname: architect\n---\n", encoding="utf-8")
+        extra_unpicked = ws / "upstream/matt/skills/productivity/unpicked-orphan"
+        extra_unpicked.mkdir(parents=True)
+        (extra_unpicked / "SKILL.md").write_text("---\nname: unpicked-orphan\n---\n", encoding="utf-8")
         cfg = json.loads((ws / "jstack.json").read_text(encoding="utf-8"))
+        orig_matt_picks = list(cfg["sources"]["matt"]["pick"])
+        cfg["sources"]["matt"]["pick"] = [*orig_matt_picks, "skills/productivity/architect"]
         cfg["sources"]["matt"]["tree"] = core.tree_hash(ws / "upstream/matt")
         (ws / "jstack.json").write_text(json.dumps(cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         rc, out = self._run_check_capture(ws)
         self.assertEqual(rc, 1)
         self.assertIn("检查 2", out)
         self.assertIn("skills/productivity/handoff", out)
+        self.assertIn("存在未在 pick 中列出的多余文件", out)
         self.assertIn("技能重名 'architect'", out)
         shutil.rmtree(dup)
+        shutil.rmtree(extra_unpicked)
         shutil.copytree(REPO / "upstream/matt/skills/productivity/handoff", ws / "upstream/matt/skills/productivity/handoff")
+        cfg["sources"]["matt"]["pick"] = orig_matt_picks
         cfg["sources"]["matt"]["tree"] = core.tree_hash(ws / "upstream/matt")
         (ws / "jstack.json").write_text(json.dumps(cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         core.build_dist(ws)

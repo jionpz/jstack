@@ -44,12 +44,14 @@ cmd_update() {
 		esac
 	fi
 
+	local is_git=""
 	local old_desc="unknown"
-	local old_ref="unknown"
+	local old_ref=""
 	local new_desc="unknown"
 	if git -C "${ROOT}" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+		is_git=1
 		old_desc=$(git -C "${ROOT}" describe --tags --always 2>/dev/null || git -C "${ROOT}" rev-parse --short HEAD)
-		old_ref=$(git -C "${ROOT}" symbolic-ref -q --short HEAD 2>/dev/null || git -C "${ROOT}" describe --tags --exact-match 2>/dev/null || git -C "${ROOT}" rev-parse --short HEAD)
+		old_ref=$(git -C "${ROOT}" describe --tags --exact-match 2>/dev/null || git -C "${ROOT}" rev-parse --short HEAD)
 
 		if [ -n "${target}" ]; then
 			if [ -n "$(git -C "${ROOT}" status --porcelain --untracked-files=no)" ]; then
@@ -63,11 +65,23 @@ cmd_update() {
 			if [ -n "$(git -C "${ROOT}" status --porcelain --untracked-files=no)" ]; then
 				say "- jstack 仓库存在未提交本地改动，跳过版本切换，按当前工作树更新宿主"
 			else
-				if ! git -C "${ROOT}" symbolic-ref -q HEAD >/dev/null 2>&1 && git -C "${ROOT}" show-ref --verify --quiet refs/heads/main; then
-					git -C "${ROOT}" checkout -q main
+				if git -C "${ROOT}" remote get-url origin >/dev/null 2>&1; then
+					git -C "${ROOT}" fetch -q --tags origin "+refs/heads/main:refs/remotes/origin/main" 2>/dev/null ||
+						git -C "${ROOT}" fetch -q --tags origin 2>/dev/null || true
 				fi
-				if git -C "${ROOT}" rev-parse --abbrev-ref --symbolic-full-name '@{u}' >/dev/null 2>&1; then
-					git -C "${ROOT}" fetch -q --tags origin 2>/dev/null || true
+				if git -C "${ROOT}" show-ref --verify --quiet refs/remotes/origin/main; then
+					if git -C "${ROOT}" show-ref --verify --quiet refs/heads/main; then
+						if [ "$(git -C "${ROOT}" symbolic-ref -q --short HEAD 2>/dev/null || true)" != "main" ]; then
+							git -C "${ROOT}" checkout -q main || die "无法切换到 main 分支"
+						fi
+						git -C "${ROOT}" merge --ff-only -q refs/remotes/origin/main || die "git pull --ff-only 失败"
+					else
+						git -C "${ROOT}" checkout -q -b main --track refs/remotes/origin/main ||
+							git -C "${ROOT}" checkout -q -B main refs/remotes/origin/main || die "无法检出 origin/main"
+					fi
+				elif ! git -C "${ROOT}" symbolic-ref -q HEAD >/dev/null 2>&1 && git -C "${ROOT}" show-ref --verify --quiet refs/heads/main; then
+					git -C "${ROOT}" checkout -q main
+				elif git -C "${ROOT}" rev-parse --abbrev-ref --symbolic-full-name '@{u}' >/dev/null 2>&1; then
 					git -C "${ROOT}" pull --ff-only -q || die "git pull --ff-only 失败"
 				fi
 			fi
@@ -76,7 +90,11 @@ cmd_update() {
 	fi
 
 	python3 -sEB "${ROOT}/scripts/personal-install.py" update
-	say "版本：${old_desc} -> ${new_desc}（退回命令：./jstack update ${old_ref}）"
+	if [ -n "${is_git}" ]; then
+		say "版本：${old_desc} -> ${new_desc}（退回命令：./jstack update ${old_ref}）"
+	else
+		say "已按 config.json 更新宿主（当前目录非 Git 仓库）"
+	fi
 }
 
 cmd_check() {

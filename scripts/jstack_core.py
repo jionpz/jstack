@@ -333,10 +333,69 @@ def _write_json(path: Path, obj: dict[str, Any]) -> None:
     atomic_write_text(path, json.dumps(obj, ensure_ascii=False, indent=2) + "\n")
 
 
+def copy_picked_source(up_dir: Path, picks: list[str], dst: Path, source_name: str) -> None:
+    if not picks:
+        raise CoreError(f"{source_name} 的 pick 不能为空")
+    if picks == ["*"]:
+        copy_clean_tree(up_dir, dst)
+        return
+    if dst.exists() or dst.is_symlink():
+        if dst.is_symlink() or dst.is_file():
+            dst.unlink()
+        else:
+            shutil.rmtree(dst)
+    dst.mkdir(parents=True, exist_ok=True)
+    for raw_p in picks:
+        p = raw_p.strip().strip("/")
+        if not p:
+            raise CoreError(f"{source_name} 的 pick 包含空路径")
+        sp = up_dir / p
+        if not sp.exists():
+            raise CoreError(f"{source_name} 的 pick 路径在 upstream/{source_name} 中不存在：{raw_p}（若刚新增该技能，请先运行 ./jstack upgrade {source_name} <锁定提交>）")
+        dp = dst / p
+        if sp.is_dir():
+            copy_clean_tree(sp, dp)
+        else:
+            dp.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(sp, dp)
+
+
+def _unexpected_unpicked_paths(up_dir: Path, picks: list[str]) -> list[str]:
+    if picks == ["*"] or not up_dir.is_dir():
+        return []
+    allowed_exact: set[str] = set()
+    allowed_prefixes: list[str] = []
+    for raw_p in picks:
+        p = raw_p.strip().strip("/")
+        if not p:
+            continue
+        sp = up_dir / p
+        if sp.is_dir():
+            allowed_prefixes.append(p + "/")
+        else:
+            allowed_exact.add(p)
+    extras: list[str] = []
+    for dp, dirs, files in os.walk(up_dir, followlinks=False):
+        dirs[:] = sorted(d for d in dirs if d not in IGNORED_DIRS)
+        cur = Path(dp)
+        for name in sorted(files):
+            if name in IGNORED_NAMES or name.endswith(".pyc"):
+                continue
+            rel = (cur / name).relative_to(up_dir).as_posix()
+            if rel in allowed_exact or any(rel.startswith(pref) for pref in allowed_prefixes):
+                continue
+            extras.append(rel)
+    return extras
+
+
 def compute_build_stamp(root: Path = ROOT) -> str:
-    j_bytes = (root / "jstack.json").read_bytes()
-    r_hash = tree_hash(root / "skills/route")
-    return hashlib.sha256(j_bytes).hexdigest() + ":" + r_hash
+    h = hashlib.sha256()
+    h.update(JSTACK_VERSION.encode("utf-8") + b"\0")
+    h.update(Path(__file__).read_bytes() + b"\0")
+    h.update((root / "jstack.json").read_bytes() + b"\0")
+    for sub in ("skills/route", "upstream/pstack", "upstream/matt"):
+        h.update(tree_hash(root / sub).encode("ascii") + b"\0")
+    return h.hexdigest()
 
 
 def build_dist(root: Path = ROOT, dist_root: Path | None = None) -> Path:
@@ -350,8 +409,11 @@ def build_dist(root: Path = ROOT, dist_root: Path | None = None) -> Path:
 
     pstack_ver = str(cfg["sources"]["pstack"]["version"])
     matt_ver = str(cfg["sources"]["matt"]["version"])
+    pstack_picks = list(cfg["sources"]["pstack"].get("pick") or ["*"])
+    matt_picks = list(cfg["sources"]["matt"].get("pick") or ["*"])
     matt_skills = matt_skill_relpaths(cfg)
-    pstack_claude_mf = json.loads((up_pstack / ".claude-plugin/plugin.json").read_text(encoding="utf-8"))
+    pstack_mf_path = up_pstack / ".claude-plugin/plugin.json"
+    pstack_claude_mf = json.loads(pstack_mf_path.read_text(encoding="utf-8")) if pstack_mf_path.is_file() else {"version": pstack_ver}
 
     out_root = dist_root if dist_root is not None else (root / "dist")
     tmp_parent = out_root.parent
@@ -363,8 +425,8 @@ def build_dist(root: Path = ROOT, dist_root: Path | None = None) -> Path:
             p_dst = hdir / "pstack"
             m_dst = hdir / "matt"
             j_dst = hdir / "jstack"
-            copy_clean_tree(up_pstack, p_dst)
-            copy_clean_tree(up_matt, m_dst)
+            copy_picked_source(up_pstack, pstack_picks, p_dst, "pstack")
+            copy_picked_source(up_matt, matt_picks, m_dst, "matt")
             copy_clean_tree(route_src, j_dst / "skills/route")
 
             agents_dir = p_dst / "agents"
@@ -377,6 +439,8 @@ def build_dist(root: Path = ROOT, dist_root: Path | None = None) -> Path:
 
             if h in ("claude-code", "codex", "omp"):
                 _write_json(hdir / ".claude-plugin/marketplace.json", _marketplace_manifest())
+                if not (p_dst / ".claude-plugin/plugin.json").is_file():
+                    _write_json(p_dst / ".claude-plugin/plugin.json", pstack_claude_mf)
                 _write_json(m_dst / ".claude-plugin/plugin.json", _claude_manifest_matt(matt_ver, matt_skills))
                 _write_json(j_dst / ".claude-plugin/plugin.json", _claude_manifest_jstack(JSTACK_VERSION))
             elif h == "cursor":
@@ -612,24 +676,32 @@ def cmd_check(root: Path = ROOT) -> int:
     else:
         ok("检查 1：upstream/pstack 与 upstream/matt 与 jstack.json tree 逐字节一致，且无 patches/")
 
-    # 2. pick paths exist in upstream & no duplicate skill names
+    # 2. pick paths exist in upstream, no unpicked residue in upstream, & no duplicate skill names
     pick_errs: list[str] = []
     skill_owners: dict[str, list[str]] = {"route": ["jstack:skills/route/SKILL.md"]}
     for name in ("pstack", "matt"):
         scfg = sources.get(name) or {}
         vdir = root / "upstream" / name
-        for p in scfg.get("pick") or []:
+        picks = list(scfg.get("pick") or [])
+        for p in picks:
             if p == "*":
                 if not any(vdir.iterdir()) if vdir.is_dir() else True:
                     pick_errs.append(f"{name} pick '*' 目录为空或不存在")
                 continue
             if not (vdir / p).exists():
-                pick_errs.append(f"{name} 的 pick 路径在 upstream/{name} 中不存在：{p}")
+                pick_errs.append(f"{name} 的 pick 路径在 upstream/{name} 中不存在：{p}（请运行 ./jstack upgrade {name} <锁定提交>）")
+        extras = _unexpected_unpicked_paths(vdir, picks)
+        if extras:
+            preview = ", ".join(extras[:5]) + (" ..." if len(extras) > 5 else "")
+            pick_errs.append(f"upstream/{name} 存在未在 pick 中列出的多余文件（共 {len(extras)} 个，如 {preview}；请运行 ./jstack upgrade {name} <锁定提交> 同步）")
         sroot = vdir / "skills"
         if sroot.is_dir():
             for sm in sorted(sroot.rglob("SKILL.md")):
+                rel_sm = sm.relative_to(vdir).as_posix()
+                if picks != ["*"] and not any(rel_sm == p or rel_sm.startswith(p.strip("/") + "/") for p in picks):
+                    continue
                 sname = sm.parent.name
-                skill_owners.setdefault(sname, []).append(f"{name}:{sm.relative_to(vdir).as_posix()}")
+                skill_owners.setdefault(sname, []).append(f"{name}:{rel_sm}")
     for sname, owners in sorted(skill_owners.items()):
         if len(owners) > 1:
             pick_errs.append(f"技能重名 {sname!r}：{', '.join(owners)}")
@@ -739,42 +811,65 @@ def cmd_check(root: Path = ROOT) -> int:
     else:
         ok("检查 7：各宿主对照表完整覆盖上游 claude-code.md 全部映射行")
 
-    # 8. dist/ skills & docs byte-identical to upstream/, agents/ body byte-identical
+    # 8. dist/ skills & docs byte-identical to picked upstream/, agents/ body byte-identical
     dist_dir = root / "dist"
-    if not dist_dir.is_dir():
-        build_dist(root, dist_dir)
+    stamp_file = dist_dir / ".build-stamp"
+    if not dist_dir.is_dir() or (
+        not pick_errs
+        and (not stamp_file.is_file() or stamp_file.read_text(encoding="utf-8").strip() != compute_build_stamp(root))
+    ):
+        try:
+            build_dist(root, dist_dir)
+        except CoreError as exc:
+            fail("检查 8（dist 构建）未通过：", [str(exc)])
+            dist_dir = root / ".nonexistent-dist"
     dist_errs: list[str] = []
-    up_agents: dict[str, str] = {}
-    up_agents_dir = root / "upstream/pstack/agents"
-    if up_agents_dir.is_dir():
-        for af in sorted(up_agents_dir.glob("*.md")):
-            _, body = split_frontmatter(af.read_text(encoding="utf-8"))
-            up_agents[af.name] = body
+    if dist_dir.is_dir():
+        with tempfile.TemporaryDirectory(prefix="jstack-chk8-") as td8:
+            exp_root = Path(td8)
+            exp_p = exp_root / "pstack"
+            exp_m = exp_root / "matt"
+            try:
+                copy_picked_source(root / "upstream/pstack", list((sources.get("pstack") or {}).get("pick") or ["*"]), exp_p, "pstack")
+                copy_picked_source(root / "upstream/matt", list((sources.get("matt") or {}).get("pick") or ["*"]), exp_m, "matt")
+            except CoreError as exc:
+                dist_errs.append(str(exc))
+            else:
+                up_agents: dict[str, str] = {}
+                up_agents_dir = exp_p / "agents"
+                if up_agents_dir.is_dir():
+                    for af in sorted(up_agents_dir.glob("*.md")):
+                        _, body = split_frontmatter(af.read_text(encoding="utf-8"))
+                        up_agents[af.name] = body
 
-    for h in DIST_HARNESSES:
-        hd = dist_dir / h
-        if not hd.is_dir():
-            dist_errs.append(f"dist 缺少宿主目录：dist/{h}")
-            continue
-        dist_errs.extend(compare_dirs_exact(root / "upstream/pstack/skills", hd / "pstack/skills", f"dist/{h}/pstack/skills"))
-        dist_errs.extend(compare_dirs_exact(root / "upstream/pstack/docs", hd / "pstack/docs", f"dist/{h}/pstack/docs"))
-        dist_errs.extend(compare_dirs_exact(root / "upstream/matt/skills", hd / "matt/skills", f"dist/{h}/matt/skills"))
-        da_dir = hd / "pstack/agents"
-        if not da_dir.is_dir():
-            dist_errs.append(f"dist/{h}/pstack/agents 目录缺失")
-        else:
-            got_names = sorted(p.name for p in da_dir.glob("*.md"))
-            if got_names != sorted(up_agents):
-                dist_errs.append(f"dist/{h}/pstack/agents 文件列表与上游不一致：{got_names} != {sorted(up_agents)}")
-            for aname, want_body in up_agents.items():
-                ap = da_dir / aname
-                if ap.is_file():
-                    _, got_body = split_frontmatter(ap.read_text(encoding="utf-8"))
-                    if got_body != want_body:
-                        dist_errs.append(f"dist/{h}/pstack/agents/{aname} 正文与上游不一致")
+                for h in DIST_HARNESSES:
+                    hd = dist_dir / h
+                    if not hd.is_dir():
+                        dist_errs.append(f"dist 缺少宿主目录：dist/{h}")
+                        continue
+                    if (exp_p / "skills").is_dir():
+                        dist_errs.extend(compare_dirs_exact(exp_p / "skills", hd / "pstack/skills", f"dist/{h}/pstack/skills"))
+                    if (exp_p / "docs").is_dir():
+                        dist_errs.extend(compare_dirs_exact(exp_p / "docs", hd / "pstack/docs", f"dist/{h}/pstack/docs"))
+                    if (exp_m / "skills").is_dir():
+                        dist_errs.extend(compare_dirs_exact(exp_m / "skills", hd / "matt/skills", f"dist/{h}/matt/skills"))
+                    da_dir = hd / "pstack/agents"
+                    if up_agents:
+                        if not da_dir.is_dir():
+                            dist_errs.append(f"dist/{h}/pstack/agents 目录缺失")
+                        else:
+                            got_names = sorted(p.name for p in da_dir.glob("*.md"))
+                            if got_names != sorted(up_agents):
+                                dist_errs.append(f"dist/{h}/pstack/agents 文件列表与上游不一致：{got_names} != {sorted(up_agents)}")
+                            for aname, want_body in up_agents.items():
+                                ap = da_dir / aname
+                                if ap.is_file():
+                                    _, got_body = split_frontmatter(ap.read_text(encoding="utf-8"))
+                                    if got_body != want_body:
+                                        dist_errs.append(f"dist/{h}/pstack/agents/{aname} 正文与上游不一致")
     if dist_errs:
         fail("检查 8（dist 与上游逐字节一致及 agents 正文一致）未通过：", dist_errs)
-    else:
+    elif dist_dir.is_dir():
         ok("检查 8：dist/ 各宿主 skills/、docs/ 与 upstream/ 逐字节一致，agents/ 正文一致")
 
     # 9. route <= 150 lines

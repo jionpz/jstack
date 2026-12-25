@@ -310,13 +310,18 @@ def sync_model_rule(harness: str, role_models: list[tuple[str, str]], receipt: d
 
     if target.is_symlink():
         print(f"! {target} 是符号链接，未覆盖；请自行核对模型配置。")
-        return None
+        return "user-owned"
 
     if target.exists():
         actual = target.read_bytes()
         actual_sha = sha256_bytes(actual)
         actual_text = actual.decode("utf-8", errors="replace")
-        is_jstack_owned = (recorded_sha and actual_sha == recorded_sha) or (recorded_sha is None and MODEL_RULE_MARKER in actual_text)
+        if recorded_sha == "user-owned":
+            is_jstack_owned = False
+        elif isinstance(recorded_sha, str) and len(recorded_sha) == 64:
+            is_jstack_owned = (actual_sha == recorded_sha)
+        else:
+            is_jstack_owned = (receipt is None and MODEL_RULE_MARKER in actual_text)
         if not is_jstack_owned:
             wanted_text = wanted.decode("utf-8")
             diff = "".join(difflib.unified_diff(
@@ -328,7 +333,7 @@ def sync_model_rule(harness: str, role_models: list[tuple[str, str]], receipt: d
             print(f"! {target} 已存在且非 jstack 独占写入，保留原文件不覆盖；差异如下：")
             if diff.strip():
                 print(diff.rstrip())
-            return None
+            return "user-owned"
         if actual == wanted:
             return wanted_sha
 
@@ -341,7 +346,7 @@ def remove_model_rule_if_owned(harness: str, receipt: dict[str, Any] | None) -> 
     if target is None or not target.exists() or target.is_symlink():
         return
     recorded_sha = (receipt or {}).get("model_rule_sha256")
-    if not recorded_sha:
+    if not isinstance(recorded_sha, str) or len(recorded_sha) != 64:
         return
     if sha256_bytes(target.read_bytes()) == recorded_sha:
         target.unlink()
@@ -874,13 +879,25 @@ def opencode_uninstall() -> None:
 
 # ---- Generic Self-Contained Export (<dest>/route/ + <dest>/route/upstream/{pstack,matt}) ----
 def resolve_generic_dest(dest_override: str | None, user_cfg: dict[str, Any] | None) -> Path:
-    if dest_override:
+    if dest_override is not None:
+        if not dest_override.strip():
+            raise InstallError("--dest 目录路径不能为空", code=2)
         return Path(dest_override).expanduser().resolve(strict=False)
     if user_cfg:
         g = (user_cfg.get("harnesses") or {}).get("generic")
         if isinstance(g, dict) and isinstance(g.get("dest"), str) and g["dest"].strip():
             return Path(g["dest"]).expanduser().resolve(strict=False)
     raise InstallError("generic 宿主需要通过 --dest <目录> 指定导出目标目录", code=2)
+
+
+def _check_generic_upstream_clean(upstream_base: Path, label_h: str) -> None:
+    if not upstream_base.exists() and not upstream_base.is_symlink():
+        return
+    if upstream_base.is_symlink() or not upstream_base.is_dir():
+        raise InstallError(f"{label_h} route/upstream 不是普通目录，拒绝覆盖或删除：{upstream_base}")
+    extras = sorted(p.name for p in upstream_base.iterdir() if p.name not in ("pstack", "matt") and p.name not in IGNORED_NAMES)
+    if extras:
+        raise InstallError(f"{label_h} route/upstream 下存在用户额外文件或目录（{', '.join(extras)}），停止操作：{upstream_base}")
 
 
 def generic_sync(
@@ -900,13 +917,16 @@ def generic_sync(
     pstack_target = upstream_base / "pstack"
     matt_target = upstream_base / "matt"
 
-    pstack_sdir = ROOT / "upstream/pstack"
-    matt_sdir = ROOT / "upstream/matt"
+    # Use picked dist/cursor/pstack minus .cursor-plugin? Even cleaner: dist/claude-code/pstack keeps untouched upstream agents/ & respects pick, and dist/generic/matt respects pick without extra manifest!
+    pstack_sdir = ROOT / "dist/claude-code/pstack"
+    matt_sdir = dist_plugin_dir("generic", "matt")
     route_sdir = dist_plugin_dir("generic", "jstack") / "skills/route"
 
     p_receipt = load_receipt(receipts_dir / "pstack.json")
     m_receipt = load_receipt(receipts_dir / "matt.json")
     r_receipt = load_receipt(receipts_dir / "jstack.json")
+
+    _check_generic_upstream_clean(upstream_base, label_h)
 
     ok_r, errs_r = check_target_ownership(route_target, r_receipt, route_sdir, f"{label_h} jstack", ignore_names={"upstream"})
     if not ok_r:
@@ -982,24 +1002,28 @@ def generic_uninstall(dest_dir: Path) -> None:
 
     receipts_dir = dest_dir / ".jstack-receipts"
     route_target = dest_dir / "route"
-    pstack_target = route_target / "upstream/pstack"
-    matt_target = route_target / "upstream/matt"
+    upstream_base = route_target / "upstream"
+    pstack_target = upstream_base / "pstack"
+    matt_target = upstream_base / "matt"
 
     p_receipt = load_receipt(receipts_dir / "pstack.json")
     m_receipt = load_receipt(receipts_dir / "matt.json")
     r_receipt = load_receipt(receipts_dir / "jstack.json")
 
+    _check_generic_upstream_clean(upstream_base, label_h)
     if route_target.exists() or route_target.is_symlink():
         r_fb = dist_plugin_dir("generic", "jstack") / "skills/route"
         ok, errs = check_target_ownership(route_target, r_receipt, r_fb if r_fb.is_dir() else None, f"{label_h} jstack", ignore_names={"upstream"})
         if not ok:
             raise InstallError("；".join(errs))
     if matt_target.exists() or matt_target.is_symlink():
-        ok, errs = check_target_ownership(matt_target, m_receipt, ROOT / "upstream/matt", f"{label_h} matt")
+        m_fb = dist_plugin_dir("generic", "matt")
+        ok, errs = check_target_ownership(matt_target, m_receipt, m_fb if m_fb.is_dir() else (ROOT / "upstream/matt"), f"{label_h} matt")
         if not ok:
             raise InstallError("；".join(errs))
     if pstack_target.exists() or pstack_target.is_symlink():
-        ok, errs = check_target_ownership(pstack_target, p_receipt, ROOT / "upstream/pstack", f"{label_h} pstack", ignore_node_modules=True)
+        p_fb = ROOT / "dist/claude-code/pstack"
+        ok, errs = check_target_ownership(pstack_target, p_receipt, p_fb if p_fb.is_dir() else (ROOT / "upstream/pstack"), f"{label_h} pstack", ignore_node_modules=True)
         if not ok:
             raise InstallError("；".join(errs))
 
@@ -1945,8 +1969,11 @@ def parse_args(argv: list[str]) -> tuple[str, str | None, str | None]:
         raise InstallError(f"{action} 需要显式指定 --harness\n{USAGE}", code=2)
     if harness not in SUPPORTED_HARNESSES:
         raise InstallError(f"不支持的宿主：{harness}（可选：{', '.join(SUPPORTED_HARNESSES)}）", code=1)
-    if dest is not None and harness != "generic":
-        raise InstallError(f"--dest 仅用于 --harness generic（当前宿主为 {harness}）", code=2)
+    if dest is not None:
+        if harness != "generic":
+            raise InstallError(f"--dest 仅用于 --harness generic（当前宿主为 {harness}）", code=2)
+        if not dest.strip():
+            raise InstallError("--dest 目录路径不能为空", code=2)
     return action, harness, dest
 
 
@@ -1955,7 +1982,7 @@ def main(argv: list[str] | None = None) -> int:
         action, harness, dest = parse_args(sys.argv[1:] if argv is None else argv)
         if action == "install":
             assert harness is not None
-            # Pre-validate CLI / version requirements BEFORE touching config.json!
+            # Pre-validate CLI / version requirements BEFORE touching config.json or disk!
             if harness == "opencode":
                 verify_opencode_v2()
             elif harness == "pi" and not shutil.which("pi"):
@@ -1967,12 +1994,11 @@ def main(argv: list[str] | None = None) -> int:
             elif harness == "codex" and not shutil.which("codex"):
                 raise InstallError("需要 Codex CLI（codex）")
 
-            existing_cfg = load_or_init_user_config(create_if_missing=False)
+            user_cfg = load_or_init_user_config(create_if_missing=False)
             resolved_dest: Path | None = None
             if harness == "generic":
-                resolved_dest = resolve_generic_dest(dest, existing_cfg)
+                resolved_dest = resolve_generic_dest(dest, user_cfg)
 
-            user_cfg = load_or_init_user_config(create_if_missing=True)
             harnesses_map = user_cfg.setdefault("harnesses", {})
             entry = harnesses_map.get(harness)
             if entry is None:
@@ -1982,10 +2008,10 @@ def main(argv: list[str] | None = None) -> int:
                 raise InstallError(f"config.json 中 harnesses.{harness} 必须是对象")
             if harness == "generic" and resolved_dest is not None:
                 entry["dest"] = str(resolved_dest)
-            save_user_config(user_cfg)
 
             repo_cfg = ensure_dist_ready()
             fresh = sync_harness(harness, repo_cfg, user_cfg, dest_override=dest)
+            save_user_config(user_cfg)
             if fresh:
                 print(INSTALL_HINT)
             return 0

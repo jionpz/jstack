@@ -26,10 +26,17 @@ USAGE = """用法：
 FIX_SUBJECT_RE = re.compile(r"^(?:(?:hot)?fix(?:\([^)]*\))?[!:]?(?:\s|$)|修复)", re.I)
 HUNK_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 PORCELAIN_SHA_RE = re.compile(r"^([0-9a-f]{40}) \d+ \d+")
-REVIEW_LINE_RE = re.compile(r"^[ \t>*#-]*复核[：:]\s*(.+?)\s*$", re.M)
+REVIEW_LINE_RE = re.compile(r"^[ \t>*#`-]*\*{0,2}复核\*{0,2}`*[：:]\s*(.+?)[`*\s]*$", re.M)
 ROUNDS_RE = re.compile(r"(\d+)\s*轮")
-PASS_VERDICT_RE = re.compile(r"\bPASS(?:\+NOTES)?\b")
 PR_NUM_SUBJECT_RE = re.compile(r"\(#(\d+)\)\s*$")
+ROOT_DOC_STEMS = {"license", "copying", "changelog", "changes", "notice", "authors"}
+
+
+def _extract_review_verdict(rval: str) -> str:
+    segs = [s.strip().strip("`* ") for s in re.split(r"[，,]", rval) if s.strip()]
+    if len(segs) >= 2:
+        return segs[1].upper()
+    return ""
 
 
 def is_excluded_non_code_path(rel_path: str) -> bool:
@@ -38,9 +45,13 @@ def is_excluded_non_code_path(rel_path: str) -> bool:
     low = p.lower()
     parts = [seg for seg in low.split("/") if seg]
     name = parts[-1] if parts else low
+    stem = name.rsplit(".", 1)[0] if "." in name else name
+    ext = ("." + name.rsplit(".", 1)[1]) if "." in name else ""
 
     # Docs
-    if low.endswith((".md", ".mdx", ".rst", ".txt", ".adoc")) or name.startswith(("license", "changelog", "notice", "authors")):
+    if low.endswith((".md", ".mdx", ".rst", ".txt", ".adoc")):
+        return True
+    if stem in ROOT_DOC_STEMS and ext in ("", ".md", ".txt", ".rst", ".adoc"):
         return True
     if any(seg in ("docs", "doc") for seg in parts[:-1]):
         return True
@@ -75,7 +86,7 @@ def is_excluded_non_code_path(rel_path: str) -> bool:
 
 
 def _run_git(cwd: Path, args: list[str]) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True, check=False)
+    return subprocess.run(["git", "-C", str(cwd), "-c", "core.quotePath=false", *args], capture_output=True, text=True, check=False)
 
 
 def _detect_default_ref(cwd: Path) -> str:
@@ -117,29 +128,35 @@ def compute_rework_map(
             continue
         if _run_git(cwd, ["rev-parse", "--verify", "-q", f"{f_sha}^1"]).returncode != 0:
             continue
-        diff_proc = _run_git(cwd, ["diff", "-U0", "-M", f"{f_sha}^1", f_sha])
+        diff_proc = _run_git(cwd, ["diff", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/", "-U0", "-M", f"{f_sha}^1", f_sha])
         if diff_proc.returncode != 0:
             continue
 
         file_ranges: dict[str, list[tuple[int, int]]] = {}
         cur_old_file: str | None = None
+        in_hunk = False
         for ln in diff_proc.stdout.splitlines():
             if ln.startswith("diff --git "):
                 cur_old_file = None
-            elif ln.startswith("--- "):
+                in_hunk = False
+            elif not in_hunk and ln.startswith("--- "):
                 raw_old = ln[4:].strip()
+                if raw_old.startswith('"') and raw_old.endswith('"'):
+                    raw_old = raw_old[1:-1]
                 if raw_old == "/dev/null":
                     cur_old_file = None
                 else:
                     old_rel = raw_old[2:] if raw_old.startswith("a/") else raw_old
                     cur_old_file = None if is_excluded_non_code_path(old_rel) else old_rel
-            elif cur_old_file is not None and ln.startswith("@@ "):
-                m = HUNK_RE.match(ln)
-                if m:
-                    start = int(m.group(1))
-                    count = int(m.group(2)) if m.group(2) is not None else 1
-                    if count > 0:
-                        file_ranges.setdefault(cur_old_file, []).append((start, count))
+            elif ln.startswith("@@ "):
+                in_hunk = True
+                if cur_old_file is not None:
+                    m = HUNK_RE.match(ln)
+                    if m:
+                        start = int(m.group(1))
+                        count = int(m.group(2)) if m.group(2) is not None else 1
+                        if count > 0:
+                            file_ranges.setdefault(cur_old_file, []).append((start, count))
 
         for old_rel, ranges in file_ranges.items():
             l_args: list[str] = []
@@ -204,7 +221,7 @@ def _collect_gh_prs_and_needs_human(cwd: Path, nwo: str, since_ts: int, now_ts: 
     nh_events: list[tuple[int, float | None]] = []
     by_issue: dict[int, list[tuple[int, str]]] = {}
     try:
-        for page in range(1, 5):
+        for page in range(1, 31):
             ev_proc = subprocess.run(
                 ["gh", "api", f"repos/{nwo}/issues/events?per_page=100&page={page}"],
                 cwd=cwd, capture_output=True, text=True, timeout=20, check=False,
@@ -233,7 +250,7 @@ def _collect_gh_prs_and_needs_human(cwd: Path, nwo: str, since_ts: int, now_ts: 
                         by_issue.setdefault(inum, []).append((ts, ev_type))
                 elif ev_type == "closed":
                     by_issue.setdefault(inum, []).append((ts, "closed"))
-            if oldest_on_page < since_ts:
+            if oldest_on_page < since_ts or len(items) < 100:
                 break
     except (OSError, subprocess.SubprocessError, ValueError):
         pass
@@ -361,7 +378,7 @@ def compute_stats(cwd: Path, weeks: int = 8) -> dict[str, Any]:
                         rds = int(rd_m.group(1))
                         reviewed_pr_n += 1
                         rounds_list.append(rds)
-                        if rds == 1 and PASS_VERDICT_RE.search(rval):
+                        if rds == 1 and _extract_review_verdict(rval) in ("PASS", "PASS+NOTES"):
                             first_pass_n += 1
             else:
                 ctrl_total += 1

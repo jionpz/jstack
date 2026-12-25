@@ -470,11 +470,18 @@ class PersonalInstallV6Tests(unittest.TestCase):
         run_cmd(["git", "commit", "-qm", "release v6.0.0-b"], cwd=origin)
         run_cmd(["git", "tag", "v6.0.0-b"], cwd=origin)
 
-        # `./jstack update` pulls v6.0.0-b and updates installed files.
+        # `./jstack update` pulls v6.0.0-b and prints a concrete immutable rollback ref (v6.0.0-a, never `main`).
         up_latest = run_cmd([str(clone / "jstack"), "update"], env=live_env)
         self.assertEqual(up_latest.returncode, 0, up_latest.stdout + up_latest.stderr)
         self.assertIn("<!-- v6.0.0-b marker -->", (cur_local / "jstack/skills/route/SKILL.md").read_text(encoding="utf-8"))
-        self.assertIn("退回命令：./jstack update", up_latest.stdout)
+        self.assertIn("退回命令：./jstack update v6.0.0-a", up_latest.stdout)
+
+        # Tag-cloned checkout (`git clone -b v6.0.0-a`, no local `main` branch) also advances to latest `main` on `./jstack update`.
+        tag_clone = self.iso.base / "jstack-tag-clone"
+        run_cmd(["git", "clone", "-q", "-b", "v6.0.0-a", str(origin), str(tag_clone)])
+        up_tag = run_cmd([str(tag_clone / "jstack"), "update"], env=live_env)
+        self.assertEqual(up_tag.returncode, 0, up_tag.stdout + up_tag.stderr)
+        self.assertEqual(run_cmd(["git", "describe", "--tags"], cwd=tag_clone).stdout.strip(), "v6.0.0-b")
 
         # `./jstack update v6.0.0-a` rolls back byte-for-byte to snap_a.
         rb = run_cmd([str(clone / "jstack"), "update", "v6.0.0-a"], env=live_env)
@@ -491,6 +498,16 @@ class PersonalInstallV6Tests(unittest.TestCase):
         self.assertEqual(back.returncode, 0, back.stdout + back.stderr)
         self.assertIn("<!-- v6.0.0-b marker -->", (cur_local / "jstack/skills/route/SKILL.md").read_text(encoding="utf-8"))
 
+        # Bumping JSTACK_VERSION alone invalidates .build-stamp so `./jstack update` upgrades manifests cleanly.
+        core_py = origin / "scripts/jstack_core.py"
+        core_py.write_text(core_py.read_text(encoding="utf-8").replace('JSTACK_VERSION = "6.0.0"', 'JSTACK_VERSION = "6.0.1"'), encoding="utf-8")
+        run_cmd(["git", "add", "-A"], cwd=origin)
+        run_cmd(["git", "commit", "-qm", "release v6.0.1"], cwd=origin)
+        up_v601 = run_cmd([str(clone / "jstack"), "update"], env=live_env)
+        self.assertEqual(up_v601.returncode, 0, up_v601.stdout + up_v601.stderr)
+        cur_mf = json.loads((cur_local / "jstack/.cursor-plugin/plugin.json").read_text(encoding="utf-8"))
+        self.assertEqual(cur_mf["version"], "6.0.1")
+
     def test_user_owned_model_rules_and_modified_installed_files_are_protected(self) -> None:
         user_rule = self.iso.home / ".claude/rules/pstack-models.md"
         user_rule.parent.mkdir(parents=True, exist_ok=True)
@@ -505,6 +522,33 @@ class PersonalInstallV6Tests(unittest.TestCase):
         u = run_cmd([str(JSTACK), "uninstall", "--harness", "claude-code"], env=self.env)
         self.assertEqual(u.returncode, 0, u.stderr)
         self.assertEqual(user_rule.read_text(encoding="utf-8"), "# user custom models\nbug-fix: opus low\n")
+
+        # User hand-editing a jstack-generated pstack-models.mdc survives 2+ consecutive `jstack update` runs.
+        run_cmd([str(JSTACK), "install", "--harness", "cursor"], env=self.env)
+        cur_rule = self.iso.home / ".cursor/rules/pstack-models.mdc"
+        edited_rule = cur_rule.read_text(encoding="utf-8").replace("bug-fix: inherit-parent", "bug-fix: user-custom-model high")
+        cur_rule.write_text(edited_rule, encoding="utf-8")
+        for _ in range(2):
+            up_r = run_cmd([str(JSTACK), "update"], env=self.env)
+            self.assertEqual(up_r.returncode, 0, up_r.stderr)
+        self.assertIn("bug-fix: user-custom-model high", cur_rule.read_text(encoding="utf-8"))
+        run_cmd([str(JSTACK), "uninstall", "--harness", "cursor"], env=self.env)
+        self.assertTrue(cur_rule.is_file())
+
+        # Failed install does not create/pollute config.json; generic protects extra user files under route/upstream/.
+        fresh_cfg = self.iso.base / "clean-cfg.json"
+        (self.iso.home / ".cursor/plugins/local/flow").mkdir(parents=True, exist_ok=True)
+        bad_inst = run_cmd([str(JSTACK), "install", "--harness", "cursor"], env={**self.env, "JSTACK_CONFIG": str(fresh_cfg)})
+        self.assertNotEqual(bad_inst.returncode, 0)
+        self.assertFalse(fresh_cfg.exists())
+        shutil.rmtree(self.iso.home / ".cursor/plugins/local/flow")
+
+        g_exp = self.iso.base / "gen-safe"
+        run_cmd([str(JSTACK), "install", "--harness", "generic", "--dest", str(g_exp)], env=self.env)
+        (g_exp / "route/upstream/USER_NOTES.md").write_text("keep me\n", encoding="utf-8")
+        bad_gu = run_cmd([str(JSTACK), "uninstall", "--harness", "generic"], env=self.env)
+        self.assertNotEqual(bad_gu.returncode, 0)
+        self.assertTrue((g_exp / "route/upstream/USER_NOTES.md").is_file())
 
         # Hand-modifying an installed file blocks overwrite and uninstall.
         run_cmd([str(JSTACK), "install", "--harness", "opencode"], env=self.env)
@@ -523,6 +567,9 @@ class PersonalInstallV6Tests(unittest.TestCase):
             ["uninstall", "--harness", "cursor", "--plugins", "pstack"],
             ["install", "--harness", "cursor", "--dest", "/tmp/x"],
             ["install", "--harness", "generic"],
+            ["install", "--harness", "generic", "--dest="],
+            ["uninstall", "--harness", "generic", "--dest="],
+            ["doctor", "--harness", "generic", "--dest="],
             ["doctor", "--repo", str(REPO)],
         ):
             res = run_cmd([str(JSTACK), *bad], env=self.env)

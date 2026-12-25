@@ -108,6 +108,7 @@ smoke_claude_code() {
 	local repo="${dir}/repo"
 	local -x HOME="${dir}/home"
 	local -x XDG_CONFIG_HOME="${HOME}/.config"
+	local -x JSTACK_CONFIG="${XDG_CONFIG_HOME}/jstack/config.json"
 	local -x CLAUDE_CONFIG_DIR="${HOME}/.claude"
 	mkdir -p "${dir}" "${CLAUDE_CONFIG_DIR}"
 	printf '{"model":"sonnet"}\n' >"${CLAUDE_CONFIG_DIR}/settings.json"
@@ -125,6 +126,7 @@ smoke_codex() {
 	local repo="${dir}/repo"
 	local -x HOME="${dir}/home"
 	local -x XDG_CONFIG_HOME="${HOME}/.config"
+	local -x JSTACK_CONFIG="${XDG_CONFIG_HOME}/jstack/config.json"
 	local -x CODEX_HOME="${HOME}/.codex"
 	mkdir -p "${dir}" "${CODEX_HOME}"
 	_smoke_make_clean_repo "${repo}" || return 1
@@ -145,6 +147,7 @@ smoke_pi() {
 	local repo="${dir}/repo"
 	local -x HOME="${dir}/home"
 	local -x XDG_CONFIG_HOME="${HOME}/.config"
+	local -x JSTACK_CONFIG="${XDG_CONFIG_HOME}/jstack/config.json"
 	local -x PI_CODING_AGENT_DIR="${HOME}/.pi/agent"
 	local -x PI_AGENT_DIR="${PI_CODING_AGENT_DIR}"
 	mkdir -p "${dir}" "${PI_CODING_AGENT_DIR}"
@@ -163,6 +166,7 @@ smoke_omp() {
 	local repo="${dir}/repo"
 	local -x HOME="${dir}/home"
 	local -x XDG_CONFIG_HOME="${HOME}/.config"
+	local -x JSTACK_CONFIG="${XDG_CONFIG_HOME}/jstack/config.json"
 	local -x OMP_PLUGINS_DIR="${HOME}/.omp/plugins"
 	mkdir -p "${dir}" "${OMP_PLUGINS_DIR}"
 	_smoke_make_clean_repo "${repo}" || return 1
@@ -176,6 +180,7 @@ smoke_cursor() {
 	local repo="${dir}/repo"
 	local -x HOME="${dir}/home"
 	local -x XDG_CONFIG_HOME="${HOME}/.config"
+	local -x JSTACK_CONFIG="${XDG_CONFIG_HOME}/jstack/config.json"
 	local -x CURSOR_HOME="${HOME}/.cursor"
 	local -x CURSOR_PLUGINS_DIR="${CURSOR_HOME}/plugins"
 	local loader=/Applications/Cursor.app/Contents/Resources/app/molten/dist/engine/plugins-loader.cjs
@@ -208,7 +213,9 @@ smoke_opencode() {
 	local repo="${dir}/repo"
 	local -x HOME="${dir}/home"
 	local -x XDG_CONFIG_HOME="${HOME}/.config"
+	local -x JSTACK_CONFIG="${XDG_CONFIG_HOME}/jstack/config.json"
 	local oc_dir="${XDG_CONFIG_HOME}/opencode"
+	local -x OPENCODE_CONFIG_DIR="${oc_dir}"
 	local skills_dir="${oc_dir}/skills"
 	mkdir -p "${dir}" "${skills_dir}/user-own-skill"
 	printf '# user skill\n' >"${skills_dir}/user-own-skill/SKILL.md"
@@ -235,6 +242,7 @@ smoke_generic() {
 	local moved_dir="${dir}/relocated-skills"
 	local -x HOME="${dir}/home"
 	local -x XDG_CONFIG_HOME="${HOME}/.config"
+	local -x JSTACK_CONFIG="${XDG_CONFIG_HOME}/jstack/config.json"
 	mkdir -p "${dir}" "${export_dir}/custom-skill" "${moved_dir}"
 	printf '# custom\n' >"${export_dir}/custom-skill/SKILL.md"
 	_smoke_make_clean_repo "${repo}" || return 1

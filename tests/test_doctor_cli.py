@@ -63,3 +63,14 @@ class DoctorV6Tests(unittest.TestCase):
         self.assertEqual(rc_sym.returncode, 1)
         sym_codes = {d["code"] for d in json.loads(rc_sym.stdout)["diagnostics"]}
         self.assertIn("PLUGIN_BROKEN", sym_codes)
+
+        # All 3 plugins disk_readable (e.g. missing .cursor-plugin/plugin.json) -> exit 1, ok=False, PLUGIN_INACTIVE.
+        (self.iso.home / ".cursor/plugins/local/matt").unlink()
+        shutil.copytree(REPO / "dist/cursor/matt", self.iso.home / ".cursor/plugins/local/matt")
+        for p in ("pstack", "matt", "jstack"):
+            (self.iso.home / f".cursor/plugins/local/{p}/.cursor-plugin/plugin.json").unlink()
+        rc_inact = run_cmd([str(JSTACK), "doctor", "--harness", "cursor", "--json"], env=self.env)
+        self.assertEqual(rc_inact.returncode, 1)
+        rep_inact = json.loads(rc_inact.stdout)
+        self.assertFalse(rep_inact["ok"])
+        self.assertIn("PLUGIN_INACTIVE", {d["code"] for d in rep_inact["diagnostics"]})
