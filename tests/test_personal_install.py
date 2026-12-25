@@ -125,8 +125,11 @@ import json, os, shutil, sys
 from pathlib import Path
 
 pdir = Path(os.environ["OMP_PLUGINS_DIR"])
-mp_p = pdir / "marketplaces.json"
-inst_p = pdir / "installed.json"
+mp_p = pdir.parent / "marketplaces.json"
+mp_cache_dir = pdir / "cache/marketplaces/jstack"
+inst_p = pdir / "installed_plugins.json"
+lock_p = pdir / "omp-plugins.lock.json"
+nm_dir = pdir / "node_modules"
 args = sys.argv[1:]
 
 def load(p, default):
@@ -137,16 +140,22 @@ def save(p, obj):
     p.write_text(json.dumps(obj, indent=2) + "\\n")
 
 if args[:3] == ["plugin", "marketplace", "list"]:
-    for m in load(mp_p, []):
-        print(f"  {{m['name']}}  {{m['source']}}")
+    mps = load(mp_p, {{"version": 1, "marketplaces": []}}).get("marketplaces", [])
+    for m in mps:
+        print(f"  {{m['name']}}  {{m['sourceUri']}}")
     sys.exit(0)
 if args[:3] == ["plugin", "marketplace", "add"]:
-    mps = [m for m in load(mp_p, []) if m["name"] != "jstack"]
-    mps.append({{"name": "jstack", "source": args[3]}})
-    save(mp_p, mps)
+    mps = [m for m in load(mp_p, {{"version": 1, "marketplaces": []}}).get("marketplaces", []) if m["name"] != "jstack"]
+    mps.append({{"name": "jstack", "sourceType": "local", "sourceUri": args[3]}})
+    save(mp_p, {{"version": 1, "marketplaces": mps}})
+    mp_cache_dir.mkdir(parents=True, exist_ok=True)
+    (mp_cache_dir / "marketplace.json").write_text('{{"name":"jstack"}}\\n')
     sys.exit(0)
 if args[:3] == ["plugin", "marketplace", "remove"]:
-    save(mp_p, [m for m in load(mp_p, []) if m["name"] != args[3]])
+    mps = [m for m in load(mp_p, {{"version": 1, "marketplaces": []}}).get("marketplaces", []) if m["name"] != args[3]]
+    save(mp_p, {{"version": 1, "marketplaces": mps}})
+    if args[3] == "jstack" and mp_cache_dir.is_dir():
+        shutil.rmtree(mp_cache_dir)
     sys.exit(0)
 if args[:2] == ["plugin", "list"]:
     print(json.dumps({{"npm": [], "marketplace": load(inst_p, [])}}))
@@ -154,7 +163,8 @@ if args[:2] == ["plugin", "list"]:
 if args[:2] == ["plugin", "install"]:
     pid = args[2]
     name = pid.split("@", 1)[0]
-    src_root = Path(load(mp_p, [])[0]["source"])
+    mps = load(mp_p, {{"version": 1, "marketplaces": []}}).get("marketplaces", [])
+    src_root = Path(mps[0]["sourceUri"])
     src = src_root / name
     ver = json.loads((src / ".claude-plugin/plugin.json").read_text())["version"]
     dst = pdir / "cache/plugins" / f"jstack___{{name}}___{{ver}}"
@@ -162,12 +172,27 @@ if args[:2] == ["plugin", "install"]:
         shutil.rmtree(dst)
     dst.parent.mkdir(parents=True, exist_ok=True)
     shutil.copytree(src, dst)
+    nm_dir.mkdir(parents=True, exist_ok=True)
+    lnk = nm_dir / name
+    if lnk.exists() or lnk.is_symlink():
+        lnk.unlink()
+    lnk.symlink_to(dst)
+    lock = load(lock_p, {{"plugins": {{}}, "settings": {{}}}})
+    lock.setdefault("plugins", {{}})[name] = {{"version": ver, "enabledFeatures": None, "enabled": True}}
+    save(lock_p, lock)
     inst = [x for x in load(inst_p, []) if x["id"] != pid]
     inst.append({{"id": pid, "scope": "user", "entries": [{{"scope": "user", "installPath": str(dst), "version": ver}}]}})
     save(inst_p, inst)
     sys.exit(0)
+if args[:2] in (["plugin", "enable"], ["plugin", "disable"]):
+    name = args[2].split("@", 1)[0]
+    lock = load(lock_p, {{"plugins": {{}}, "settings": {{}}}})
+    lock.setdefault("plugins", {{}}).setdefault(name, {{}})["enabled"] = (args[1] == "enable")
+    save(lock_p, lock)
+    sys.exit(0)
 if args[:2] == ["plugin", "uninstall"]:
     pid = args[2]
+    name = pid.split("@", 1)[0]
     keep = []
     for x in load(inst_p, []):
         if x["id"] == pid:
@@ -178,6 +203,12 @@ if args[:2] == ["plugin", "uninstall"]:
         else:
             keep.append(x)
     save(inst_p, keep)
+    lnk = nm_dir / name
+    if lnk.exists() or lnk.is_symlink():
+        lnk.unlink()
+    lock = load(lock_p, {{"plugins": {{}}, "settings": {{}}}})
+    lock.get("plugins", {{}}).pop(name, None)
+    save(lock_p, lock)
     sys.exit(0)
 sys.exit(2)
 """
@@ -803,6 +834,26 @@ sys.exit(2)
             u_clean = run_cmd([str(JSTACK), "uninstall", "--harness", "pi"], env=self.env)
             self.assertEqual(u_clean.returncode, 0, u_clean.stdout + u_clean.stderr)
 
+        # Corrupting `settings.json` mid-`pi install` must not crash rollback, AND fresh install without pre-existing `settings.json` leaves no empty `settings.json`!
+        (pi_dir / "settings.json").unlink()
+        if counter_f.exists():
+            counter_f.unlink()
+        bad_fresh = run_cmd([str(JSTACK), "install", "--harness", "pi"], env={**self.env, "FAIL_PI_AT": "2"})
+        self.assertNotEqual(bad_fresh.returncode, 0)
+        self.assertFalse((pi_dir / "settings.json").exists(), "fresh failed pi install leaked newly created settings.json")
+        self.assertFalse((pi_dir / "jstack").exists())
+
+        (pi_dir / "settings.json").write_text('{"defaultThinkingLevel": "high"}\n', encoding="utf-8")
+        orig_pi_shim = (self.iso.bin_dir / "pi").read_text(encoding="utf-8")
+        self.iso.write_shim("pi", "#!/bin/sh\nprintf '{\"defaultThinkingLevel\":\"high\",\"packages\":[' >\"$PI_CODING_AGENT_DIR/settings.json\"\nexit 42\n")
+        bad_corrupt = run_cmd([str(JSTACK), "install", "--harness", "pi"], env=self.env)
+        self.assertNotEqual(bad_corrupt.returncode, 0)
+        self.assertNotIn("无法读取 JSON 文件", bad_corrupt.stderr)
+        self.assertEqual(json.loads((pi_dir / "settings.json").read_text(encoding="utf-8")), {"defaultThinkingLevel": "high"})
+        self.assertFalse((pi_dir / "jstack").exists())
+        self.assertFalse((pi_dir / "agents/poteto-agent.md").exists())
+        self.iso.write_shim("pi", orig_pi_shim)
+
     def test_multi_harness_update_preflight_runtime_rollback_and_remote_fetch_warning(self) -> None:
         origin = self.iso.base / "upd-origin"
         origin.mkdir(parents=True)
@@ -839,10 +890,13 @@ sys.exit(2)
         live_env = {**self.env, "JSTACK_NO_PULL": "0"}
         gen_dest = self.iso.base / "upd-generic"
 
-        # Install generic first, cursor second, codex third (so generic mutates before cursor/codex in config order!).
+        # Install generic first, omp second, cursor third, codex fourth (so generic & omp mutate before codex fails!).
         self.assertEqual(run_cmd([str(clone / "jstack"), "install", "--harness", "generic", "--dest", str(gen_dest)], env=live_env).returncode, 0)
+        self.assertEqual(run_cmd([str(clone / "jstack"), "install", "--harness", "omp"], env=live_env).returncode, 0)
         self.assertEqual(run_cmd([str(clone / "jstack"), "install", "--harness", "cursor"], env=live_env).returncode, 0)
         self.assertEqual(run_cmd([str(clone / "jstack"), "install", "--harness", "codex"], env=live_env).returncode, 0)
+        omp_pdir = Path(self.env["OMP_PLUGINS_DIR"])
+        self.assertTrue((omp_pdir / "node_modules/jstack").exists())
 
         # 3a. Hand-edit Cursor's installed route/SKILL.md -> `./jstack update v6.0.0` rejected BEFORE git checkout or generic write!
         cur_route = self.iso.home / ".cursor/plugins/local/jstack/skills/route/SKILL.md"
@@ -856,7 +910,7 @@ sys.exit(2)
         self.assertIn("user local edit", cur_route.read_text(encoding="utf-8"))
         cur_route.write_text(orig_cur_route, encoding="utf-8")
 
-        # 3b. Inject runtime failure on codex `plugin add` AFTER generic & cursor updated to 6.0.0 -> Git & all harnesses roll back to 6.0.2!
+        # 3b. Inject runtime failure on codex `plugin add` AFTER generic, omp, & cursor updated to 6.0.0 -> Git & all harnesses (incl. OMP node_modules symlink!) roll back to 6.0.2!
         orig_codex_shim = (self.iso.bin_dir / "codex").read_text(encoding="utf-8")
         self.iso.write_shim("codex", orig_codex_shim.replace(
             'if args[:2] == ["plugin", "add"]:',
@@ -871,10 +925,42 @@ sys.exit(2)
         self.assertEqual(json.loads((gen_dest / ".jstack-receipts/jstack.json").read_text(encoding="utf-8"))["version"], "6.0.2")
         self.assertIn("<!-- v6.0.2-tag -->", (gen_dest / "route/SKILL.md").read_text(encoding="utf-8"))
         self.assertEqual(json.loads((self.iso.home / ".cursor/plugins/.jstack-receipts/jstack.json").read_text(encoding="utf-8"))["version"], "6.0.2")
+        self.assertTrue((omp_pdir / "node_modules/jstack").exists(), "OMP node_modules/jstack symlink left dangling after rollback!")
+        self.assertTrue((omp_pdir / "node_modules/jstack").resolve().name.endswith("6.0.2"))
+        self.iso.write_shim("codex", orig_codex_shim)
         doc_after_rb = json.loads(run_cmd([str(clone / "jstack"), "doctor", "--json"], env=live_env).stdout)
         self.assertTrue(doc_after_rb["ok"], doc_after_rb)
 
-        # 3c. Broken origin remote during no-arg `./jstack update` explicitly warns that local cache was used.
+        # OMP self-healing: dangling `node_modules/jstack` symlink or disabled plugin in `omp-plugins.lock.json` is healed by `install --harness omp`.
+        (omp_pdir / "node_modules/jstack").unlink()
+        (omp_pdir / "node_modules/jstack").symlink_to(omp_pdir / "cache/plugins/jstack___jstack___nonexistent")
+        self.assertEqual(run_cmd([str(clone / "jstack"), "doctor", "--harness", "omp"], env=live_env).returncode, 1)
+        heal_omp = run_cmd([str(clone / "jstack"), "install", "--harness", "omp"], env=live_env)
+        self.assertEqual(heal_omp.returncode, 0, heal_omp.stdout + heal_omp.stderr)
+        self.assertTrue((omp_pdir / "node_modules/jstack").exists())
+        run_cmd(["omp", "plugin", "disable", "jstack"], env=live_env)
+        self.assertEqual(run_cmd([str(clone / "jstack"), "doctor", "--harness", "omp"], env=live_env).returncode, 1)
+        self.assertEqual(run_cmd([str(clone / "jstack"), "install", "--harness", "omp"], env=live_env).returncode, 0)
+        self.assertEqual(run_cmd([str(clone / "jstack"), "doctor", "--harness", "omp"], env=live_env).returncode, 0)
+
+        # 3c. Detached HEAD + diverged local `main` vs `origin/main` during no-arg `update` -> fails fast-forward AND restores repo back to detached `old_sha`!
+        sha_600 = run_cmd(["git", "rev-parse", "v6.0.0"], cwd=clone).stdout.strip()
+        (clone / "DIVERGE.txt").write_text("local diverged\n", encoding="utf-8")
+        run_cmd(["git", "config", "user.name", "Dev"], cwd=clone)
+        run_cmd(["git", "config", "user.email", "dev@e.com"], cwd=clone)
+        run_cmd(["git", "add", "DIVERGE.txt"], cwd=clone)
+        run_cmd(["git", "commit", "-qm", "local main diverge"], cwd=clone)
+        (origin / "REMOTE_DIV.txt").write_text("remote diverged\n", encoding="utf-8")
+        run_cmd(["git", "add", "REMOTE_DIV.txt"], cwd=origin)
+        run_cmd(["git", "commit", "-qm", "remote main diverge"], cwd=origin)
+        self.assertEqual(run_cmd([str(clone / "jstack"), "update", "v6.0.0"], env=live_env).returncode, 0)
+        self.assertEqual(run_cmd(["git", "rev-parse", "HEAD"], cwd=clone).stdout.strip(), sha_600)
+        div_from_detached = run_cmd([str(clone / "jstack"), "update"], env=live_env)
+        self.assertNotEqual(div_from_detached.returncode, 0)
+        self.assertEqual(run_cmd(["git", "rev-parse", "HEAD"], cwd=clone).stdout.strip(), sha_600)
+        run_cmd(["git", "checkout", "-q", "-B", "main", sha_602], cwd=clone)
+
+        # 3d. Broken origin remote during no-arg `./jstack update` explicitly warns that local cache was used.
         run_cmd(["git", "remote", "set-url", "origin", str(self.iso.base / "missing-remote.git")], cwd=clone)
         cached_up = run_cmd([str(clone / "jstack"), "update"], env=live_env)
         self.assertEqual(cached_up.returncode, 0, cached_up.stdout + cached_up.stderr)

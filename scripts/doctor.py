@@ -371,30 +371,87 @@ def _collect_claude(home: Path) -> tuple[bool, dict[str, list[dict[str, Any]]], 
     cfg_dir = Path(os.environ.get("CLAUDE_CONFIG_DIR") or home / ".claude")
     cli_ok = bool(shutil.which("claude"))
     sources: dict[str, list[dict[str, Any]]] = {p: [] for p in PLUGINS}
-    settings = _read_json(cfg_dir / "settings.json")
-    enabled_map = settings.get("enabledPlugins", {}) if isinstance(settings, dict) and isinstance(settings.get("enabledPlugins"), dict) else {}
     route_dir: Path | None = None
 
-    inst = _read_json(cfg_dir / "plugins/installed_plugins.json")
-    if isinstance(inst, dict) and isinstance(inst.get("plugins"), dict):
-        for pid, items in inst["plugins"].items():
-            name, _, _ = str(pid).partition("@")
-            if name not in sources:
+    inst_path = cfg_dir / "plugins/installed_plugins.json"
+    settings_path = cfg_dir / "settings.json"
+    cache_jstack = cfg_dir / "plugins/cache/jstack"
+    receipts_dir = cfg_dir / "plugins/.jstack-receipts"
+
+    settings_err: str | None = None
+    enabled_map: dict[str, Any] = {}
+    if settings_path.exists() or settings_path.is_symlink():
+        st_data = _read_json(settings_path)
+        if not isinstance(st_data, dict):
+            settings_err = f"Claude Code settings.json 格式损坏或无效：{settings_path}"
+        elif st_data.get("enabledPlugins") is not None:
+            if not isinstance(st_data.get("enabledPlugins"), dict):
+                settings_err = f"Claude Code settings.json 中 enabledPlugins 不是对象：{settings_path}"
+            else:
+                enabled_map = st_data["enabledPlugins"]
+
+    inst_err: str | None = None
+    plugins_map: dict[str, Any] = {}
+    if inst_path.exists() or inst_path.is_symlink():
+        inst = _read_json(inst_path)
+        if not isinstance(inst, dict) or not isinstance(inst.get("plugins"), dict):
+            inst_err = f"Claude Code installed_plugins.json 格式损坏或无效：{inst_path}"
+        else:
+            plugins_map = inst["plugins"]
+
+    if inst_err is not None:
+        for p in PLUGINS:
+            cdir = cache_jstack / p
+            sources[p].append(_inspect_plugin_dir(
+                p, "claude-config-error:installed_plugins.json", cdir,
+                active=False, broken_force=True, reason=inst_err,
+            ))
+        return cli_ok, sources, route_dir
+
+    seen_plugins: set[str] = set()
+    for pid, items in plugins_map.items():
+        name, _, _ = str(pid).partition("@")
+        if name not in sources:
+            continue
+        for it in items if isinstance(items, list) else []:
+            if not isinstance(it, dict) or it.get("scope") != "user":
                 continue
-            for it in items if isinstance(items, list) else []:
-                if not isinstance(it, dict) or it.get("scope") != "user":
-                    continue
-                ip = Path(str(it.get("installPath") or ""))
-                disabled = enabled_map.get(str(pid)) is False
-                entry = _inspect_plugin_dir(
+            seen_plugins.add(name)
+            ip = Path(str(it.get("installPath") or ""))
+            if settings_err is not None:
+                sources[name].append(_inspect_plugin_dir(
                     name, f"plugin:{pid}", ip,
-                    active=not disabled,
+                    active=False, broken_force=True,
                     version_hint=str(it.get("version") or ""),
-                    reason="已禁用" if disabled else "",
-                )
-                sources[name].append(entry)
-                if name == "jstack" and entry["active"]:
-                    route_dir = ip / "skills/route"
+                    reason=settings_err,
+                ))
+                continue
+            disabled = enabled_map.get(str(pid)) is False
+            entry = _inspect_plugin_dir(
+                name, f"plugin:{pid}", ip,
+                active=not disabled,
+                version_hint=str(it.get("version") or ""),
+                reason="已禁用" if disabled else "",
+            )
+            sources[name].append(entry)
+            if name == "jstack" and entry["active"]:
+                route_dir = ip / "skills/route"
+
+    for p in PLUGINS:
+        if p in seen_plugins:
+            continue
+        p_cache = cache_jstack / p
+        v_dirs = [v for v in sorted(p_cache.iterdir()) if v.is_dir() or v.is_symlink()] if p_cache.is_dir() else []
+        has_rec = (receipts_dir / f"{p}.json").is_file()
+        if v_dirs:
+            for vd in v_dirs:
+                if settings_err is not None:
+                    sources[p].append(_inspect_plugin_dir(p, "claude-disk:settings-error", vd, active=False, broken_force=True, reason=settings_err))
+                else:
+                    sources[p].append(_inspect_plugin_dir(p, "claude-disk:unregistered", vd, active=False, reason="未在 installed_plugins.json 中登记"))
+        elif has_rec:
+            sources[p].append(_inspect_plugin_dir(p, "claude-receipt:unregistered", p_cache, active=False, broken_force=True, reason="存在 JStack 回执但未在 installed_plugins.json 或缓存中找到"))
+
     return cli_ok, sources, route_dir
 
 
@@ -521,10 +578,25 @@ def _collect_pi(home: Path) -> tuple[bool, dict[str, list[dict[str, Any]]], Path
     agent_dir = Path(agent_val) if agent_val else home / ".pi/agent"
     cli_ok = bool(shutil.which("pi"))
     sources: dict[str, list[dict[str, Any]]] = {p: [] for p in PLUGINS}
-    cfg = _read_json(agent_dir / "settings.json")
-    pkgs = cfg.get("packages", []) if isinstance(cfg, dict) and isinstance(cfg.get("packages"), list) else []
+    settings_path = agent_dir / "settings.json"
+    receipts_dir = agent_dir / "jstack/.receipts"
     route_dir: Path | None = None
     seen: set[Path] = set()
+
+    if settings_path.exists() or settings_path.is_symlink():
+        cfg = _read_json(settings_path)
+        if not isinstance(cfg, dict) or (cfg.get("packages") is not None and not isinstance(cfg.get("packages"), list)):
+            err_msg = f"Pi settings.json 格式损坏或 packages 字段不是数组：{settings_path}"
+            for p in PLUGINS:
+                cand = agent_dir / "jstack" / p
+                if cand.exists() or cand.is_symlink() or (receipts_dir / f"{p}.json").is_file():
+                    sources[p].append(_inspect_plugin_dir(p, "pi-config-error:settings.json", cand, active=False, broken_force=True, reason=err_msg))
+            if not any(sources.values()):
+                sources["jstack"].append(_inspect_plugin_dir("jstack", "pi-config-error:settings.json", agent_dir / "jstack/jstack", active=False, broken_force=True, reason=err_msg))
+            return cli_ok, sources, route_dir
+        pkgs = cfg.get("packages") or []
+    else:
+        pkgs = []
 
     for entry in pkgs:
         raw = entry if isinstance(entry, str) else (entry.get("source") if isinstance(entry, dict) and isinstance(entry.get("source"), str) else "")
@@ -553,53 +625,133 @@ def _collect_omp(home: Path) -> tuple[bool, dict[str, list[dict[str, Any]]], Pat
     pdir = Path(os.environ.get("OMP_PLUGINS_DIR") or home / ".omp/plugins")
     cli_ok = bool(shutil.which("omp"))
     sources: dict[str, list[dict[str, Any]]] = {p: [] for p in PLUGINS}
-    seen: set[Path] = set()
     route_dir: Path | None = None
 
-    if cli_ok:
-        try:
-            proc = subprocess.run(["omp", "plugin", "list", "--json"], env={**os.environ, "OMP_PLUGINS_DIR": str(pdir)}, text=True, capture_output=True, check=False, timeout=15)
-            data = _read_json_text(proc.stdout) if proc.returncode == 0 else None
-        except (OSError, subprocess.SubprocessError):
-            data = None
-        if isinstance(data, list) and len(data) == 1 and isinstance(data[0], dict):
-            data = data[0]
-        if isinstance(data, dict) and isinstance(data.get("marketplace"), list):
-            for it in data["marketplace"]:
-                if not isinstance(it, dict):
-                    continue
-                pid = str(it.get("id") or "")
-                name, _, _ = pid.partition("@")
-                if name not in sources:
-                    continue
-                entries = it.get("entries") if isinstance(it.get("entries"), list) else [it]
-                for e in entries:
-                    if not isinstance(e, dict) or e.get("scope") != "user":
-                        continue
-                    ip = Path(str(e.get("installPath") or ""))
-                    seen.add(_safe_resolve(ip) or ip)
-                    info = _inspect_plugin_dir(name, f"omp-plugin:{pid}", ip, active=True, version_hint=str(e.get("version") or ""))
-                    sources[name].append(info)
-                    if name == "jstack" and info["active"]:
-                        route_dir = ip / "skills/route"
-
     cache_root = pdir / "cache/plugins"
+    receipts_dir = pdir / ".jstack-receipts"
+    nm_dir = pdir / "node_modules"
+    lock_path = pdir / "omp-plugins.lock.json"
+
+    cache_by_plugin: dict[str, list[tuple[str, str, Path]]] = {p: [] for p in PLUGINS}
     if cache_root.is_dir():
         for entry in sorted(cache_root.iterdir()):
-            if not entry.is_dir() or "___" not in entry.name:
+            if (not entry.is_dir() and not entry.is_symlink()) or "___" not in entry.name:
                 continue
             parts = entry.name.split("___")
             if len(parts) < 3:
                 continue
             mp, name, ver = parts[0], parts[1], parts[-1]
-            er = _safe_resolve(entry) or entry
-            if name not in sources or er in seen:
-                continue
-            seen.add(er)
-            info = _inspect_plugin_dir(name, f"omp-cache:{mp}/{name}", entry, active=True, version_hint=ver)
-            sources[name].append(info)
-            if name == "jstack" and info["active"] and route_dir is None:
-                route_dir = entry / "skills/route"
+            if name in cache_by_plugin:
+                cache_by_plugin[name].append((mp, ver, entry))
+
+    lock_err: str | None = None
+    lock_plugins: dict[str, Any] = {}
+    if lock_path.exists() or lock_path.is_symlink():
+        ld = _read_json(lock_path)
+        if not isinstance(ld, dict) or (ld.get("plugins") is not None and not isinstance(ld.get("plugins"), dict)):
+            lock_err = f"OMP omp-plugins.lock.json 格式损坏或无效：{lock_path}"
+        else:
+            lock_plugins = ld.get("plugins") or {}
+
+    has_footprint = (
+        any(cache_by_plugin.values())
+        or (receipts_dir.is_dir() and any((receipts_dir / f"{p}.json").is_file() for p in PLUGINS))
+        or any(p in lock_plugins for p in PLUGINS)
+        or (nm_dir.is_dir() and any((nm_dir / p).exists() or (nm_dir / p).is_symlink() for p in PLUGINS))
+    )
+
+    query_err: str | None = None
+    reg_by_plugin: dict[str, list[tuple[str, Path, str]]] = {p: [] for p in PLUGINS}
+    if cli_ok and (has_footprint or pdir.is_dir()):
+        try:
+            proc = subprocess.run(
+                ["omp", "plugin", "list", "--json"],
+                env={**os.environ, "OMP_PLUGINS_DIR": str(pdir)},
+                text=True, capture_output=True, check=False, timeout=15,
+            )
+            if proc.returncode != 0:
+                detail = (proc.stderr or proc.stdout).strip()
+                query_err = f"OMP 插件查询失败（{detail or f'exit {proc.returncode}'}）"
+            else:
+                data = _read_json_text(proc.stdout)
+                if isinstance(data, list) and len(data) == 1 and isinstance(data[0], dict):
+                    data = data[0]
+                if not isinstance(data, dict) or not isinstance(data.get("marketplace"), list):
+                    query_err = "OMP 插件查询返回无效 JSON"
+                else:
+                    for it in data["marketplace"]:
+                        if not isinstance(it, dict):
+                            continue
+                        pid = str(it.get("id") or "")
+                        name, _, _ = pid.partition("@")
+                        if name not in reg_by_plugin:
+                            continue
+                        entries = it.get("entries") if isinstance(it.get("entries"), list) else [it]
+                        for e in entries:
+                            if not isinstance(e, dict) or e.get("scope") != "user":
+                                continue
+                            reg_by_plugin[name].append((pid, Path(str(e.get("installPath") or "")), str(e.get("version") or "")))
+        except (OSError, subprocess.SubprocessError) as exc:
+            query_err = f"OMP 插件查询异常（{exc}）"
+
+    for p in PLUGINS:
+        c_items = cache_by_plugin[p]
+        has_rec = (receipts_dir / f"{p}.json").is_file()
+        link_p = nm_dir / p
+        has_link = link_p.exists() or link_p.is_symlink()
+        in_lock = p in lock_plugins
+
+        if query_err is not None:
+            if c_items:
+                for mp, ver, entry in c_items:
+                    sources[p].append(_inspect_plugin_dir(p, f"omp-query-error:{mp}/{p}", entry, active=False, broken_force=True, version_hint=ver, reason=query_err))
+            elif has_rec or has_link or in_lock:
+                sources[p].append(_inspect_plugin_dir(p, f"omp-query-error:{p}", pdir / "cache/plugins" / p, active=False, broken_force=True, reason=query_err))
+            continue
+
+        if not cli_ok:
+            for mp, ver, entry in c_items:
+                sources[p].append(_inspect_plugin_dir(p, f"omp-disk:no-cli", entry, active=False, version_hint=ver, reason="未找到 omp CLI，无法核实插件启用状态"))
+            continue
+
+        regs = reg_by_plugin[p]
+        if regs:
+            for pid, ip, ver in regs:
+                if lock_err is not None:
+                    sources[p].append(_inspect_plugin_dir(p, f"omp-plugin:{pid}", ip, active=False, broken_force=True, version_hint=ver, reason=lock_err))
+                    continue
+                lock_ent = lock_plugins.get(p)
+                disabled = isinstance(lock_ent, dict) and lock_ent.get("enabled") is False
+                # Check node_modules/<p> runtime symlink when OMP uses lock/node_modules
+                link_broken = False
+                link_reason = ""
+                if has_link:
+                    if not link_p.exists() or (_safe_resolve(link_p) != _safe_resolve(ip)):
+                        link_broken = True
+                        link_reason = f"node_modules/{p} 运行时软链悬空或指向其它目录"
+                elif lock_path.exists() or nm_dir.is_dir():
+                    link_broken = True
+                    link_reason = f"缺少 node_modules/{p} 运行时软链"
+
+                if link_broken:
+                    sources[p].append(_inspect_plugin_dir(p, f"omp-plugin:{pid}", ip, active=False, broken_force=True, version_hint=ver, reason=link_reason))
+                    continue
+                info = _inspect_plugin_dir(
+                    p, f"omp-plugin:{pid}", ip,
+                    active=not disabled,
+                    version_hint=ver,
+                    reason="已在 OMP 中禁用" if disabled else "",
+                )
+                sources[p].append(info)
+                if p == "jstack" and info["active"]:
+                    route_dir = ip / "skills/route"
+        else:
+            if c_items:
+                for mp, ver, entry in c_items:
+                    sources[p].append(_inspect_plugin_dir(p, f"omp-disk:unregistered", entry, active=False, version_hint=ver, reason="未在 OMP 插件列表中登记"))
+            elif has_rec or has_link or (isinstance(lock_plugins.get(p), dict) and lock_plugins[p].get("enabled") is not False):
+                sources[p].append(_inspect_plugin_dir(p, f"omp-orphan:{p}", pdir / "cache/plugins" / p, active=False, broken_force=True, reason=lock_err or "存在残留配置或软链但未在 OMP 插件列表中登记"))
+
     return cli_ok, sources, route_dir
 
 

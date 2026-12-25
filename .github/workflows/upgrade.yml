@@ -30,6 +30,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           token: ${{ secrets.UPGRADE_TOKEN }}
+          fetch-depth: 0
       - name: 升级，有变化才开 PR
         run: |
           body=$RUNNER_TEMP/body.md
@@ -42,17 +43,20 @@ jobs:
           new_sha=$(jq -r --arg s "$SOURCE" '.sources[$s].sha' jstack.json)
           new_tree=$(jq -r --arg s "$SOURCE" '.sources[$s].tree' jstack.json)
           bot_email='41898282+github-actions[bot]@users.noreply.github.com'
+          open_pr=$(gh pr list --head "$branch" --state open --json number --jq '.[0].number // empty')
+          remote_branch_exists=""
           if git fetch -q origin "+refs/heads/$branch:refs/remotes/origin/$branch" 2>/dev/null; then
-            non_bot=$(git log --format='%ae%n%ce' "HEAD..refs/remotes/origin/$branch" | grep -vxF "$bot_email" || true)
-            if [ -n "$non_bot" ]; then
-              echo "::error::远端分支 $branch 存在人工提交，拒绝强推覆盖；请先合并或关闭现有升级 PR"
-              exit 1
-            fi
-            rem_sha=$(git show "refs/remotes/origin/$branch:jstack.json" 2>/dev/null | jq -r --arg s "$SOURCE" '.sources[$s].sha // empty' || true)
-            rem_tree=$(git show "refs/remotes/origin/$branch:jstack.json" 2>/dev/null | jq -r --arg s "$SOURCE" '.sources[$s].tree // empty' || true)
-            if [ "$rem_sha" = "$new_sha" ] && [ "$rem_tree" = "$new_tree" ]; then
-              if [ -n "$(gh pr list --head "$branch" --state open --json number --jq '.[].number')" ]; then
-                echo "现有升级 PR 已是同一上游版本与目录树，无需重复强推"
+            remote_branch_exists=1
+            if [ -n "$open_pr" ]; then
+              non_bot=$(git log --format='%ae%n%ce' "HEAD..refs/remotes/origin/$branch" | grep -vxF "$bot_email" || true)
+              if [ -n "$non_bot" ]; then
+                echo "::error::现有升级 PR (#$open_pr) 分支 $branch 存在人工提交，拒绝强推覆盖；请先合并或关闭现有升级 PR"
+                exit 1
+              fi
+              rem_sha=$(git show "refs/remotes/origin/$branch:jstack.json" 2>/dev/null | jq -r --arg s "$SOURCE" '.sources[$s].sha // empty' || true)
+              rem_tree=$(git show "refs/remotes/origin/$branch:jstack.json" 2>/dev/null | jq -r --arg s "$SOURCE" '.sources[$s].tree // empty' || true)
+              if [ "$rem_sha" = "$new_sha" ] && [ "$rem_tree" = "$new_tree" ]; then
+                echo "现有升级 PR (#$open_pr) 已是同一上游版本与目录树，无需重复强推"
                 exit 0
               fi
             fi
@@ -64,9 +68,13 @@ jobs:
           git switch -c "$branch"
           git add -A
           git commit -qm "$title"
-          git push --force-with-lease origin "$branch"
-          if [ -n "$(gh pr list --head "$branch" --state open --json number --jq '.[].number')" ]; then
-            gh pr edit "$branch" --title "$title" --body-file "$body"
+          if [ -n "$remote_branch_exists" ]; then
+            git push --force-with-lease origin "$branch"
+          else
+            git push --force origin "$branch"
+          fi
+          if [ -n "$open_pr" ]; then
+            gh pr edit "$open_pr" --title "$title" --body-file "$body"
           else
             gh pr create --head "$branch" --title "$title" --body-file "$body"
           fi

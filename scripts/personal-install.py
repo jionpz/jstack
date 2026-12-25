@@ -1286,18 +1286,18 @@ def pi_sync(repo_cfg: dict[str, Any], role_models: list[tuple[str, str]], matt_c
 
             verify_here_paths_exist(j_pkg_dir / "skills/route", "pi", pstack_pkg, matt_pkg)
         except BaseException:
-            # 1. Roll back settings.json registrations made during this attempt
-            for p, _sdir, _ver, pkg_dir, _rpath, _receipt in reversed(plans):
-                if not prev_registered[p] and pi_settings_has_pkg(agent_dir, pkg_dir):
-                    run_cli(["pi", "remove", str(pkg_dir), "--no-approve"], env_extra=env_extra, check_ok=False)
-            if any(not prev_registered[p] and pi_settings_has_pkg(agent_dir, pkg_dir) for p, _, _, pkg_dir, _, _ in plans):
-                if orig_settings_bytes is None:
-                    if settings_path.is_file() and not settings_path.is_symlink():
+            # 1. Restore settings.json directly from pre-sync snapshot (safe even if `pi install` wrote corrupt JSON)
+            if orig_settings_bytes is None:
+                if settings_path.is_file() or settings_path.is_symlink():
+                    try:
                         settings_path.unlink()
-                else:
+                    except OSError:
+                        pass
+            else:
+                try:
                     atomic_write_bytes(settings_path, orig_settings_bytes, mode=orig_settings_mode)
-            elif orig_settings_mode is not None and settings_path.is_file() and not settings_path.is_symlink():
-                settings_path.chmod(orig_settings_mode)
+                except OSError:
+                    pass
 
             # 2. Roll back newly written or updated package directories (only if unmodified since written)
             for p, _sdir, _ver, pkg_dir, rpath, _receipt in reversed(plans):
@@ -1676,6 +1676,29 @@ def omp_user_entries(env_extra: dict[str, str] | None = None) -> dict[str, dict[
     return out
 
 
+def _omp_is_disabled(pdir: Path, plugin: str) -> bool:
+    lock_p = pdir / "omp-plugins.lock.json"
+    if not lock_p.exists() and not lock_p.is_symlink():
+        return False
+    lock_data = read_json_strict(lock_p)
+    pmap = lock_data.get("plugins")
+    if pmap is not None and not isinstance(pmap, dict):
+        raise InstallError(f"OMP 插件锁文件结构无效：{lock_p}")
+    entry = (pmap or {}).get(plugin)
+    return isinstance(entry, dict) and entry.get("enabled") is False
+
+
+def _omp_runtime_link_ok(pdir: Path, plugin: str, expected_ip: Path) -> bool:
+    nm_dir = pdir / "node_modules"
+    lock_p = pdir / "omp-plugins.lock.json"
+    link_p = nm_dir / plugin
+    if link_p.exists() or link_p.is_symlink():
+        return link_p.exists() and link_p.resolve(strict=False) == expected_ip.resolve(strict=False)
+    if lock_p.exists() or nm_dir.is_dir():
+        return False
+    return True
+
+
 def omp_sync(repo_cfg: dict[str, Any], role_models: list[tuple[str, str]], matt_cfg: dict[str, Any], self_merge: list[str]) -> bool:
     if not shutil.which("omp"):
         raise InstallError("需要 OMP CLI（omp）")
@@ -1722,7 +1745,9 @@ def omp_sync(repo_cfg: dict[str, Any], role_models: list[tuple[str, str]], matt_
     for p, pid, sdir, ver, rpath, receipt, existing in plans[:2]:
         src_files = scan_tree_files(sdir)
         ep = Path(existing["installPath"]) if (existing and existing.get("installPath")) else None
-        if existing and existing.get("version") == ver and ep and ep.is_dir() and not diff_trees(scan_tree_files(ep), src_files):
+        disabled = _omp_is_disabled(pdir, p)
+        link_ok = bool(ep and _omp_runtime_link_ok(pdir, p, ep))
+        if existing and existing.get("version") == ver and not disabled and link_ok and ep and ep.is_dir() and not diff_trees(scan_tree_files(ep), src_files):
             if receipt is None or receipt.get("version") != ver or receipt.get("files") != src_files:
                 write_receipt(rpath, {"harness": "omp", "plugin": p, "version": ver, "install_path": str(ep), "files": src_files})
             installed_paths[p] = ep
@@ -1737,11 +1762,15 @@ def omp_sync(repo_cfg: dict[str, Any], role_models: list[tuple[str, str]], matt_
         if existing:
             run_cli(["omp", "plugin", "uninstall", pid, "--scope", "user"], env_extra=env_extra)
         run_cli(["omp", "plugin", "install", pid, "--scope", "user"], env_extra=env_extra)
+        if _omp_is_disabled(pdir, p):
+            run_cli(["omp", "plugin", "enable", p], env_extra=env_extra)
         after = omp_user_entries(env_extra).get(pid)
         if not after or after.get("version") != ver or not after.get("installPath"):
             actual_v = after.get("version") if after else "缺失"
             raise InstallError(f"OMP {pid} 安装后版本为 {actual_v}，预期 {ver}")
         ip = Path(after["installPath"])
+        if not _omp_runtime_link_ok(pdir, p, ip):
+            raise InstallError(f"OMP {pid} 安装后运行时链接损坏：{pdir / 'node_modules' / p}")
         files = scan_tree_files(ip)
         write_receipt(rpath, {"harness": "omp", "plugin": p, "version": ver, "install_path": str(ip), "files": files})
         installed_paths[p] = ip
@@ -1760,13 +1789,15 @@ def omp_sync(repo_cfg: dict[str, Any], role_models: list[tuple[str, str]], matt_
     expected_j_files = scan_tree_files(j_sdir)
     expected_j_files["skills/route/here.md"] = _here_file_entry(here_bytes)
     j_ep = Path(j_existing["installPath"]) if (j_existing and j_existing.get("installPath")) else None
+    j_disabled = _omp_is_disabled(pdir, "jstack")
+    j_link_ok = bool(j_ep and _omp_runtime_link_ok(pdir, "jstack", j_ep))
 
-    if j_existing and j_existing.get("version") == j_ver and j_ep and j_ep.is_dir() and not diff_trees(scan_tree_files(j_ep), expected_j_files):
+    if j_existing and j_existing.get("version") == j_ver and not j_disabled and j_link_ok and j_ep and j_ep.is_dir() and not diff_trees(scan_tree_files(j_ep), expected_j_files):
         if j_receipt is None or j_receipt.get("version") != j_ver or j_receipt.get("files") != expected_j_files:
             write_receipt(j_rpath, {"harness": "omp", "plugin": "jstack", "version": j_ver, "install_path": str(j_ep), "files": expected_j_files})
         j_ip = j_ep
         print(f"✓ OMP jstack 已是当前版本 {j_ver}（无变化）")
-    elif j_existing and j_existing.get("version") == j_ver and j_ep and j_ep.is_dir() and not diff_trees(scan_tree_files(j_ep, ignore_rel_paths={"skills/route/here.md"}), scan_tree_files(j_sdir)):
+    elif j_existing and j_existing.get("version") == j_ver and not j_disabled and j_link_ok and j_ep and j_ep.is_dir() and not diff_trees(scan_tree_files(j_ep, ignore_rel_paths={"skills/route/here.md"}), scan_tree_files(j_sdir)):
         atomic_write_bytes(j_ep / "skills/route/here.md", here_bytes, mode=0o644)
         write_receipt(j_rpath, {"harness": "omp", "plugin": "jstack", "version": j_ver, "install_path": str(j_ep), "files": expected_j_files})
         j_ip = j_ep
@@ -1779,11 +1810,15 @@ def omp_sync(repo_cfg: dict[str, Any], role_models: list[tuple[str, str]], matt_
         if j_existing:
             run_cli(["omp", "plugin", "uninstall", j_pid, "--scope", "user"], env_extra=env_extra)
         run_cli(["omp", "plugin", "install", j_pid, "--scope", "user"], env_extra=env_extra)
+        if _omp_is_disabled(pdir, "jstack"):
+            run_cli(["omp", "plugin", "enable", "jstack"], env_extra=env_extra)
         j_after = omp_user_entries(env_extra).get(j_pid)
         if not j_after or j_after.get("version") != j_ver or not j_after.get("installPath"):
             actual_v = j_after.get("version") if j_after else "缺失"
             raise InstallError(f"OMP {j_pid} 安装后版本为 {actual_v}，预期 {j_ver}")
         j_ip = Path(j_after["installPath"])
+        if not _omp_runtime_link_ok(pdir, "jstack", j_ip):
+            raise InstallError(f"OMP {j_pid} 安装后运行时链接损坏：{pdir / 'node_modules/jstack'}")
         atomic_write_bytes(j_ip / "skills/route/here.md", here_bytes, mode=0o644)
         files = scan_tree_files(j_ip)
         write_receipt(j_rpath, {"harness": "omp", "plugin": "jstack", "version": j_ver, "install_path": str(j_ip), "files": files})
@@ -1826,6 +1861,9 @@ def omp_uninstall() -> None:
             print(f"- OMP 未安装 {p}，无需卸载")
         if rpath.exists():
             rpath.unlink()
+    remaining_omp = [k for k in omp_user_entries(env_extra) if k.endswith(f"@{MARKETPLACE}")]
+    if not remaining_omp:
+        run_cli(["omp", "plugin", "marketplace", "remove", MARKETPLACE], env_extra=env_extra, check_ok=False)
     remove_if_empty(receipts_dir)
 
 
@@ -2216,6 +2254,11 @@ def preflight_harness_for_update(harness: str, repo_cfg: dict[str, Any], user_cf
         if not shutil.which("claude"):
             raise InstallError("需要 Claude Code CLI（claude）")
         cfg_dir = claude_config_dir()
+        st_p = cfg_dir / "settings.json"
+        if st_p.exists() or st_p.is_symlink():
+            st_obj = read_json_strict(st_p)
+            if st_obj.get("enabledPlugins") is not None and not isinstance(st_obj.get("enabledPlugins"), dict):
+                raise InstallError(f"Claude Code settings.json 中 enabledPlugins 必须是对象：{st_p}")
         env_extra = {"CLAUDE_CONFIG_DIR": str(cfg_dir)}
         rdir = cfg_dir / "plugins/.jstack-receipts"
         entries = [e for e in claude_all_entries(cfg_dir, env_extra) if e["scope"] == "user"]
@@ -2253,6 +2296,7 @@ def preflight_harness_for_update(harness: str, repo_cfg: dict[str, Any], user_cf
             if f"{leg}@{MARKETPLACE}" in by_id or (rdir / f"{leg}.json").exists():
                 raise InstallError(f"检测到旧版 v5 OMP 插件 {leg}@{MARKETPLACE}，请先用旧版卸载后再安装 v6")
         for p in ALL_PLUGINS:
+            _omp_is_disabled(pdir, p)
             ex = by_id.get(f"{p}@{MARKETPLACE}")
             if ex and ex.get("installPath"):
                 ep = Path(ex["installPath"])
@@ -2267,7 +2311,11 @@ def preflight_harness_for_update(harness: str, repo_cfg: dict[str, Any], user_cf
             raise InstallError("需要 Codex CLI（codex）")
         codex_home = codex_home_dir()
         rdir = codex_home / "plugins/.jstack-receipts"
-        installed = codex_installed_entries(codex_home, {"CODEX_HOME": str(codex_home)}) if codex_home.is_dir() else {}
+        if codex_home.is_dir():
+            installed = codex_installed_entries(codex_home, {"CODEX_HOME": str(codex_home)})
+            _codex_config_toml_plugins(codex_home)
+        else:
+            installed = {}
         for leg in LEGACY_V5_PLUGINS:
             if f"{leg}@{MARKETPLACE}" in installed or codex_cache_dirs(codex_home, leg) or (rdir / f"{leg}.json").exists():
                 raise InstallError(f"检测到旧版 v5 Codex 插件 {leg}@{MARKETPLACE}，请先用旧版卸载后再安装 v6")
@@ -2395,6 +2443,15 @@ def _snapshot_harness_for_tx(harness: str, user_cfg: dict[str, Any], h_slot: Pat
         for fn in top_files or []:
             add(pdir / fn)
         add(pdir / ".jstack-receipts")
+        for p in ALL_PLUGINS:
+            add(pdir / "node_modules" / p)
+        add(pdir / "cache/marketplaces" / MARKETPLACE)
+        seen_mp_files: set[Path] = set()
+        for mp_cand in (pdir.parent / "marketplaces.json", Path.home() / ".omp/marketplaces.json"):
+            rp = mp_cand.resolve(strict=False)
+            if rp not in seen_mp_files:
+                seen_mp_files.add(rp)
+                add(mp_cand)
         c_root = pdir / "cache/plugins"
         j_caches = sorted(x.name for x in c_root.iterdir() if x.name.startswith(f"{MARKETPLACE}___")) if c_root.is_dir() else None
         extra["pre_jstack_caches"] = j_caches
@@ -2462,9 +2519,11 @@ def _restore_harness_from_tx(h_meta: dict[str, Any], h_slot: Path) -> None:
         remove_if_empty(Path(extra["agents_dir"]))
     if harness == "omp" and extra.get("omp_pdir"):
         pdir = Path(extra["omp_pdir"])
+        remove_if_empty(pdir / "node_modules")
+        remove_if_empty(pdir / "cache/marketplaces")
         if extra.get("pre_jstack_caches") is None:
             remove_if_empty(pdir / "cache/plugins")
-            remove_if_empty(pdir / "cache")
+        remove_if_empty(pdir / "cache")
         if extra.get("pre_top_files") is None:
             remove_if_empty(pdir)
     if harness == "codex" and extra.get("codex_plugins_dir") and extra.get("pre_plugin_files") is None:

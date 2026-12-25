@@ -168,3 +168,54 @@ class DoctorV6Tests(unittest.TestCase):
         rep_empty = json.loads(d_empty.stdout)
         self.assertFalse(rep_empty["ok"])
         self.assertIn("PLUGIN_INACTIVE", {d["code"] for d in rep_empty["diagnostics"]})
+
+    def test_doctor_omp_and_claude_query_disabled_unregistered_and_corrupt_json(self) -> None:
+        import shutil
+        import sys as _sys
+        from test_personal_install import _fake_claude_shim, _fake_omp_shim
+
+        self.iso.write_shim("omp", _fake_omp_shim())
+        self.iso.write_shim("claude", _fake_claude_shim())
+        self.assertEqual(run_cmd([str(JSTACK), "install", "--harness", "omp"], env=self.env).returncode, 0)
+        self.assertEqual(run_cmd([str(JSTACK), "install", "--harness", "claude-code"], env=self.env).returncode, 0)
+        omp_pdir = Path(self.env["OMP_PLUGINS_DIR"])
+        cc_dir = Path(self.env["CLAUDE_CONFIG_DIR"])
+
+        # OMP: inactive old version cache dir alongside registered current version does NOT cause false SOURCE_CONFLICT.
+        cur_j_cache = next((omp_pdir / "cache/plugins").glob("jstack___jstack___*"))
+        shutil.copytree(cur_j_cache, omp_pdir / "cache/plugins/jstack___jstack___6.0.0-old")
+        self.assertEqual(run_cmd([str(JSTACK), "doctor", "--harness", "omp"], env=self.env).returncode, 0)
+        shutil.rmtree(omp_pdir / "cache/plugins/jstack___jstack___6.0.0-old")
+
+        # OMP: disabled plugin in omp-plugins.lock.json -> PLUGIN_INACTIVE (rc=1).
+        run_cmd(["omp", "plugin", "disable", "jstack"], env=self.env)
+        r_dis = run_cmd([str(JSTACK), "doctor", "--harness", "omp", "--json"], env=self.env)
+        self.assertEqual(r_dis.returncode, 1)
+        self.assertIn("PLUGIN_INACTIVE", {d["code"] for d in json.loads(r_dis.stdout)["diagnostics"]})
+        run_cmd(["omp", "plugin", "enable", "jstack"], env=self.env)
+
+        # OMP: query exit 42 -> PLUGIN_BROKEN (rc=1); empty marketplace list -> PLUGIN_INACTIVE (rc=1).
+        self.iso.write_shim("omp", "#!/bin/sh\necho crashed >&2\nexit 42\n")
+        r_omp_err = run_cmd([str(JSTACK), "doctor", "--harness", "omp", "--json"], env=self.env)
+        self.assertEqual(r_omp_err.returncode, 1)
+        self.assertIn("PLUGIN_BROKEN", {d["code"] for d in json.loads(r_omp_err.stdout)["diagnostics"]})
+
+        self.iso.write_shim("omp", f"#!{_sys.executable}\nprint('{{\"npm\":[],\"marketplace\":[]}}')\n")
+        r_omp_unreg = run_cmd([str(JSTACK), "doctor", "--harness", "omp", "--json"], env=self.env)
+        self.assertEqual(r_omp_unreg.returncode, 1)
+        self.assertIn("PLUGIN_INACTIVE", {d["code"] for d in json.loads(r_omp_unreg.stdout)["diagnostics"]})
+
+        # Claude Code: corrupt installed_plugins.json -> PLUGIN_BROKEN (rc=1, never not_installed/ok=True!).
+        inst_p = cc_dir / "plugins/installed_plugins.json"
+        orig_inst = inst_p.read_text(encoding="utf-8")
+        inst_p.write_text("{corrupt\n", encoding="utf-8")
+        r_cc_corrupt = run_cmd([str(JSTACK), "doctor", "--harness", "claude-code", "--json"], env=self.env)
+        self.assertEqual(r_cc_corrupt.returncode, 1)
+        self.assertIn("PLUGIN_BROKEN", {d["code"] for d in json.loads(r_cc_corrupt.stdout)["diagnostics"]})
+
+        # Claude Code: empty installed_plugins.json while cache/receipts remain -> PLUGIN_INACTIVE (rc=1).
+        inst_p.write_text('{"version": 2, "plugins": {}}\n', encoding="utf-8")
+        r_cc_unreg = run_cmd([str(JSTACK), "doctor", "--harness", "claude-code", "--json"], env=self.env)
+        self.assertEqual(r_cc_unreg.returncode, 1)
+        self.assertIn("PLUGIN_INACTIVE", {d["code"] for d in json.loads(r_cc_unreg.stdout)["diagnostics"]})
+        inst_p.write_text(orig_inst, encoding="utf-8")

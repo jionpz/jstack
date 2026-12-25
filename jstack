@@ -85,9 +85,30 @@ cmd_update() {
 	# Preflight ALL configured harnesses and snapshot pre-update state BEFORE switching Git checkout
 	JSTACK_ROOT="${ROOT}" python3 -sEB "${runner_dir}/personal-install.py" --prepare-update "${tx_dir}"
 
+	_restore_git_on_fail() {
+		if [ -n "${is_git}" ] && [ -n "${old_sha}" ]; then
+			local c_sha=""
+			local c_br=""
+			c_sha=$(git -C "${ROOT}" rev-parse HEAD 2>/dev/null || true)
+			c_br=$(git -C "${ROOT}" symbolic-ref -q --short HEAD 2>/dev/null || true)
+			if [ "${c_sha}" != "${old_sha}" ] || [ "${c_br}" != "${old_branch}" ]; then
+				if [ -n "${old_branch}" ]; then
+					git -C "${ROOT}" checkout -q -B "${old_branch}" "${old_sha}" 2>/dev/null ||
+						git -C "${ROOT}" -c advice.detachedHead=false checkout -q "${old_sha}" 2>/dev/null || true
+				else
+					git -C "${ROOT}" -c advice.detachedHead=false checkout -q "${old_sha}" 2>/dev/null || true
+				fi
+			fi
+		fi
+	}
+	die_update() {
+		_restore_git_on_fail
+		die "$@"
+	}
+
 	if [ -n "${is_git}" ]; then
 		if [ -n "${target}" ]; then
-			git -C "${ROOT}" -c advice.detachedHead=false checkout -q "${target}" || die "无法切换到版本：${target}"
+			git -C "${ROOT}" -c advice.detachedHead=false checkout -q "${target}" || die_update "无法切换到版本：${target}"
 		elif [ "${JSTACK_NO_PULL:-0}" != "1" ]; then
 			if [ -n "$(git -C "${ROOT}" status --porcelain --untracked-files=no)" ]; then
 				say "- jstack 仓库存在未提交本地改动，跳过版本切换，按当前工作树更新宿主"
@@ -103,23 +124,28 @@ cmd_update() {
 				fi
 				if git -C "${ROOT}" show-ref --verify --quiet refs/remotes/origin/main; then
 					if git -C "${ROOT}" show-ref --verify --quiet refs/heads/main; then
+						if ! git -C "${ROOT}" merge-base --is-ancestor refs/heads/main refs/remotes/origin/main 2>/dev/null; then
+							if [ -z "${fetch_failed}" ] && [ "$(git -C "${ROOT}" rev-parse --is-shallow-repository 2>/dev/null || true)" = "true" ]; then
+								git -C "${ROOT}" fetch -q --unshallow --tags origin "+refs/heads/main:refs/remotes/origin/main" 2>/dev/null || true
+							fi
+						fi
 						if [ "$(git -C "${ROOT}" symbolic-ref -q --short HEAD 2>/dev/null || true)" != "main" ]; then
-							git -C "${ROOT}" checkout -q main || die "无法切换到 main 分支"
+							git -C "${ROOT}" checkout -q main || die_update "无法切换到 main 分支"
 						fi
 						if ! git -C "${ROOT}" merge --ff-only -q refs/remotes/origin/main 2>/dev/null; then
 							if [ -z "${fetch_failed}" ] && [ "$(git -C "${ROOT}" rev-parse --is-shallow-repository 2>/dev/null || true)" = "true" ]; then
 								git -C "${ROOT}" fetch -q --unshallow --tags origin "+refs/heads/main:refs/remotes/origin/main" 2>/dev/null || true
 							fi
-							git -C "${ROOT}" merge --ff-only -q refs/remotes/origin/main || die "git pull --ff-only 失败"
+							git -C "${ROOT}" merge --ff-only -q refs/remotes/origin/main || die_update "git pull --ff-only 失败"
 						fi
 					else
 						git -C "${ROOT}" checkout -q -b main --track refs/remotes/origin/main 2>/dev/null ||
-							git -C "${ROOT}" checkout -q -B main refs/remotes/origin/main || die "无法检出 origin/main"
+							git -C "${ROOT}" checkout -q -B main refs/remotes/origin/main || die_update "无法检出 origin/main"
 					fi
 				elif ! git -C "${ROOT}" symbolic-ref -q HEAD >/dev/null 2>&1 && git -C "${ROOT}" show-ref --verify --quiet refs/heads/main; then
-					git -C "${ROOT}" checkout -q main
+					git -C "${ROOT}" checkout -q main || die_update "无法切换到 main 分支"
 				elif [ -z "${fetch_failed}" ] && git -C "${ROOT}" rev-parse --abbrev-ref --symbolic-full-name '@{u}' >/dev/null 2>&1; then
-					git -C "${ROOT}" pull --ff-only -q || die "git pull --ff-only 失败"
+					git -C "${ROOT}" pull --ff-only -q || die_update "git pull --ff-only 失败"
 				fi
 			fi
 		fi
@@ -129,20 +155,7 @@ cmd_update() {
 	local up_rc=0
 	JSTACK_UPDATE_TX_DIR="${tx_dir}" python3 -sEB "${ROOT}/scripts/personal-install.py" update || up_rc=$?
 	if [ "${up_rc}" -ne 0 ]; then
-		if [ -n "${is_git}" ]; then
-			local cur_sha=""
-			local cur_branch=""
-			cur_sha=$(git -C "${ROOT}" rev-parse HEAD 2>/dev/null || true)
-			cur_branch=$(git -C "${ROOT}" symbolic-ref -q --short HEAD 2>/dev/null || true)
-			if [ "${cur_sha}" != "${old_sha}" ] || [ "${cur_branch}" != "${old_branch}" ]; then
-				if [ -n "${old_branch}" ]; then
-					git -C "${ROOT}" checkout -q -B "${old_branch}" "${old_sha}" 2>/dev/null ||
-						git -C "${ROOT}" -c advice.detachedHead=false checkout -q "${old_sha}" 2>/dev/null || true
-				else
-					git -C "${ROOT}" -c advice.detachedHead=false checkout -q "${old_sha}" 2>/dev/null || true
-				fi
-			fi
-		fi
+		_restore_git_on_fail
 		JSTACK_ROOT="${ROOT}" python3 -sEB "${runner_dir}/personal-install.py" --restore-update "${tx_dir}" --old-ref "${old_ref}" || true
 		return "${up_rc}"
 	fi

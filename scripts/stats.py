@@ -547,24 +547,35 @@ def compute_stats(cwd: Path, weeks: int = 8) -> dict[str, Any]:
     is_shallow, shallow_shas = _read_shallow_shas(repo_root)
     git_incomplete_reasons: list[str] = []
 
-    log_proc = _run_git(repo_root, [
-        "log", "--first-parent",
-        f"--since={window_start - 86400}",
-        "--format=%H%x09%ct%x09%s",
-        default_ref,
-    ])
-    git_log_ok = (log_proc.returncode == 0)
-    if not git_log_ok:
-        fp_commits: list[tuple[str, int, str]] = []
-        git_incomplete_reasons.append("git log 执行失败")
+    has_target_commit = (_run_git(repo_root, ["rev-parse", "--verify", "-q", f"{default_ref}^{{commit}}"]).returncode == 0)
+    if not has_target_commit:
+        any_rev = _run_git(repo_root, ["rev-list", "-n", "1", "--all"])
+        if any_rev.returncode == 0 and not any_rev.stdout.strip():
+            git_log_ok = True
+            fp_commits: list[tuple[str, int, str]] = []
+        else:
+            git_log_ok = False
+            fp_commits = []
+            git_incomplete_reasons.append("git log 执行失败")
     else:
-        parsed: list[tuple[str, int, str]] = []
-        for ln in log_proc.stdout.splitlines():
-            parts = ln.split("\t", 2)
-            if len(parts) == 3:
-                parsed.append((parts[0], int(parts[1]), parts[2]))
-        parsed.reverse()
-        fp_commits = parsed
+        log_proc = _run_git(repo_root, [
+            "log", "--first-parent",
+            f"--since={window_start - 86400}",
+            "--format=%H%x09%ct%x09%s",
+            default_ref,
+        ])
+        git_log_ok = (log_proc.returncode == 0)
+        if not git_log_ok:
+            fp_commits = []
+            git_incomplete_reasons.append("git log 执行失败")
+        else:
+            parsed: list[tuple[str, int, str]] = []
+            for ln in log_proc.stdout.splitlines():
+                parts = ln.split("\t", 2)
+                if len(parts) == 3:
+                    parsed.append((parts[0], int(parts[1]), parts[2]))
+            parsed.reverse()
+            fp_commits = parsed
 
     shallow_cutoff_ts: int | None = None
     if is_shallow and git_log_ok:

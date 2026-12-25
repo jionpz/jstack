@@ -548,3 +548,12 @@ raise SystemExit(subprocess.call([{real_git!r}, *sys.argv[1:]]))
         self.assertFalse(rep_log_err["git_complete"])
         self.assertEqual([r["merged"] for r in rep_log_err["rows"]], [None, None])
         self.assertEqual([r["rework"] for r in rep_log_err["rows"]], ["数据不全", "数据不全"])
+
+        # 5. Brand-new empty `git init` repository (unborn HEAD) reports clean 0 merged commits (`git_complete=True`), not `git log 执行失败`.
+        empty_repo = self.iso.base / "empty-unborn"
+        empty_repo.mkdir(parents=True)
+        run_cmd(["git", "init", "-qb", "main"], cwd=empty_repo, env=no_gh_env)
+        rep_empty = json.loads(run_cmd([str(JSTACK), "stats", "--weeks", "2", "--json"], cwd=empty_repo, env=no_gh_env).stdout)
+        self.assertTrue(rep_empty["git_complete"])
+        self.assertEqual([r["merged"] for r in rep_empty["rows"]], [0, 0])
+        self.assertEqual([r["rework"] for r in rep_empty["rows"]], ["—", "—"])

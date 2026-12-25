@@ -58,7 +58,7 @@ description: 工作流路由索引（本身不含具体任务做法）：改代�
 - 它们规定的复核次数和结论格式：按第 4 节。
 - 它们要求逐条报告用了哪些原则：不用报。
 - 它们的 `no-prose`、`no-comments` 要删的内容里，有代码答不出的业务原因：先挪到第 6 节说的位置，再删。
-- 新仓第一次用 `matt` 技能缺配置（它们让你先跑 setup）：读 `<matt>/skills/engineering/setup-matt-pocock-skills/SKILL.md`，用 `here.md` 的默认答案按它的步骤初始化，不再逐项问。
+- 新仓第一次用 `matt` 技能缺配置（它们让你先跑 setup）：读 `<matt>/skills/engineering/setup-matt-pocock-skills/SKILL.md`，用 `here.md` 的默认答案初始化（缺说明文件时默认建 `AGENTS.md`），不再逐项问。
 
 ## 3. 先问再做
 
