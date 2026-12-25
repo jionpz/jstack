@@ -117,3 +117,54 @@ class DoctorV6Tests(unittest.TestCase):
         r_sym = run_cmd([str(JSTACK), "doctor", "--json"], env=self.env)
         self.assertEqual(r_sym.returncode, 1)
         self.assertFalse(json.loads(r_sym.stdout)["ok"])
+
+    def test_doctor_detects_missing_workflow_method_files_with_harness_task_and_path(self) -> None:
+        exp_dir = self.iso.base / "gen-wf-check"
+        r_gen = run_cmd([str(JSTACK), "install", "--harness", "generic", "--dest", str(exp_dir)], env=self.env)
+        self.assertEqual(r_gen.returncode, 0, r_gen.stderr)
+
+        bugfix_md = exp_dir / "route/upstream/pstack/skills/poteto-mode/playbooks/bug-fix.md"
+        self.assertTrue(bugfix_md.is_file())
+        bugfix_md.unlink()
+
+        d_json = run_cmd([str(JSTACK), "doctor", "--harness", "generic", "--dest", str(exp_dir), "--json"], env=self.env)
+        self.assertEqual(d_json.returncode, 1, d_json.stdout + d_json.stderr)
+        rep = json.loads(d_json.stdout)
+        self.assertFalse(rep["ok"])
+        self.assertFalse(rep["here"]["ok"])
+        wf_diags = [d for d in rep["diagnostics"] if d["code"] == "WORKFLOW_FILE_MISSING"]
+        self.assertEqual(len(wf_diags), 1, rep["diagnostics"])
+        self.assertEqual(wf_diags[0]["harness"], "generic")
+        self.assertEqual(wf_diags[0]["task"], "修 bug")
+        self.assertEqual(wf_diags[0]["path"], str(bugfix_md))
+
+        d_txt = run_cmd([str(JSTACK), "doctor", "--harness", "generic", "--dest", str(exp_dir)], env=self.env)
+        self.assertEqual(d_txt.returncode, 1)
+        self.assertIn("generic", d_txt.stdout)
+        self.assertIn("修 bug", d_txt.stdout)
+        self.assertIn("playbooks/bug-fix.md", d_txt.stdout)
+
+    def test_doctor_codex_query_failure_and_unregistered_cache_fail_loudly(self) -> None:
+        import sys as _sys
+        from test_personal_install import _fake_codex_shim
+
+        self.iso.write_shim("codex", _fake_codex_shim())
+        self.assertEqual(run_cmd([str(JSTACK), "install", "--harness", "codex"], env=self.env).returncode, 0)
+        d_ok = run_cmd([str(JSTACK), "doctor", "--harness", "codex", "--json"], env=self.env)
+        self.assertEqual(d_ok.returncode, 0, d_ok.stdout)
+
+        # 1. `codex plugin list` fails (exit 42) -> doctor must report ok=False (PLUGIN_BROKEN), never infer active from cache!
+        self.iso.write_shim("codex", "#!/bin/sh\necho 'codex list crashed' >&2\nexit 42\n")
+        d_err = run_cmd([str(JSTACK), "doctor", "--harness", "codex", "--json"], env=self.env)
+        self.assertEqual(d_err.returncode, 1, d_err.stdout)
+        rep_err = json.loads(d_err.stdout)
+        self.assertFalse(rep_err["ok"])
+        self.assertIn("PLUGIN_BROKEN", {d["code"] for d in rep_err["diagnostics"]})
+
+        # 2. `codex plugin list` returns empty `{"installed": []}` while cache dirs exist -> ok=False (PLUGIN_INACTIVE)!
+        self.iso.write_shim("codex", f"#!{_sys.executable}\nprint('{{\"installed\": []}}')\n")
+        d_empty = run_cmd([str(JSTACK), "doctor", "--harness", "codex", "--json"], env=self.env)
+        self.assertEqual(d_empty.returncode, 1, d_empty.stdout)
+        rep_empty = json.loads(d_empty.stdout)
+        self.assertFalse(rep_empty["ok"])
+        self.assertIn("PLUGIN_INACTIVE", {d["code"] for d in rep_empty["diagnostics"]})

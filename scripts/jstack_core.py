@@ -16,8 +16,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import unquote
 
-ROOT = Path(__file__).resolve().parent.parent
-JSTACK_VERSION = "6.0.1"
+ROOT = Path(os.environ["JSTACK_ROOT"]).resolve() if os.environ.get("JSTACK_ROOT") else Path(__file__).resolve().parent.parent
+JSTACK_VERSION = "6.0.2"
 DIST_HARNESSES = ("claude-code", "codex", "omp", "pi", "cursor", "opencode")
 ADAPTER_HARNESSES = ("claude-code", "codex", "pi", "omp", "cursor", "opencode", "generic")
 ADAPTER_CHECK_EXEMPT = {"claude-code.md", "cursor.md", "generic.md"}
@@ -425,11 +425,73 @@ def _unexpected_unpicked_paths(up_dir: Path, picks: list[str], source_name: str 
 def compute_build_stamp(root: Path = ROOT) -> str:
     h = hashlib.sha256()
     h.update(JSTACK_VERSION.encode("utf-8") + b"\0")
-    h.update(Path(__file__).read_bytes() + b"\0")
+    core_py = root / "scripts/jstack_core.py"
+    h.update((core_py.read_bytes() if core_py.is_file() else Path(__file__).read_bytes()) + b"\0")
     h.update((root / "jstack.json").read_bytes() + b"\0")
     for sub in ("skills/route", "upstream/pstack", "upstream/matt"):
         h.update(tree_hash(root / sub).encode("ascii") + b"\0")
     return h.hexdigest()
+
+
+def compute_dist_output_hash(dist_root: Path) -> str:
+    if not dist_root.is_dir():
+        return ""
+    entries: list[bytes] = []
+    for h_name in DIST_HARNESSES:
+        h_dir = dist_root / h_name
+        if not h_dir.is_dir():
+            return ""
+        for dp, dirs, files in os.walk(h_dir, followlinks=False):
+            dirs[:] = sorted(d for d in dirs if d not in IGNORED_DIRS)
+            cur = Path(dp)
+            for d in list(dirs):
+                p = cur / d
+                if p.is_symlink():
+                    dirs.remove(d)
+                    rel = p.relative_to(dist_root).as_posix().encode("utf-8", errors="surrogateescape")
+                    tgt = os.readlink(p).encode("utf-8", errors="surrogateescape")
+                    entries.append(b"L " + rel + b" -> " + tgt + b"\n")
+            for name in sorted(files):
+                if name in IGNORED_NAMES or name.endswith(".pyc"):
+                    continue
+                p = cur / name
+                rel = p.relative_to(dist_root).as_posix().encode("utf-8", errors="surrogateescape")
+                if p.is_symlink():
+                    tgt = os.readlink(p).encode("utf-8", errors="surrogateescape")
+                    entries.append(b"L " + rel + b" -> " + tgt + b"\n")
+                elif p.is_file():
+                    mode_bit = b"X" if (p.stat().st_mode & stat.S_IXUSR) else b"F"
+                    digest = hashlib.sha256(p.read_bytes()).hexdigest().encode("ascii")
+                    entries.append(mode_bit + b" " + digest + b"  " + rel + b"\n")
+    entries.sort()
+    return hashlib.sha256(b"".join(entries)).hexdigest()
+
+
+def read_build_stamp(dist_root: Path) -> tuple[str, str]:
+    stamp_file = dist_root / ".build-stamp"
+    if not stamp_file.is_file() or stamp_file.is_symlink():
+        return "", ""
+    try:
+        lines = [ln.strip() for ln in stamp_file.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    except OSError:
+        return "", ""
+    in_stamp = lines[0] if len(lines) >= 1 else ""
+    out_stamp = lines[1] if len(lines) >= 2 else ""
+    return in_stamp, out_stamp
+
+
+def is_dist_fresh_and_intact(root: Path = ROOT, dist_root: Path | None = None) -> bool:
+    droot = dist_root if dist_root is not None else (root / "dist")
+    if not droot.is_dir() or droot.is_symlink():
+        return False
+    if not all((droot / h).is_dir() for h in DIST_HARNESSES):
+        return False
+    in_stamp, out_stamp = read_build_stamp(droot)
+    if not in_stamp or not out_stamp:
+        return False
+    if in_stamp != compute_build_stamp(root):
+        return False
+    return out_stamp == compute_dist_output_hash(droot)
 
 
 def build_dist(root: Path = ROOT, dist_root: Path | None = None) -> Path:
@@ -498,7 +560,8 @@ def build_dist(root: Path = ROOT, dist_root: Path | None = None) -> Path:
                 _write_json(m_dst / "package.json", _pi_package_manifest("matt", matt_ver))
                 _write_json(j_dst / "package.json", _pi_package_manifest("jstack", JSTACK_VERSION))
 
-        atomic_write_text(stage / ".build-stamp", compute_build_stamp(root) + "\n")
+        out_hash = compute_dist_output_hash(stage)
+        atomic_write_text(stage / ".build-stamp", f"{compute_build_stamp(root)}\n{out_hash}\n")
 
         backup: Path | None = None
         if out_root.exists() or out_root.is_symlink():
@@ -864,13 +927,10 @@ def cmd_check(root: Path = ROOT) -> int:
     else:
         ok("检查 7：各宿主对照表完整覆盖上游 claude-code.md 全部映射行")
 
-    # 8. dist/ skills & docs byte-identical to picked upstream/, agents/ body byte-identical
+    # 8. dist/ skills & docs byte-identical to picked upstream/, route & manifests byte-identical to build, agents/ body byte-identical
     dist_dir = root / "dist"
-    stamp_file = dist_dir / ".build-stamp"
-    if not dist_dir.is_dir() or (
-        not pick_errs
-        and (not stamp_file.is_file() or stamp_file.read_text(encoding="utf-8").strip() != compute_build_stamp(root))
-    ):
+    in_stamp, _ = read_build_stamp(dist_dir)
+    if not dist_dir.is_dir() or (not pick_errs and in_stamp != compute_build_stamp(root)):
         try:
             build_dist(root, dist_dir)
         except CoreError as exc:
@@ -882,9 +942,11 @@ def cmd_check(root: Path = ROOT) -> int:
             exp_root = Path(td8)
             exp_p = exp_root / "pstack"
             exp_m = exp_root / "matt"
+            exp_dist = exp_root / "exp-dist"
             try:
                 copy_picked_source(root / "upstream/pstack", parse_source_picks(cfg, "pstack"), exp_p, "pstack")
                 copy_picked_source(root / "upstream/matt", parse_source_picks(cfg, "matt"), exp_m, "matt")
+                build_dist(root, exp_dist)
             except CoreError as exc:
                 dist_errs.append(str(exc))
             else:
@@ -894,6 +956,13 @@ def cmd_check(root: Path = ROOT) -> int:
                     for af in sorted(up_agents_dir.glob("*.md")):
                         _, body = split_frontmatter(af.read_text(encoding="utf-8"))
                         up_agents[af.name] = body
+
+                extra_top = sorted(
+                    p.name for p in dist_dir.iterdir()
+                    if p.name not in (*DIST_HARNESSES, ".build-stamp") and p.name not in IGNORED_NAMES
+                )
+                for et in extra_top:
+                    dist_errs.append(f"dist 存在多余顶层项：{et}")
 
                 for h in DIST_HARNESSES:
                     hd = dist_dir / h
@@ -906,6 +975,8 @@ def cmd_check(root: Path = ROOT) -> int:
                         dist_errs.extend(compare_dirs_exact(exp_p / "docs", hd / "pstack/docs", f"dist/{h}/pstack/docs"))
                     if (exp_m / "skills").is_dir():
                         dist_errs.extend(compare_dirs_exact(exp_m / "skills", hd / "matt/skills", f"dist/{h}/matt/skills"))
+                    if (root / "skills/route").is_dir():
+                        dist_errs.extend(compare_dirs_exact(root / "skills/route", hd / "jstack/skills/route", f"dist/{h}/jstack/skills/route"))
                     da_dir = hd / "pstack/agents"
                     if up_agents:
                         if not da_dir.is_dir():
@@ -920,12 +991,15 @@ def cmd_check(root: Path = ROOT) -> int:
                                     _, got_body = split_frontmatter(ap.read_text(encoding="utf-8"))
                                     if got_body != want_body:
                                         dist_errs.append(f"dist/{h}/pstack/agents/{aname} 正文与上游不一致")
+                    dist_errs.extend(compare_dirs_exact(exp_dist / h, hd, f"dist/{h}"))
+                # Deduplicate while preserving order
+                dist_errs = list(dict.fromkeys(dist_errs))
     if dist_errs:
-        fail("检查 8（dist 与上游逐字节一致及 agents 正文一致）未通过：", dist_errs)
+        fail("检查 8（dist 与上游/route 逐字节一致及构建完整性）未通过：", dist_errs)
     elif dist_dir.is_dir():
-        ok("检查 8：dist/ 各宿主 skills/、docs/ 与 upstream/ 逐字节一致，agents/ 正文一致")
+        ok("检查 8：dist/ 各宿主 skills/、docs/、route/、清单与构建源逐字节一致，agents/ 正文一致")
 
-    # 9. route <= 150 lines
+    # 9. route <= ROUTE_MAX_LINES
     if not route_path.is_file():
         fail("检查 9（route 行数门禁）未通过：", ["缺少 skills/route/SKILL.md"])
     else:
@@ -1002,7 +1076,13 @@ def _find_added_external_ops(old_files: dict[str, tuple[bytes, bool]], new_files
     return hits
 
 
-def _upgrade_one(root: Path, cfg: dict[str, Any], source: str, ref_override: str | None) -> tuple[bool, str]:
+def _stage_upgrade_one(
+    root: Path,
+    cfg: dict[str, Any],
+    source: str,
+    ref_override: str | None,
+    stage_parent: Path,
+) -> dict[str, Any]:
     sources = cfg.get("sources") or {}
     if source not in ("pstack", "matt") or source not in sources:
         raise CoreError(f"未知上游源：{source}（可选：pstack, matt）")
@@ -1024,72 +1104,77 @@ def _upgrade_one(root: Path, cfg: dict[str, Any], source: str, ref_override: str
         else []
     )
 
-    with tempfile.TemporaryDirectory(prefix=f"jstack-up-{source}-") as td:
-        tmp = Path(td)
-        clone_dir = tmp / "repo"
-        clone_dir.mkdir()
-        print(f"拉取 {source} ({repo_url} @ {target_ref}) ...", file=sys.stderr)
-        subprocess.run(["git", "init", "-q", str(clone_dir)], check=True)
-        subprocess.run(["git", "-C", str(clone_dir), "remote", "add", "origin", repo_url], check=True)
-        if sub_path != ".":
-            subprocess.run(["git", "-C", str(clone_dir), "sparse-checkout", "set", sub_path], check=True)
-        fetch = subprocess.run(
-            ["git", "-C", str(clone_dir), "fetch", "-q", "--depth", "1", "--filter=blob:none", "origin", target_ref],
-            capture_output=True, text=True, check=False,
-        )
-        if fetch.returncode != 0:
-            fetch2 = subprocess.run(["git", "-C", str(clone_dir), "fetch", "-q", "origin"], capture_output=True, text=True, check=False)
-            if fetch2.returncode != 0:
-                raise CoreError(f"拉取 {repo_url} ({target_ref}) 失败：{(fetch.stderr or fetch2.stderr).strip()}")
-            co = subprocess.run(["git", "-C", str(clone_dir), "-c", "advice.detachedHead=false", "checkout", "-q", target_ref], capture_output=True, text=True, check=False)
-            if co.returncode != 0:
-                raise CoreError(f"检出 {target_ref} 失败：{co.stderr.strip()}")
-        else:
-            subprocess.run(["git", "-C", str(clone_dir), "-c", "advice.detachedHead=false", "checkout", "-q", "FETCH_HEAD"], check=True)
+    tmp = stage_parent / f"work-{source}"
+    clone_dir = tmp / "repo"
+    clone_dir.mkdir(parents=True)
+    print(f"拉取 {source} ({repo_url} @ {target_ref}) ...", file=sys.stderr)
+    subprocess.run(["git", "init", "-q", str(clone_dir)], check=True)
+    subprocess.run(["git", "-C", str(clone_dir), "remote", "add", "origin", repo_url], check=True)
+    if sub_path != ".":
+        subprocess.run(["git", "-C", str(clone_dir), "sparse-checkout", "set", sub_path], check=True)
+    fetch = subprocess.run(
+        ["git", "-C", str(clone_dir), "fetch", "-q", "--depth", "1", "--filter=blob:none", "origin", target_ref],
+        capture_output=True, text=True, check=False,
+    )
+    if fetch.returncode != 0:
+        fetch2 = subprocess.run(["git", "-C", str(clone_dir), "fetch", "-q", "origin"], capture_output=True, text=True, check=False)
+        if fetch2.returncode != 0:
+            raise CoreError(f"拉取 {repo_url} ({target_ref}) 失败：{(fetch.stderr or fetch2.stderr).strip()}")
+        co = subprocess.run(["git", "-C", str(clone_dir), "-c", "advice.detachedHead=false", "checkout", "-q", target_ref], capture_output=True, text=True, check=False)
+        if co.returncode != 0:
+            raise CoreError(f"检出 {target_ref} 失败：{co.stderr.strip()}")
+    else:
+        subprocess.run(["git", "-C", str(clone_dir), "-c", "advice.detachedHead=false", "checkout", "-q", "FETCH_HEAD"], check=True)
 
-        new_sha = subprocess.check_output(["git", "-C", str(clone_dir), "rev-parse", "HEAD"], text=True).strip()
-        sub_root = clone_dir if sub_path == "." else (clone_dir / sub_path)
-        if not sub_root.is_dir():
-            raise CoreError(f"上游 {new_sha[:7]} 缺少路径：{sub_path}")
-        new_ver = _read_upstream_version(sub_root)
-        upstream_all_skills = set(find_skill_names_in_dir(sub_root / "skills").keys())
+    new_sha = subprocess.check_output(["git", "-C", str(clone_dir), "rev-parse", "HEAD"], text=True).strip()
+    sub_root = clone_dir if sub_path == "." else (clone_dir / sub_path)
+    if not sub_root.is_dir():
+        raise CoreError(f"上游 {new_sha[:7]} 缺少路径：{sub_path}")
+    new_ver = _read_upstream_version(sub_root)
+    upstream_all_skills = set(find_skill_names_in_dir(sub_root / "skills").keys())
 
-        stage_dir = tmp / "picked"
-        norm_picks = [normalize_pick_entry(str(p), source) for p in picks]
-        if norm_picks == ["*"]:
-            copy_clean_tree(sub_root, stage_dir)
-            if (stage_dir / ".git").exists():
-                shutil.rmtree(stage_dir / ".git")
-        else:
-            stage_dir.mkdir(parents=True, exist_ok=True)
-            for p in norm_picks:
-                sp = sub_root / p
-                if not sp.exists():
-                    raise CoreError(f"上游 {source} ({new_sha[:7]}) 中缺少 pick 路径：{p}")
-                dp = stage_dir / p
-                if sp.is_dir():
-                    copy_clean_tree(sp, dp)
-                else:
-                    dp.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copy2(sp, dp)
+    stage_dir = stage_parent / f"picked-{source}"
+    norm_picks = [normalize_pick_entry(str(p), source) for p in picks]
+    if norm_picks == ["*"]:
+        copy_clean_tree(sub_root, stage_dir)
+        if (stage_dir / ".git").exists():
+            shutil.rmtree(stage_dir / ".git")
+    else:
+        stage_dir.mkdir(parents=True, exist_ok=True)
+        for p in norm_picks:
+            sp = sub_root / p
+            if not sp.exists():
+                raise CoreError(f"上游 {source} ({new_sha[:7]}) 中缺少 pick 路径：{p}")
+            dp = stage_dir / p
+            if sp.is_dir():
+                copy_clean_tree(sp, dp)
+            else:
+                dp.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(sp, dp)
 
-        new_tree = tree_hash(stage_dir)
-        new_skills = set(find_skill_names_in_dir(stage_dir / "skills").keys())
-        new_files = _collect_rel_files_meta(stage_dir)
-        new_cc_rows = (
-            extract_table_left_columns((stage_dir / "docs/harness/claude-code.md").read_text(encoding="utf-8"))
-            if (stage_dir / "docs/harness/claude-code.md").is_file()
-            else []
-        )
+    shutil.rmtree(clone_dir, ignore_errors=True)
 
-        if new_sha == old_sha and new_ver == old_ver and new_tree == old_tree and vendor_dir.is_dir() and tree_hash(vendor_dir) == new_tree:
-            summary = f"## 升级 `{source}`\n\n上游没有变化（当前已是 `{new_ver}` @ `{new_sha[:7]}`）。\n"
-            return False, summary
+    new_tree = tree_hash(stage_dir)
+    new_skills = set(find_skill_names_in_dir(stage_dir / "skills").keys())
+    new_files = _collect_rel_files_meta(stage_dir)
+    new_cc_rows = (
+        extract_table_left_columns((stage_dir / "docs/harness/claude-code.md").read_text(encoding="utf-8"))
+        if (stage_dir / "docs/harness/claude-code.md").is_file()
+        else []
+    )
 
-        copy_clean_tree(stage_dir, vendor_dir)
-        scfg["sha"] = new_sha
-        scfg["version"] = new_ver
-        scfg["tree"] = new_tree
+    if new_sha == old_sha and new_ver == old_ver and new_tree == old_tree and vendor_dir.is_dir() and tree_hash(vendor_dir) == new_tree:
+        summary = f"## 升级 `{source}`\n\n上游没有变化（当前已是 `{new_ver}` @ `{new_sha[:7]}`）。\n"
+        return {
+            "source": source,
+            "changed": False,
+            "summary": summary,
+            "stage_dir": stage_dir,
+            "vendor_dir": vendor_dir,
+            "sha": new_sha,
+            "version": new_ver,
+            "tree": new_tree,
+        }
 
     added_skills = sorted(new_skills - old_skills)
     removed_skills = sorted(old_skills - new_skills)
@@ -1158,7 +1243,16 @@ def _upgrade_one(root: Path, cfg: dict[str, Any], source: str, ref_override: str
     else:
         lines.append("- 无")
 
-    return True, "\n".join(lines) + "\n"
+    return {
+        "source": source,
+        "changed": True,
+        "summary": "\n".join(lines) + "\n",
+        "stage_dir": stage_dir,
+        "vendor_dir": vendor_dir,
+        "sha": new_sha,
+        "version": new_ver,
+        "tree": new_tree,
+    }
 
 
 def cmd_upgrade(root: Path, argv: list[str]) -> int:
@@ -1171,19 +1265,48 @@ def cmd_upgrade(root: Path, argv: list[str]) -> int:
     ref_override = argv[1] if len(argv) == 2 else None
 
     cfg = load_jstack_json(root)
-    any_changed = False
-    summaries: list[str] = []
-    for src in targets:
-        changed, summary = _upgrade_one(root, cfg, src, ref_override)
-        any_changed = any_changed or changed
-        summaries.append(summary.rstrip())
+    jstack_json_path = root / "jstack.json"
+    orig_jstack_json = jstack_json_path.read_text(encoding="utf-8")
+    upstream_parent = root / "upstream"
+    upstream_parent.mkdir(parents=True, exist_ok=True)
 
-    if any_changed:
-        _write_json(root / "jstack.json", cfg)
-        if (root / "dist").is_dir():
-            build_dist(root)
+    with tempfile.TemporaryDirectory(prefix="jstack-up-", dir=upstream_parent) as td:
+        stage_parent = Path(td)
+        staged = [_stage_upgrade_one(root, cfg, src, ref_override, stage_parent) for src in targets]
+        changed_items = [item for item in staged if item["changed"]]
 
-    print("\n\n".join(summaries))
+        if changed_items:
+            backups: list[tuple[Path, Path | None]] = []
+            try:
+                for item in changed_items:
+                    src = item["source"]
+                    vdir = item["vendor_dir"]
+                    bak: Path | None = None
+                    if vdir.exists() or vdir.is_symlink():
+                        bak = stage_parent / f"bak-{src}"
+                        os.replace(vdir, bak)
+                    backups.append((vdir, bak))
+                    os.replace(item["stage_dir"], vdir)
+                    cfg["sources"][src]["sha"] = item["sha"]
+                    cfg["sources"][src]["version"] = item["version"]
+                    cfg["sources"][src]["tree"] = item["tree"]
+                _write_json(jstack_json_path, cfg)
+            except BaseException:
+                for vdir, bak in reversed(backups):
+                    if vdir.exists() or vdir.is_symlink():
+                        if vdir.is_symlink() or vdir.is_file():
+                            vdir.unlink()
+                        else:
+                            shutil.rmtree(vdir, ignore_errors=True)
+                    if bak is not None and (bak.exists() or bak.is_symlink()):
+                        os.replace(bak, vdir)
+                atomic_write_text(jstack_json_path, orig_jstack_json)
+                raise
+
+    if any(item["changed"] for item in staged) and (root / "dist").is_dir():
+        build_dist(root)
+
+    print("\n\n".join(item["summary"].rstrip() for item in staged))
     return 0
 
 
