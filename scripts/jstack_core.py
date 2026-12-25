@@ -34,7 +34,7 @@ EXTERNAL_OP_RE = re.compile(
     re.I,
 )
 
-FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
+FENCE_RE = re.compile(r"^[ \t>]*(`{3,}|~{3,})(.*)$")
 INLINE_CODE_RE = re.compile(r"(`+)(?:(?!\1).)+?\1")
 INLINE_LINK_RE = re.compile(r"!?\[[^\]]*\]\(\s*(?:<([^>\n]+)>|([^\s)\"']+))(?:\s+[\"'][^\"']*[\"'])?\s*\)")
 REF_LINK_RE = re.compile(r"^ {0,3}\[[^\]]+\]:\s*<?([^\s>]+)>?")
@@ -232,11 +232,35 @@ def normalize_pick_entry(raw_p: str, source_name: str) -> str:
     return "/".join(parts)
 
 
-def matt_skill_relpaths(cfg: dict[str, Any]) -> list[str]:
-    picks = [normalize_pick_entry(str(p), "matt") for p in (cfg["sources"]["matt"].get("pick") or [])]
-    if picks == ["*"]:
-        return ["./skills"]
-    return [f"./{p}" for p in picks if p.startswith("skills/")]
+def parse_source_picks(cfg: dict[str, Any], source_name: str) -> list[str]:
+    sources = cfg.get("sources")
+    if not isinstance(sources, dict):
+        raise CoreError("jstack.json 的 sources 必须是 JSON 对象")
+    scfg = sources.get(source_name)
+    if not isinstance(scfg, dict):
+        raise CoreError(f"jstack.json 缺少有效的 sources.{source_name}")
+    if "pick" not in scfg or scfg["pick"] is None:
+        return ["*"]
+    raw = scfg["pick"]
+    if not isinstance(raw, list) or not raw or any(not isinstance(x, str) for x in raw):
+        raise CoreError(f"{source_name} 的 pick 必须是非空字符串数组")
+    out: list[str] = []
+    for item in raw:
+        norm = normalize_pick_entry(item, source_name)
+        if norm == "SKILL.md" or norm.endswith("/SKILL.md"):
+            raise CoreError(f"{source_name} 的 pick 应填写技能目录而非 SKILL.md 文件：{item!r}")
+        if norm not in out:
+            out.append(norm)
+    if "*" in out and len(out) > 1:
+        raise CoreError(f"{source_name} 的 pick 中 '*' 不能与其它路径混写")
+    return out
+
+
+def matt_skill_relpaths(matt_dir: Path) -> list[str]:
+    sroot = matt_dir / "skills"
+    if not sroot.is_dir():
+        return []
+    return [f"./{sm.parent.relative_to(matt_dir).as_posix()}" for sm in sorted(sroot.rglob("SKILL.md")) if sm.is_file()]
 
 
 def _claude_manifest_matt(version: str, skill_paths: list[str]) -> dict[str, Any]:
@@ -419,9 +443,8 @@ def build_dist(root: Path = ROOT, dist_root: Path | None = None) -> Path:
 
     pstack_ver = str(cfg["sources"]["pstack"]["version"])
     matt_ver = str(cfg["sources"]["matt"]["version"])
-    pstack_picks = list(cfg["sources"]["pstack"].get("pick") or ["*"])
-    matt_picks = list(cfg["sources"]["matt"].get("pick") or ["*"])
-    matt_skills = matt_skill_relpaths(cfg)
+    pstack_picks = parse_source_picks(cfg, "pstack")
+    matt_picks = parse_source_picks(cfg, "matt")
     pstack_mf_path = up_pstack / ".claude-plugin/plugin.json"
     pstack_claude_mf = json.loads(pstack_mf_path.read_text(encoding="utf-8")) if pstack_mf_path.is_file() else {"version": pstack_ver}
 
@@ -438,6 +461,7 @@ def build_dist(root: Path = ROOT, dist_root: Path | None = None) -> Path:
             copy_picked_source(up_pstack, pstack_picks, p_dst, "pstack")
             copy_picked_source(up_matt, matt_picks, m_dst, "matt")
             copy_clean_tree(route_src, j_dst / "skills/route")
+            matt_skills = matt_skill_relpaths(m_dst)
 
             agents_dir = p_dst / "agents"
             if agents_dir.is_dir():
@@ -517,20 +541,27 @@ def extract_setup_pstack_roles(setup_skill_md: str) -> list[str]:
     return roles
 
 
+def _toggle_fence(line: str, in_fence: tuple[str, int] | None) -> tuple[tuple[str, int] | None, bool]:
+    mf = FENCE_RE.match(line)
+    if not mf:
+        return in_fence, False
+    tok, rest = mf.group(1), mf.group(2)
+    if in_fence is None:
+        if tok[0] == "`" and "`" in rest:
+            return None, False
+        return (tok[0], len(tok)), True
+    if tok[0] == in_fence[0] and len(tok) >= in_fence[1] and not rest.strip():
+        return None, True
+    return in_fence, False
+
+
 def extract_table_left_columns(md_text: str) -> list[str]:
     cols: list[str] = []
     lines = md_text.splitlines()
     in_fence: tuple[str, int] | None = None
     for i, ln in enumerate(lines):
-        mf = FENCE_RE.match(ln)
-        if mf:
-            tok = mf.group(1)
-            if in_fence is None:
-                in_fence = (tok[0], len(tok))
-            elif tok[0] == in_fence[0] and len(tok) >= in_fence[1] and not ln[mf.end():].strip():
-                in_fence = None
-            continue
-        if in_fence is not None:
+        in_fence, is_delim = _toggle_fence(ln, in_fence)
+        if is_delim or in_fence is not None:
             continue
         if not ln.startswith("|") or re.match(r"^\|\s*:?---", ln):
             continue
@@ -548,15 +579,8 @@ def extract_markdown_links(text: str) -> list[tuple[int, str]]:
     targets: list[tuple[int, str]] = []
     in_fence: tuple[str, int] | None = None
     for lineno, line in enumerate(text.splitlines(), 1):
-        mf = FENCE_RE.match(line)
-        if mf:
-            tok = mf.group(1)
-            if in_fence is None:
-                in_fence = (tok[0], len(tok))
-            elif tok[0] == in_fence[0] and len(tok) >= in_fence[1] and not line[mf.end():].strip():
-                in_fence = None
-            continue
-        if in_fence is not None:
+        in_fence, is_delim = _toggle_fence(line, in_fence)
+        if is_delim or in_fence is not None:
             continue
         clean = INLINE_CODE_RE.sub("", line)
         found = False
@@ -686,15 +710,13 @@ def cmd_check(root: Path = ROOT) -> int:
     else:
         ok("检查 1：upstream/pstack 与 upstream/matt 与 jstack.json tree 逐字节一致，且无 patches/")
 
-    # 2. pick paths exist in upstream, no unpicked residue in upstream, & no duplicate skill names
+    # 2. pick paths exist in upstream, no unpicked residue in upstream, >=1 skill per source, & no duplicate skill names
     pick_errs: list[str] = []
     skill_owners: dict[str, list[str]] = {"route": ["jstack:skills/route/SKILL.md"]}
     for name in ("pstack", "matt"):
-        scfg = sources.get(name) or {}
         vdir = root / "upstream" / name
-        raw_picks = list(scfg.get("pick") or [])
         try:
-            picks = [normalize_pick_entry(str(p), name) for p in raw_picks]
+            picks = parse_source_picks(cfg, name)
         except CoreError as exc:
             pick_errs.append(str(exc))
             continue
@@ -710,13 +732,17 @@ def cmd_check(root: Path = ROOT) -> int:
             preview = ", ".join(extras[:5]) + (" ..." if len(extras) > 5 else "")
             pick_errs.append(f"upstream/{name} 存在未在 pick 中列出的多余文件（共 {len(extras)} 个，如 {preview}；请运行 ./jstack upgrade {name} <锁定提交> 同步）")
         sroot = vdir / "skills"
+        src_skill_count = 0
         if sroot.is_dir():
             for sm in sorted(sroot.rglob("SKILL.md")):
                 rel_sm = sm.relative_to(vdir).as_posix()
                 if picks != ["*"] and not any(rel_sm == p or rel_sm.startswith(p + "/") for p in picks):
                     continue
+                src_skill_count += 1
                 sname = sm.parent.name
                 skill_owners.setdefault(sname, []).append(f"{name}:{rel_sm}")
+        if src_skill_count == 0:
+            pick_errs.append(f"{name} 的 pick 未收录任何技能（SKILL.md）")
     for sname, owners in sorted(skill_owners.items()):
         if len(owners) > 1:
             pick_errs.append(f"技能重名 {sname!r}：{', '.join(owners)}")
@@ -845,8 +871,8 @@ def cmd_check(root: Path = ROOT) -> int:
             exp_p = exp_root / "pstack"
             exp_m = exp_root / "matt"
             try:
-                copy_picked_source(root / "upstream/pstack", list((sources.get("pstack") or {}).get("pick") or ["*"]), exp_p, "pstack")
-                copy_picked_source(root / "upstream/matt", list((sources.get("matt") or {}).get("pick") or ["*"]), exp_m, "matt")
+                copy_picked_source(root / "upstream/pstack", parse_source_picks(cfg, "pstack"), exp_p, "pstack")
+                copy_picked_source(root / "upstream/matt", parse_source_picks(cfg, "matt"), exp_m, "matt")
             except CoreError as exc:
                 dist_errs.append(str(exc))
             else:
@@ -975,7 +1001,7 @@ def _upgrade_one(root: Path, cfg: dict[str, Any], source: str, ref_override: str
     old_sha = str(scfg.get("sha") or "")
     old_ver = str(scfg.get("version") or "")
     old_tree = str(scfg.get("tree") or "")
-    picks = list(scfg.get("pick") or ["*"])
+    picks = parse_source_picks(cfg, source)
     vendor_dir = root / "upstream" / source
 
     old_skills = set(find_skill_names_in_dir(vendor_dir / "skills").keys())

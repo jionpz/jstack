@@ -388,11 +388,13 @@ def _has_any_skill_md(base_dir: Path) -> bool:
 def verify_here_paths_exist(route_dir: Path, harness: str, pstack_dir: Path, matt_dir: Path) -> None:
     here_file = route_dir / "here.md"
     adapter_file = route_dir / "harness" / f"{harness}.md"
+    p_expect_skills = _has_any_skill_md(ROOT / "dist/claude-code/pstack")
+    m_expect_skills = _has_any_skill_md(ROOT / "dist/claude-code/matt")
     checks = [
         (here_file, here_file.is_file()),
         (adapter_file, adapter_file.is_file()),
-        (pstack_dir, _has_any_skill_md(pstack_dir)),
-        (matt_dir, _has_any_skill_md(matt_dir)),
+        (pstack_dir, _has_any_skill_md(pstack_dir) if p_expect_skills else pstack_dir.is_dir()),
+        (matt_dir, _has_any_skill_md(matt_dir) if m_expect_skills else matt_dir.is_dir()),
     ]
     missing = [str(p) for p, ok in checks if not ok]
     if missing:
@@ -760,11 +762,17 @@ def opencode_sync(repo_cfg: dict[str, Any], role_models: list[tuple[str, str]], 
     p_ver = plugin_version(repo_cfg, "pstack")
     p_src_files = scan_tree_files(pstack_sdir, ignore_node_modules=True)
     agent_payloads = {name: (pstack_sdir / "agents" / f"{name}.md").read_bytes() for name in _available_agent_names(pstack_sdir)}
-    agents_ok = all(
-        (agents_dir / f"{n}.md").is_file()
-        and not (agents_dir / f"{n}.md").is_symlink()
-        and (agents_dir / f"{n}.md").read_bytes() == b
-        for n, b in agent_payloads.items()
+    recorded_oc_agents = dict((p_receipt or {}).get("agent_files") or {})
+    stale_oc_agents = sorted(set(recorded_oc_agents.keys()) - set(agent_payloads.keys()))
+    agents_ok = (
+        not stale_oc_agents
+        and (p_receipt is None or set(recorded_oc_agents.keys()) == set(agent_payloads.keys()))
+        and all(
+            (agents_dir / f"{n}.md").is_file()
+            and not (agents_dir / f"{n}.md").is_symlink()
+            and (agents_dir / f"{n}.md").read_bytes() == b
+            for n, b in agent_payloads.items()
+        )
     )
     p_tree_ok = pstack_target.is_dir() and not diff_trees(scan_tree_files(pstack_target, ignore_node_modules=True), p_src_files)
 
@@ -779,6 +787,11 @@ def opencode_sync(repo_cfg: dict[str, Any], role_models: list[tuple[str, str]], 
             if not (ap.is_file() and not ap.is_symlink() and ap.read_bytes() == payload):
                 atomic_write_bytes(ap, payload, mode=0o644)
             agent_hashes[name] = sha256_bytes(payload)
+        for old_name in stale_oc_agents:
+            ap_old = agents_dir / f"{old_name}.md"
+            if ap_old.is_file() and not ap_old.is_symlink():
+                ap_old.unlink()
+        remove_if_empty(agents_dir)
         write_receipt(receipts_dir / "pstack.json", {
             "harness": "opencode",
             "plugin": "pstack",
@@ -1121,11 +1134,17 @@ def pi_sync(repo_cfg: dict[str, Any], role_models: list[tuple[str, str]], matt_c
         if p == "pstack":
             for name in _available_agent_names(sdir):
                 agent_payloads[name] = (sdir / "agents" / f"{name}.md").read_bytes()
-        agents_ok = all(
-            (agent_dir / "agents" / f"{n}.md").is_file()
-            and not (agent_dir / "agents" / f"{n}.md").is_symlink()
-            and (agent_dir / "agents" / f"{n}.md").read_bytes() == b
-            for n, b in agent_payloads.items()
+        recorded_pi_agents = dict((receipt or {}).get("agent_files") or {}) if p == "pstack" else {}
+        stale_pi_agents = sorted(set(recorded_pi_agents.keys()) - set(agent_payloads.keys()))
+        agents_ok = (
+            not stale_pi_agents
+            and (receipt is None or p != "pstack" or set(recorded_pi_agents.keys()) == set(agent_payloads.keys()))
+            and all(
+                (agent_dir / "agents" / f"{n}.md").is_file()
+                and not (agent_dir / "agents" / f"{n}.md").is_symlink()
+                and (agent_dir / "agents" / f"{n}.md").read_bytes() == b
+                for n, b in agent_payloads.items()
+            )
         )
         registered = pi_settings_has_pkg(agent_dir, pkg_dir)
         tree_ok = pkg_dir.is_dir() and not diff_trees(scan_tree_files(pkg_dir), expected_files)
@@ -1142,6 +1161,12 @@ def pi_sync(repo_cfg: dict[str, Any], role_models: list[tuple[str, str]], matt_c
             if not (ap.is_file() and not ap.is_symlink() and ap.read_bytes() == payload):
                 atomic_write_bytes(ap, payload, mode=0o644)
             agent_hashes[name] = sha256_bytes(payload)
+        for old_name in stale_pi_agents:
+            ap_old = agent_dir / "agents" / f"{old_name}.md"
+            if ap_old.is_file() and not ap_old.is_symlink():
+                ap_old.unlink()
+        if p == "pstack":
+            remove_if_empty(agent_dir / "agents")
         if not registered:
             run_cli(["pi", "install", str(pkg_dir), "--no-approve"], env_extra=env_extra)
             if orig_mode is not None and settings_path.is_file() and not settings_path.is_symlink():

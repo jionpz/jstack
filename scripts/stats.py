@@ -26,8 +26,8 @@ USAGE = """用法：
 FIX_SUBJECT_RE = re.compile(r"^(?:(?:hot)?fix(?:\([^)]*\))?[!:]?(?:\s|$)|修复)", re.I)
 HUNK_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 PORCELAIN_SHA_RE = re.compile(r"^([0-9a-f]{40}) \d+ \d+")
-REVIEW_LINE_RE = re.compile(r"^[ \t>*#`-]*\*{0,2}复核\*{0,2}`*[：:]\s*(.+?)[`*\s]*$", re.M)
-FENCE_LINE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
+REVIEW_LINE_RE = re.compile(r"^ {0,3}(?:[-*+][ \t]+)?`*\*{0,2}复核\*{0,2}`*[：:]\s*(.+?)[`*\s]*$", re.M)
+FENCE_LINE_RE = re.compile(r"^[ \t>]*(?:[-*+][ \t]+)?[ \t]*(`{3,}|~{3,})(.*)$")
 ROUNDS_RE = re.compile(r"(\d+)\s*轮")
 PR_NUM_SUBJECT_RE = re.compile(r"\(#(\d+)\)\s*$")
 ROOT_DOC_STEMS = {"license", "copying", "changelog", "changes", "notice", "authors"}
@@ -39,12 +39,14 @@ def _strip_fenced_code_blocks(md_text: str) -> str:
     for ln in md_text.splitlines():
         m = FENCE_LINE_RE.match(ln)
         if m:
-            tok = m.group(1)
+            tok, rest = m.group(1), m.group(2)
             if in_fence is None:
-                in_fence = (tok[0], len(tok))
-            elif tok[0] == in_fence[0] and len(tok) >= in_fence[1] and not ln[m.end():].strip():
+                if not (tok[0] == "`" and "`" in rest):
+                    in_fence = (tok[0], len(tok))
+                    continue
+            elif tok[0] == in_fence[0] and len(tok) >= in_fence[1] and not rest.strip():
                 in_fence = None
-            continue
+                continue
         if in_fence is None:
             out.append(ln)
     return "\n".join(out)
@@ -297,15 +299,16 @@ def _fmt_rate(num: int, den: int) -> str:
 
 
 def compute_stats(cwd: Path, weeks: int = 8) -> dict[str, Any]:
-    chk = _run_git(cwd, ["rev-parse", "--is-inside-work-tree"])
-    if chk.returncode != 0:
+    top = _run_git(cwd, ["rev-parse", "--show-toplevel"])
+    if top.returncode != 0 or not top.stdout.strip():
         raise RuntimeError(f"当前目录不是 Git 仓库：{cwd}")
+    repo_root = Path(top.stdout.strip())
 
     now_ts = int(time.time())
     window_start = now_ts - weeks * 7 * 86400
-    default_ref = _detect_default_ref(cwd)
+    default_ref = _detect_default_ref(repo_root)
 
-    log_proc = _run_git(cwd, [
+    log_proc = _run_git(repo_root, [
         "log", "--first-parent",
         f"--since={window_start - 86400}",
         "--format=%H%x09%ct%x09%s",
@@ -322,15 +325,15 @@ def compute_stats(cwd: Path, weeks: int = 8) -> dict[str, Any]:
         parsed.reverse()
         fp_commits = parsed
 
-    rework_map = compute_rework_map(cwd, fp_commits)
-    nwo = _probe_gh_repo(cwd)
+    rework_map = compute_rework_map(repo_root, fp_commits)
+    nwo = _probe_gh_repo(repo_root)
     gh_enabled = nwo is not None
 
     pr_by_sha: dict[str, dict[str, Any]] = {}
     pr_by_num: dict[int, dict[str, Any]] = {}
     nh_events: list[tuple[int, float | None]] = []
     if gh_enabled and nwo is not None:
-        prs, nh_events = _collect_gh_prs_and_needs_human(cwd, nwo, window_start, now_ts)
+        prs, nh_events = _collect_gh_prs_and_needs_human(repo_root, nwo, window_start, now_ts)
         for pr in prs:
             mc = (pr.get("mergeCommit") or {}).get("oid")
             if isinstance(mc, str) and mc:

@@ -42,13 +42,17 @@ _smoke_verify_upstream_zero_diff() {
 	local matt_p
 	pstack_p=$(jq -r '.here.entries.pstack.path // empty' "${doctor_json}")
 	matt_p=$(jq -r '.here.entries.matt.path // empty' "${doctor_json}")
-	[ -n "${pstack_p}" ] && [ -d "${pstack_p}/skills" ] || { say "✗ ${label}: here.md 中 pstack 路径无效"; return 1; }
-	[ -n "${matt_p}" ] && [ -d "${matt_p}/skills" ] || { say "✗ ${label}: here.md 中 matt 路径无效"; return 1; }
-	diff -rq -x .DS_Store "${ROOT}/dist/claude-code/pstack/skills" "${pstack_p}/skills" >/dev/null || { say "✗ ${label}: 已装 pstack/skills 与构建源有差异"; return 1; }
+	[ -n "${pstack_p}" ] && [ -d "${pstack_p}" ] || { say "✗ ${label}: here.md 中 pstack 路径无效"; return 1; }
+	[ -n "${matt_p}" ] && [ -d "${matt_p}" ] || { say "✗ ${label}: here.md 中 matt 路径无效"; return 1; }
+	if [ -d "${ROOT}/dist/claude-code/pstack/skills" ]; then
+		diff -rq -x .DS_Store "${ROOT}/dist/claude-code/pstack/skills" "${pstack_p}/skills" >/dev/null || { say "✗ ${label}: 已装 pstack/skills 与构建源有差异"; return 1; }
+	fi
 	if [ -d "${ROOT}/dist/claude-code/pstack/docs" ]; then
 		[ -d "${pstack_p}/docs" ] && diff -rq -x .DS_Store "${ROOT}/dist/claude-code/pstack/docs" "${pstack_p}/docs" >/dev/null || { say "✗ ${label}: 已装 pstack/docs 与构建源有差异"; return 1; }
 	fi
-	diff -rq -x .DS_Store "${ROOT}/dist/claude-code/matt/skills" "${matt_p}/skills" >/dev/null || { say "✗ ${label}: 已装 matt/skills 与构建源有差异"; return 1; }
+	if [ -d "${ROOT}/dist/claude-code/matt/skills" ]; then
+		diff -rq -x .DS_Store "${ROOT}/dist/claude-code/matt/skills" "${matt_p}/skills" >/dev/null || { say "✗ ${label}: 已装 matt/skills 与构建源有差异"; return 1; }
+	fi
 	say "✓ ${label}: 已装 skills/ 与 docs/ 同 upstream/ 逐字节零差异"
 }
 
@@ -156,7 +160,11 @@ smoke_pi() {
 	printf '{"defaultThinkingLevel":"high"}\n' >"${PI_CODING_AGENT_DIR}/settings.json"
 	_smoke_make_clean_repo "${repo}" || return 1
 	(cd "${repo}" && _smoke_lifecycle "Pi" pi "${dir}/pi") || return 1
-	[ -f "${PI_CODING_AGENT_DIR}/agents/poteto-agent.md" ] || { say "✗ Pi: 未生成 poteto-agent.md"; return 1; }
+	local af
+	for af in "${ROOT}/dist/pi/pstack/agents/"*.md; do
+		[ -f "${af}" ] || continue
+		[ -f "${PI_CODING_AGENT_DIR}/agents/$(basename "${af}")" ] || { say "✗ Pi: 未生成 $(basename "${af}")"; return 1; }
+	done
 	"${ROOT}/jstack" uninstall --harness pi >"${dir}/uninstall.log" 2>&1 || { say "✗ Pi: 卸载失败"; return 1; }
 	jq -e '.defaultThinkingLevel == "high"' "${PI_CODING_AGENT_DIR}/settings.json" >/dev/null || { say "✗ Pi: 用户 settings.json 被破坏"; return 1; }
 	_smoke_check_clean_repo "Pi" "${repo}" || return 1
@@ -227,14 +235,20 @@ smoke_opencode() {
 	(cd "${repo}" && _smoke_lifecycle "OpenCode" opencode "${dir}/oc") || return 1
 	[ -d "${oc_dir}/jstack/pstack" ] && [ -d "${oc_dir}/jstack/matt" ] || { say "✗ OpenCode: jstack/pstack 或 jstack/matt 未安装"; return 1; }
 	[ ! -e "${skills_dir}/pstack" ] && [ ! -e "${skills_dir}/matt" ] || { say "✗ OpenCode: pstack/matt 不应写入 skills/"; return 1; }
-	[ -f "${oc_dir}/agents/poteto-agent.md" ] && [ -f "${oc_dir}/agents/comment-sicko.md" ] || { say "✗ OpenCode: agents 未生成"; return 1; }
-	grep -q '^mode: subagent$' "${oc_dir}/agents/poteto-agent.md" || { say "✗ OpenCode: agent 缺少 mode: subagent"; return 1; }
-	! grep -q '^model:' "${oc_dir}/agents/poteto-agent.md" || { say "✗ OpenCode: agent 不应含 model 字段"; return 1; }
+	local af
+	local bname
+	for af in "${ROOT}/dist/opencode/pstack/agents/"*.md; do
+		[ -f "${af}" ] || continue
+		bname=$(basename "${af}")
+		[ -f "${oc_dir}/agents/${bname}" ] || { say "✗ OpenCode: 未生成 ${bname}"; return 1; }
+		grep -q '^mode: subagent$' "${oc_dir}/agents/${bname}" || { say "✗ OpenCode: ${bname} 缺少 mode: subagent"; return 1; }
+		! grep -q '^model:' "${oc_dir}/agents/${bname}" || { say "✗ OpenCode: ${bname} 不应含 model 字段"; return 1; }
+	done
 	jq -e '.user_setting == true' "${oc_dir}/opencode.json" >/dev/null || { say "✗ OpenCode: opencode.json 被修改"; return 1; }
 	"${ROOT}/jstack" uninstall --harness opencode >"${dir}/uninstall.log" 2>&1 || { say "✗ OpenCode: 卸载失败"; return 1; }
 	[ -f "${skills_dir}/user-own-skill/SKILL.md" ] || { say "✗ OpenCode: 用户自有技能被误删"; return 1; }
 	jq -e '.user_setting == true' "${oc_dir}/opencode.json" >/dev/null || { say "✗ OpenCode: 卸载后 opencode.json 被破坏"; return 1; }
-	[ ! -e "${skills_dir}/route" ] && [ ! -e "${oc_dir}/jstack" ] && [ ! -e "${oc_dir}/agents/poteto-agent.md" ] || { say "✗ OpenCode: 卸载残留文件"; return 1; }
+	[ ! -e "${skills_dir}/route" ] && [ ! -e "${oc_dir}/jstack" ] && [ ! -e "${oc_dir}/agents" ] || { say "✗ OpenCode: 卸载残留文件"; return 1; }
 	_smoke_check_clean_repo "OpenCode" "${repo}" || return 1
 }
 

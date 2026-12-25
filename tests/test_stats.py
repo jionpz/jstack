@@ -178,9 +178,9 @@ sys.exit(1)
         env = self.iso.env(inherit_path=False)
 
         prs = [
-            {"number": 11, "mergedAt": _iso_utc(t0), "mergeCommit": {"oid": sha_cn}, "body": f"- `验证版本：{sha_cn}`\n- `复核：1 轮，PASS+NOTES，subagent`\n"},
+            {"number": 11, "mergedAt": _iso_utc(t0), "mergeCommit": {"oid": sha_cn}, "body": f"```foo``` 报错已修\n\n- `验证版本：{sha_cn}`\n- `复核：1 轮，PASS+NOTES，subagent`\n"},
             {"number": 12, "mergedAt": _iso_utc(t0 + 1800), "mergeCommit": {"oid": sha_fail_pr}, "body": f"验证版本：{sha_fail_pr}\n- **复核**：1 轮，FAIL（未达 PASS），subagent\n"},
-            {"number": 14, "mergedAt": _iso_utc(t0 + 2400), "mergeCommit": {"oid": sha_fenced_pr}, "body": "Example template:\n```markdown\n复核：1 轮，PASS，subagent\n```\nNo actual review ran.\n"},
+            {"number": 14, "mergedAt": _iso_utc(t0 + 2400), "mergeCommit": {"oid": sha_fenced_pr}, "body": "> Example:\n> ```markdown\n> 复核：1 轮，PASS，subagent\n> ```\n- List example:\n    ```markdown\n    复核：1 轮，PASS，subagent\n    ```\nNo actual review ran.\n"},
         ]
         ev_noise = [{"event": "subscribed", "created_at": _iso_utc(now - 3600), "issue": {"number": 99}} for _ in range(100)]
         ev_page5 = [
@@ -209,3 +209,10 @@ sys.exit(1)
         self.assertEqual(target_row["rework"], "有复核 50% (1/2) / 无复核 50% (1/2)")
         self.assertEqual(target_row["first_pass"], "50% (1/2)")
         self.assertEqual(target_row["needs_human"], "1 次（中位 1.0h）")
+
+        # Running `./jstack stats` from a nested subdirectory produces identical results to repo root.
+        sub_dir = self.repo / "src/nested"
+        sub_dir.mkdir(parents=True, exist_ok=True)
+        rep_sub = json.loads(run_cmd([str(JSTACK), "stats", "--weeks", "3", "--json"], cwd=sub_dir, env=env).stdout)
+        self.assertEqual(rep_sub["rows"], rep["rows"])
+        self.assertEqual(rep_sub["reworked_commits"], rep["reworked_commits"])

@@ -453,27 +453,50 @@ class PersonalInstallV6Tests(unittest.TestCase):
         run_cmd(["git", "clone", "-q", str(origin), str(clone)])
         live_env = {**self.env, "JSTACK_NO_PULL": "0"}
 
-        # Install cursor at v6.0.0-a and snapshot installed tree.
-        r_inst = run_cmd([str(clone / "jstack"), "install", "--harness", "cursor"], env=live_env)
-        self.assertEqual(r_inst.returncode, 0, r_inst.stdout + r_inst.stderr)
+        # Install cursor, opencode, and pi at v6.0.0-a and snapshot installed trees (including shared agents/ dirs).
+        for h_init in ("cursor", "opencode", "pi"):
+            r_inst = run_cmd([str(clone / "jstack"), "install", "--harness", h_init], env=live_env)
+            self.assertEqual(r_inst.returncode, 0, r_inst.stdout + r_inst.stderr)
         cur_local = self.iso.home / ".cursor/plugins/local"
+        oc_cfg = Path(self.env["OPENCODE_CONFIG_DIR"])
+        pi_dir = self.iso.home / ".pi/agent"
         snap_a = {
             p.relative_to(cur_local).as_posix(): p.read_bytes()
             for p in sorted(cur_local.rglob("*"))
             if p.is_file()
         }
+        snap_oc_a = {
+            p.relative_to(oc_cfg).as_posix(): p.read_bytes()
+            for p in sorted(oc_cfg.rglob("*"))
+            if p.is_file() and ".receipts/" not in p.relative_to(oc_cfg).as_posix()
+        }
+        snap_pi_a = {
+            p.relative_to(pi_dir).as_posix(): p.read_bytes()
+            for p in sorted(pi_dir.rglob("*"))
+            if p.is_file() and ".receipts/" not in p.relative_to(pi_dir).as_posix()
+        }
 
-        # Advance origin/main to v6.0.0-b with an updated note in route/SKILL.md.
+        # Advance origin/main to v6.0.0-b with an updated note in route/SKILL.md AND a new upstream agent `extra-agent.md`.
+        import sys as _sys
+        _sys.path.insert(0, str(REPO / "scripts"))
+        import jstack_core as _core
         route_md = origin / "skills/route/SKILL.md"
         route_md.write_text(route_md.read_text(encoding="utf-8") + "\n<!-- v6.0.0-b marker -->\n", encoding="utf-8")
+        extra_ag = origin / "upstream/pstack/agents/extra-agent.md"
+        extra_ag.write_text("---\nname: extra-agent\ndescription: extra\n---\nExtra body v1.\n", encoding="utf-8")
+        ocfg = json.loads((origin / "jstack.json").read_text(encoding="utf-8"))
+        ocfg["sources"]["pstack"]["tree"] = _core.tree_hash(origin / "upstream/pstack")
+        (origin / "jstack.json").write_text(json.dumps(ocfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         run_cmd(["git", "add", "-A"], cwd=origin)
         run_cmd(["git", "commit", "-qm", "release v6.0.0-b"], cwd=origin)
         run_cmd(["git", "tag", "v6.0.0-b"], cwd=origin)
 
-        # `./jstack update` pulls v6.0.0-b and prints a concrete immutable rollback ref (v6.0.0-a, never `main`).
+        # `./jstack update` pulls v6.0.0-b, installs extra-agent.md in opencode & pi, and prints concrete rollback ref.
         up_latest = run_cmd([str(clone / "jstack"), "update"], env=live_env)
         self.assertEqual(up_latest.returncode, 0, up_latest.stdout + up_latest.stderr)
         self.assertIn("<!-- v6.0.0-b marker -->", (cur_local / "jstack/skills/route/SKILL.md").read_text(encoding="utf-8"))
+        self.assertTrue((oc_cfg / "agents/extra-agent.md").is_file())
+        self.assertTrue((pi_dir / "agents/extra-agent.md").is_file())
         self.assertIn("退回命令：./jstack update v6.0.0-a", up_latest.stdout)
 
         # Tag-cloned checkout (`git clone -b v6.0.0-a`, no local `main` branch) also advances to latest `main` on `./jstack update`.
@@ -483,20 +506,31 @@ class PersonalInstallV6Tests(unittest.TestCase):
         self.assertEqual(up_tag.returncode, 0, up_tag.stdout + up_tag.stderr)
         self.assertEqual(run_cmd(["git", "describe", "--tags"], cwd=tag_clone).stdout.strip(), "v6.0.0-b")
 
-        # `./jstack update v6.0.0-a` rolls back byte-for-byte to snap_a.
+        # `./jstack update v6.0.0-a` rolls back byte-for-byte across cursor, opencode, AND pi (removing extra-agent.md!).
         rb = run_cmd([str(clone / "jstack"), "update", "v6.0.0-a"], env=live_env)
         self.assertEqual(rb.returncode, 0, rb.stdout + rb.stderr)
-        snap_rb = {
-            p.relative_to(cur_local).as_posix(): p.read_bytes()
-            for p in sorted(cur_local.rglob("*"))
-            if p.is_file()
-        }
+        self.assertFalse((oc_cfg / "agents/extra-agent.md").exists())
+        self.assertFalse((pi_dir / "agents/extra-agent.md").exists())
+        snap_rb = {p.relative_to(cur_local).as_posix(): p.read_bytes() for p in sorted(cur_local.rglob("*")) if p.is_file()}
+        snap_oc_rb = {p.relative_to(oc_cfg).as_posix(): p.read_bytes() for p in sorted(oc_cfg.rglob("*")) if p.is_file() and ".receipts/" not in p.relative_to(oc_cfg).as_posix()}
+        snap_pi_rb = {p.relative_to(pi_dir).as_posix(): p.read_bytes() for p in sorted(pi_dir.rglob("*")) if p.is_file() and ".receipts/" not in p.relative_to(pi_dir).as_posix()}
         self.assertEqual(snap_rb, snap_a)
+        self.assertEqual(snap_oc_rb, snap_oc_a)
+        self.assertEqual(snap_pi_rb, snap_pi_a)
 
-        # `./jstack update` returns from detached tag back to latest main (v6.0.0-b).
+        # Modify extra-agent.md on origin before returning to latest main -> `./jstack update` succeeds without ownership lockout!
+        extra_ag.write_text("---\nname: extra-agent\ndescription: extra\n---\nExtra body v2.\n", encoding="utf-8")
+        ocfg = json.loads((origin / "jstack.json").read_text(encoding="utf-8"))
+        ocfg["sources"]["pstack"]["tree"] = _core.tree_hash(origin / "upstream/pstack")
+        (origin / "jstack.json").write_text(json.dumps(ocfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        run_cmd(["git", "add", "-A"], cwd=origin)
+        run_cmd(["git", "commit", "-qm", "update extra-agent v2"], cwd=origin)
+
         back = run_cmd([str(clone / "jstack"), "update"], env=live_env)
         self.assertEqual(back.returncode, 0, back.stdout + back.stderr)
         self.assertIn("<!-- v6.0.0-b marker -->", (cur_local / "jstack/skills/route/SKILL.md").read_text(encoding="utf-8"))
+        self.assertIn("Extra body v2.", (oc_cfg / "agents/extra-agent.md").read_text(encoding="utf-8"))
+        self.assertIn("Extra body v2.", (pi_dir / "agents/extra-agent.md").read_text(encoding="utf-8"))
 
         # Bumping JSTACK_VERSION alone invalidates .build-stamp so `./jstack update` upgrades manifests cleanly.
         core_py = origin / "scripts/jstack_core.py"

@@ -243,13 +243,38 @@ class UpgradeAndCheckGatesTests(unittest.TestCase):
         (ws / "jstack").chmod(0o755)
         shutil.copytree(REPO / "scripts", ws / "scripts", ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
 
-        # 1. `..` and absolute paths in `pick` are rejected cleanly.
-        for bad_pick in ("../outside", "skills/../../escape", "/etc/passwd"):
+        # 1. `..`, absolute paths, invalid pick types, mixed `*`, file-level SKILL.md picks, and 0-skill picks are rejected cleanly.
+        for bad_pick in ("../outside", "skills/../../escape", "/etc/passwd", ".", "./"):
             with self.assertRaises(core.CoreError):
                 core.normalize_pick_entry(bad_pick, "matt")
 
-        # 2. `./` prefix in `pick` normalizes cleanly, AND removing `grilling` + `research` from `matt.pick`
+        base_cfg = json.loads((ws / "jstack.json").read_text(encoding="utf-8"))
+        for bad_val in (123, "skills/productivity/grilling", [], ["*", "LICENSE"], ["skills/productivity/grilling/SKILL.md"], ["LICENSE"]):
+            bad_cfg = json.loads(json.dumps(base_cfg))
+            bad_cfg["sources"]["matt"]["pick"] = bad_val
+            (ws / "jstack.json").write_text(json.dumps(bad_cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            rc_bad, out_bad = self._run_check_capture(ws)
+            self.assertEqual(rc_bad, 1, f"expected rc=1 for matt.pick={bad_val!r}: {out_bad}")
+            self.assertIn("检查 2", out_bad)
+
+        # 2. `matt.pick = ["*"]` enumerates leaf `./skills/<cat>/<skill>` directories in Claude & Cursor plugin.json (never `["./skills"]`).
+        star_cfg = json.loads(json.dumps(base_cfg))
+        star_cfg["sources"]["matt"]["pick"] = ["*"]
+        (ws / "jstack.json").write_text(json.dumps(star_cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        core.build_dist(ws)
+        for mf_rel in ("dist/claude-code/matt/.claude-plugin/plugin.json", "dist/cursor/matt/.cursor-plugin/plugin.json"):
+            mf_skills = json.loads((ws / mf_rel).read_text(encoding="utf-8"))["skills"]
+            self.assertNotIn("./skills", mf_skills)
+            self.assertIn("./skills/productivity/grilling", mf_skills)
+            self.assertEqual(len(mf_skills), 10)
+
+        # 3. Inline triple-backtick span at line start (` ```foo``` `) does not swallow subsequent markdown links.
+        links = core.extract_markdown_links("```foo``` fixed\n\nSee [doc](./real.md).\n")
+        self.assertEqual(links, [(3, "./real.md")])
+
+        # 4. `./` prefix in `pick` normalizes cleanly, AND removing `grilling` + `research` from `matt.pick`
         #    works end-to-end across `build`, `check`, `install`, and `doctor` (no hardcoded core skill list!).
+        (ws / "jstack.json").write_text(json.dumps(base_cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         shutil.rmtree(ws / "upstream/matt/skills/productivity/grilling")
         shutil.rmtree(ws / "upstream/matt/skills/engineering/research")
         cfg = json.loads((ws / "jstack.json").read_text(encoding="utf-8"))

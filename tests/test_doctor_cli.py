@@ -76,6 +76,10 @@ class DoctorV6Tests(unittest.TestCase):
         self.assertIn("PLUGIN_INACTIVE", {d["code"] for d in rep_inact["diagnostics"]})
 
     def test_doctor_malformed_user_config_returns_clean_error_without_traceback(self) -> None:
+        exp_dir = self.iso.base / "standalone-exp"
+        r_gen = run_cmd([str(JSTACK), "install", "--harness", "generic", "--dest", str(exp_dir)], env=self.env)
+        self.assertEqual(r_gen.returncode, 0, r_gen.stderr)
+
         cfg_path = Path(self.env["JSTACK_CONFIG"])
         cfg_path.parent.mkdir(parents=True, exist_ok=True)
         bad_payloads = [
@@ -83,9 +87,13 @@ class DoctorV6Tests(unittest.TestCase):
             '["not", "an", "object"]',
             '{"harnesses": ["cursor"]}',
             '{"harnesses": {"cursor": "not-an-object"}}',
+            '{"harnesses": {"claude": {"main": "sonnet"}}}',
+            '{"harnesses": {"cursor": {"main": 123}}}',
             '{"harnesses": {"generic": "not-an-object"}}',
             '{"harnesses": {"generic": {"dest": 123}}}',
             '{"harnesses": {"generic": {"dest": "   "}}}',
+            '{"harnesses": {}, "matt": "bad"}',
+            '{"harnesses": {}, "self_merge": "bad"}',
         ]
         for raw in bad_payloads:
             cfg_path.write_text(raw + "\n", encoding="utf-8")
@@ -96,3 +104,15 @@ class DoctorV6Tests(unittest.TestCase):
                 if "--json" in args:
                     parsed = json.loads(res.stdout)
                     self.assertFalse(parsed["ok"])
+            # Explicit `--dest <dir>` works standalone even when global JSTACK_CONFIG is malformed.
+            r_exp = run_cmd([str(JSTACK), "doctor", "--harness", "generic", "--dest", str(exp_dir), "--json"], env=self.env)
+            self.assertEqual(r_exp.returncode, 0, r_exp.stdout + r_exp.stderr)
+
+        # Symlinked JSTACK_CONFIG is also rejected cleanly.
+        target_cfg = self.iso.base / "real-cfg.json"
+        target_cfg.write_text('{"harnesses":{}}\n', encoding="utf-8")
+        cfg_path.unlink()
+        cfg_path.symlink_to(target_cfg)
+        r_sym = run_cmd([str(JSTACK), "doctor", "--json"], env=self.env)
+        self.assertEqual(r_sym.returncode, 1)
+        self.assertFalse(json.loads(r_sym.stdout)["ok"])
