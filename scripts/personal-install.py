@@ -2435,8 +2435,11 @@ def codex_uninstall() -> None:
             print(f"✓ 已卸载 Codex {p}")
         else:
             print(f"- Codex 未安装 {p}，无需卸载")
+    legacy_ids = {f"{leg}@{MARKETPLACE}" for leg in LEGACY_V5_PLUGINS}
     mp_stage = codex_home / "plugins/.jstack-marketplace"
-    if not any(k.endswith(f"@{MARKETPLACE}") for k in after_installed) and not any(k.endswith(f"@{MARKETPLACE}") for k in after_toml):
+    if not any(k.endswith(f"@{MARKETPLACE}") for k in after_installed) and not any(
+        k.endswith(f"@{MARKETPLACE}") and k not in legacy_ids for k in after_toml
+    ):
         run_cli(["codex", "plugin", "marketplace", "remove", MARKETPLACE], env_extra=env_extra, check_ok=False)
         if mp_stage.is_dir() and not mp_stage.is_symlink():
             shutil.rmtree(mp_stage, ignore_errors=True)
@@ -2616,7 +2619,7 @@ def preflight_harness_for_update(harness: str, repo_cfg: dict[str, Any], user_cf
         else:
             installed = {}
         for leg in LEGACY_V5_PLUGINS:
-            if f"{leg}@{MARKETPLACE}" in installed or f"{leg}@{MARKETPLACE}" in toml_plugins or (rdir / f"{leg}.json").exists():
+            if f"{leg}@{MARKETPLACE}" in installed or (rdir / f"{leg}.json").exists():
                 raise InstallError(f"检测到旧版 v5 Codex 插件 {leg}@{MARKETPLACE}，请先用旧版卸载后再安装 v6")
         for p in ALL_PLUGINS:
             rec = load_receipt(rdir / f"{p}.json")

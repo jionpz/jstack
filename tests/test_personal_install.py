@@ -1205,6 +1205,7 @@ sys.exit(2)
         (old_cc_pstack / "README.md").write_text("old v5 orphaned snapshot\n", encoding="utf-8")
         (omp_pdir / "cache/plugins/jstack___flow___5.0.2").mkdir(parents=True, exist_ok=True)
         (codex_home / "plugins/cache/jstack/flow/5.0.2").mkdir(parents=True, exist_ok=True)
+        (codex_home / "config.toml").write_text('[plugins."flow@jstack"]\nenabled = true\n', encoding="utf-8")
 
         # 2. Install codex, claude-code, omp -> `git clean -fdx` + `mv repo1 repo1-moved` -> doctor, update, reinstall, uninstall, post-uninstall doctor all rc=0!
         for h in ("codex", "claude-code", "omp"):
