@@ -1192,6 +1192,12 @@ sys.exit(2)
         shutil.rmtree(cc_dir / "plugins")
         shutil.rmtree(omp_pdir / "cache")
 
+        # 1b. Inert unregistered v5 cache directories (`flow`/`spec`) left behind by `claude plugin uninstall` in v5 do NOT block v6 install/update!
+        (cc_dir / "plugins/cache/jstack/flow/5.0.2").mkdir(parents=True, exist_ok=True)
+        (cc_dir / "plugins/cache/jstack/spec/1.3.2").mkdir(parents=True, exist_ok=True)
+        (omp_pdir / "cache/plugins/jstack___flow___5.0.2").mkdir(parents=True, exist_ok=True)
+        (codex_home / "plugins/cache/jstack/flow/5.0.2").mkdir(parents=True, exist_ok=True)
+
         # 2. Install codex, claude-code, omp -> `git clean -fdx` + `mv repo1 repo1-moved` -> doctor, update, reinstall, uninstall, post-uninstall doctor all rc=0!
         for h in ("codex", "claude-code", "omp"):
             self.assertEqual(run_cmd([str(repo1 / "jstack"), "install", "--harness", h], env=self.env).returncode, 0)
@@ -1248,9 +1254,12 @@ sys.exit(2)
             self.assertEqual(d_res.returncode, 0, f"{h} post-uninstall doctor: {d_res.stdout}{d_res.stderr}")
             self.assertEqual(json.loads(d_res.stdout)["status"], "not_installed")
         self.assertFalse((codex_home / "plugins/.jstack-marketplace").exists())
-        self.assertFalse((cc_dir / "plugins/cache/jstack").exists())
+        for p_v6 in ("pstack", "matt", "jstack"):
+            self.assertFalse((cc_dir / "plugins/cache/jstack" / p_v6).exists())
+            self.assertFalse((codex_home / "plugins/cache/jstack" / p_v6).exists())
+        self.assertTrue((cc_dir / "plugins/cache/jstack/flow/5.0.2").is_dir())
         self.assertFalse((omp_pdir / ".jstack-marketplace").exists())
-        self.assertEqual(list((omp_pdir / "cache/plugins").glob("jstack___*")) if (omp_pdir / "cache/plugins").is_dir() else [], [])
+        self.assertEqual([p.name for p in (omp_pdir / "cache/plugins").glob("jstack___*")] if (omp_pdir / "cache/plugins").is_dir() else [], ["jstack___flow___5.0.2"])
 
         # 3. Fresh clone WITHOUT `dist/`:
         # 3a. Receiptless clean Cursor install (keeping generated `here.md`!) succeeds on `update`; tampered `here.md` without receipt is rejected!

@@ -1535,7 +1535,7 @@ def claude_sync(repo_cfg: dict[str, Any], role_models: list[tuple[str, str]], ma
     by_id = {e["id"]: e for e in entries}
 
     for leg in LEGACY_V5_PLUGINS:
-        if f"{leg}@{MARKETPLACE}" in by_id or claude_cache_dirs(cfg_dir, leg) or (receipts_dir / f"{leg}.json").exists():
+        if f"{leg}@{MARKETPLACE}" in by_id or (receipts_dir / f"{leg}.json").exists():
             raise InstallError(f"检测到旧版 v5 Claude Code 插件 {leg}@{MARKETPLACE}，请先用旧版卸载后再安装 v6")
 
     plans = []
@@ -1834,7 +1834,7 @@ def omp_sync(repo_cfg: dict[str, Any], role_models: list[tuple[str, str]], matt_
     by_id = omp_user_entries(env_extra)
 
     for leg in LEGACY_V5_PLUGINS:
-        if f"{leg}@{MARKETPLACE}" in by_id or omp_cache_dirs(pdir, leg) or (receipts_dir / f"{leg}.json").exists():
+        if f"{leg}@{MARKETPLACE}" in by_id or (receipts_dir / f"{leg}.json").exists():
             raise InstallError(f"检测到旧版 v5 OMP 插件 {leg}@{MARKETPLACE}，请先用旧版卸载后再安装 v6")
 
     plans = []
@@ -2205,7 +2205,7 @@ def codex_sync(repo_cfg: dict[str, Any], role_models: list[tuple[str, str]], mat
     installed = codex_installed_entries(codex_home, env_extra)
 
     for leg in LEGACY_V5_PLUGINS:
-        if f"{leg}@{MARKETPLACE}" in installed or codex_cache_dirs(codex_home, leg) or (receipts_dir / f"{leg}.json").exists():
+        if f"{leg}@{MARKETPLACE}" in installed or (receipts_dir / f"{leg}.json").exists():
             raise InstallError(f"检测到旧版 v5 Codex 插件 {leg}@{MARKETPLACE}，请先用旧版卸载后再安装 v6")
 
     plans = []
@@ -2535,7 +2535,7 @@ def preflight_harness_for_update(harness: str, repo_cfg: dict[str, Any], user_cf
         entries = [e for e in claude_all_entries(cfg_dir, env_extra) if e["scope"] == "user"]
         by_id = {e["id"]: e for e in entries}
         for leg in LEGACY_V5_PLUGINS:
-            if f"{leg}@{MARKETPLACE}" in by_id or claude_cache_dirs(cfg_dir, leg) or (rdir / f"{leg}.json").exists():
+            if f"{leg}@{MARKETPLACE}" in by_id or (rdir / f"{leg}.json").exists():
                 raise InstallError(f"检测到旧版 v5 Claude Code 插件 {leg}@{MARKETPLACE}，请先用旧版卸载后再安装 v6")
         for p in ALL_PLUGINS:
             pid = f"{p}@{MARKETPLACE}"
@@ -2564,7 +2564,7 @@ def preflight_harness_for_update(harness: str, repo_cfg: dict[str, Any], user_cf
         rdir = pdir / ".jstack-receipts"
         by_id = omp_user_entries({"OMP_PLUGINS_DIR": str(pdir)})
         for leg in LEGACY_V5_PLUGINS:
-            if f"{leg}@{MARKETPLACE}" in by_id or omp_cache_dirs(pdir, leg) or (rdir / f"{leg}.json").exists():
+            if f"{leg}@{MARKETPLACE}" in by_id or (rdir / f"{leg}.json").exists():
                 raise InstallError(f"检测到旧版 v5 OMP 插件 {leg}@{MARKETPLACE}，请先用旧版卸载后再安装 v6")
         for p in ALL_PLUGINS:
             _omp_is_disabled(pdir, p)
@@ -2596,7 +2596,7 @@ def preflight_harness_for_update(harness: str, repo_cfg: dict[str, Any], user_cf
         else:
             installed = {}
         for leg in LEGACY_V5_PLUGINS:
-            if f"{leg}@{MARKETPLACE}" in installed or f"{leg}@{MARKETPLACE}" in toml_plugins or codex_cache_dirs(codex_home, leg) or (rdir / f"{leg}.json").exists():
+            if f"{leg}@{MARKETPLACE}" in installed or f"{leg}@{MARKETPLACE}" in toml_plugins or (rdir / f"{leg}.json").exists():
                 raise InstallError(f"检测到旧版 v5 Codex 插件 {leg}@{MARKETPLACE}，请先用旧版卸载后再安装 v6")
         for p in ALL_PLUGINS:
             rec = load_receipt(rdir / f"{p}.json")
