@@ -503,10 +503,60 @@ class PersonalInstallV6Tests(unittest.TestCase):
         core_py.write_text(core_py.read_text(encoding="utf-8").replace('JSTACK_VERSION = "6.0.0"', 'JSTACK_VERSION = "6.0.1"'), encoding="utf-8")
         run_cmd(["git", "add", "-A"], cwd=origin)
         run_cmd(["git", "commit", "-qm", "release v6.0.1"], cwd=origin)
+        sha_v601 = run_cmd(["git", "rev-parse", "HEAD"], cwd=origin).stdout.strip()
         up_v601 = run_cmd([str(clone / "jstack"), "update"], env=live_env)
         self.assertEqual(up_v601.returncode, 0, up_v601.stdout + up_v601.stderr)
         cur_mf = json.loads((cur_local / "jstack/.cursor-plugin/plugin.json").read_text(encoding="utf-8"))
         self.assertEqual(cur_mf["version"], "6.0.1")
+
+        # Real shallow + single-branch clone (`file://`, `--depth 1 -b v6.0.0-a`) advances across multi-commit gap and rolls back by 40-char SHA cleanly.
+        shallow_clone = self.iso.base / "jstack-shallow"
+        run_cmd(["git", "clone", "-q", "--depth", "1", "--single-branch", "-b", "v6.0.0-a", f"file://{origin}", str(shallow_clone)])
+        self.assertEqual(run_cmd(["git", "rev-parse", "--is-shallow-repository"], cwd=shallow_clone).stdout.strip(), "true")
+
+        up_sh1 = run_cmd([str(shallow_clone / "jstack"), "update"], env=live_env)
+        self.assertEqual(up_sh1.returncode, 0, up_sh1.stdout + up_sh1.stderr)
+        self.assertNotIn("fatal:", up_sh1.stderr)
+        self.assertEqual(run_cmd(["git", "rev-parse", "HEAD"], cwd=shallow_clone).stdout.strip(), sha_v601)
+
+        # Advance origin by 2 more untagged commits so shallow fetch has a parent gap, then update & roll back to untagged 40-char sha_v601.
+        for idx in (2, 3):
+            route_md.write_text(route_md.read_text(encoding="utf-8") + f"<!-- hop {idx} -->\n", encoding="utf-8")
+            run_cmd(["git", "add", "-A"], cwd=origin)
+            run_cmd(["git", "commit", "-qm", f"untagged hop {idx}"], cwd=origin)
+        up_sh2 = run_cmd([str(shallow_clone / "jstack"), "update"], env=live_env)
+        self.assertEqual(up_sh2.returncode, 0, up_sh2.stdout + up_sh2.stderr)
+        self.assertNotIn("fatal:", up_sh2.stderr)
+        self.assertIn(f"退回命令：./jstack update {sha_v601}", up_sh2.stdout)
+
+        rb_sh = run_cmd([str(shallow_clone / "jstack"), "update", sha_v601], env=live_env)
+        self.assertEqual(rb_sh.returncode, 0, rb_sh.stdout + rb_sh.stderr)
+        self.assertNotIn("fatal:", rb_sh.stderr)
+        self.assertEqual(run_cmd(["git", "rev-parse", "HEAD"], cwd=shallow_clone).stdout.strip(), sha_v601)
+
+        # Return shallow_clone to main, add a local unpushed commit that diverges from origin/main, and ensure `update` never wipes it.
+        run_cmd([str(shallow_clone / "jstack"), "update"], env=live_env)
+        (shallow_clone / "LOCAL_NOTE.md").write_text("local unpushed work\n", encoding="utf-8")
+        run_cmd(["git", "config", "user.name", "Dev"], cwd=shallow_clone)
+        run_cmd(["git", "config", "user.email", "dev@example.com"], cwd=shallow_clone)
+        run_cmd(["git", "add", "LOCAL_NOTE.md"], cwd=shallow_clone)
+        run_cmd(["git", "commit", "-qm", "local unpushed commit"], cwd=shallow_clone)
+        local_sha = run_cmd(["git", "rev-parse", "HEAD"], cwd=shallow_clone).stdout.strip()
+        route_md.write_text(route_md.read_text(encoding="utf-8") + "<!-- remote diverge -->\n", encoding="utf-8")
+        run_cmd(["git", "add", "-A"], cwd=origin)
+        run_cmd(["git", "commit", "-qm", "remote diverge"], cwd=origin)
+        div_up = run_cmd([str(shallow_clone / "jstack"), "update"], env=live_env)
+        self.assertNotEqual(div_up.returncode, 0)
+        self.assertEqual(run_cmd(["git", "rev-parse", "HEAD"], cwd=shallow_clone).stdout.strip(), local_sha)
+
+    def test_bash32_compat_preserves_external_jstack_config(self) -> None:
+        sentinel_cfg = self.iso.base / "caller-config.json"
+        payload = '{"harnesses":{"claude-code":{"main":"caller-sentinel-model"}}}\n'
+        sentinel_cfg.write_text(payload, encoding="utf-8")
+        bash_bin = "/bin/bash" if Path("/bin/bash").is_file() else "bash"
+        res = run_cmd([bash_bin, str(REPO / "tests/bash32-compat.sh")], cwd=REPO, env={**self.env, "JSTACK_CONFIG": str(sentinel_cfg)})
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertEqual(sentinel_cfg.read_text(encoding="utf-8"), payload)
 
     def test_user_owned_model_rules_and_modified_installed_files_are_protected(self) -> None:
         user_rule = self.iso.home / ".claude/rules/pstack-models.md"

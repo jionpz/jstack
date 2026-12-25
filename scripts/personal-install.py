@@ -380,14 +380,19 @@ def render_here_md(
     return ("\n".join(lines) + "\n").encode("utf-8")
 
 
+def _has_any_skill_md(base_dir: Path) -> bool:
+    sroot = base_dir / "skills"
+    return base_dir.is_dir() and sroot.is_dir() and any(p.is_file() for p in sroot.rglob("SKILL.md"))
+
+
 def verify_here_paths_exist(route_dir: Path, harness: str, pstack_dir: Path, matt_dir: Path) -> None:
     here_file = route_dir / "here.md"
     adapter_file = route_dir / "harness" / f"{harness}.md"
     checks = [
         (here_file, here_file.is_file()),
         (adapter_file, adapter_file.is_file()),
-        (pstack_dir, pstack_dir.is_dir() and (pstack_dir / "skills/poteto-mode/SKILL.md").is_file()),
-        (matt_dir, matt_dir.is_dir() and (matt_dir / "skills/productivity/grilling/SKILL.md").is_file()),
+        (pstack_dir, _has_any_skill_md(pstack_dir)),
+        (matt_dir, _has_any_skill_md(matt_dir)),
     ]
     missing = [str(p) for p, ok in checks if not ok]
     if missing:
@@ -589,9 +594,17 @@ def _here_file_entry(here_bytes: bytes) -> dict[str, Any]:
     return {"kind": "file", "sha256": sha256_bytes(here_bytes), "executable": False}
 
 
+def _available_agent_names(dist_pstack_dir: Path | None) -> tuple[str, ...]:
+    if dist_pstack_dir is not None and (dist_pstack_dir / "agents").is_dir():
+        found = tuple(sorted(p.stem for p in (dist_pstack_dir / "agents").glob("*.md") if p.is_file()))
+        return found
+    return ()
+
+
 def _check_custom_agent_ownership(agents_dir: Path, receipt: dict[str, Any] | None, dist_pstack_dir: Path | None, label: str) -> None:
     recorded = (receipt or {}).get("agent_files") or {}
-    for name in CUSTOM_AGENTS:
+    names = sorted(set(CUSTOM_AGENTS) | set(recorded.keys()) | set(_available_agent_names(dist_pstack_dir)))
+    for name in names:
         ap = agents_dir / f"{name}.md"
         if not ap.exists() and not ap.is_symlink():
             continue
@@ -743,10 +756,10 @@ def opencode_sync(repo_cfg: dict[str, Any], role_models: list[tuple[str, str]], 
 
     fresh_any = False
 
-    # 1. pstack + agents/{poteto-agent,comment-sicko}.md
+    # 1. pstack + agents/*.md
     p_ver = plugin_version(repo_cfg, "pstack")
     p_src_files = scan_tree_files(pstack_sdir, ignore_node_modules=True)
-    agent_payloads = {name: (pstack_sdir / "agents" / f"{name}.md").read_bytes() for name in CUSTOM_AGENTS}
+    agent_payloads = {name: (pstack_sdir / "agents" / f"{name}.md").read_bytes() for name in _available_agent_names(pstack_sdir)}
     agents_ok = all(
         (agents_dir / f"{n}.md").is_file()
         and not (agents_dir / f"{n}.md").is_symlink()
@@ -859,7 +872,7 @@ def opencode_uninstall() -> None:
             shutil.rmtree(target)
             removed_any = True
         if p == "pstack" and receipt and receipt.get("agent_files"):
-            for name in CUSTOM_AGENTS:
+            for name in list((receipt.get("agent_files") or {}).keys()):
                 ap = agents_dir / f"{name}.md"
                 if ap.is_file() and not ap.is_symlink():
                     ap.unlink()
@@ -1106,7 +1119,7 @@ def pi_sync(repo_cfg: dict[str, Any], role_models: list[tuple[str, str]], matt_c
         expected_files = scan_tree_files(sdir)
         agent_payloads: dict[str, bytes] = {}
         if p == "pstack":
-            for name in CUSTOM_AGENTS:
+            for name in _available_agent_names(sdir):
                 agent_payloads[name] = (sdir / "agents" / f"{name}.md").read_bytes()
         agents_ok = all(
             (agent_dir / "agents" / f"{n}.md").is_file()
@@ -1229,7 +1242,7 @@ def pi_uninstall() -> None:
             shutil.rmtree(pkg_dir)
             removed_any = True
         if p == "pstack" and receipt and receipt.get("agent_files"):
-            for name in CUSTOM_AGENTS:
+            for name in list((receipt.get("agent_files") or {}).keys()):
                 ap = agent_dir / "agents" / f"{name}.md"
                 if ap.is_file() and not ap.is_symlink():
                     ap.unlink()

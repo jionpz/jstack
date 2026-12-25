@@ -220,8 +220,22 @@ def copy_clean_tree(src: Path, dst: Path) -> None:
                 shutil.copy2(sp, tp)
 
 
+def normalize_pick_entry(raw_p: str, source_name: str) -> str:
+    s = raw_p.strip()
+    if s == "*":
+        return "*"
+    if not s or s.startswith("/") or Path(s).is_absolute():
+        raise CoreError(f"{source_name} 的 pick 路径非法（禁止空路径、绝对路径或 ..）：{raw_p!r}")
+    parts = [pt for pt in s.split("/") if pt and pt != "."]
+    if not parts or ".." in parts:
+        raise CoreError(f"{source_name} 的 pick 路径非法（禁止空路径、绝对路径或 ..）：{raw_p!r}")
+    return "/".join(parts)
+
+
 def matt_skill_relpaths(cfg: dict[str, Any]) -> list[str]:
-    picks = cfg["sources"]["matt"]["pick"]
+    picks = [normalize_pick_entry(str(p), "matt") for p in (cfg["sources"]["matt"].get("pick") or [])]
+    if picks == ["*"]:
+        return ["./skills"]
     return [f"./{p}" for p in picks if p.startswith("skills/")]
 
 
@@ -336,7 +350,8 @@ def _write_json(path: Path, obj: dict[str, Any]) -> None:
 def copy_picked_source(up_dir: Path, picks: list[str], dst: Path, source_name: str) -> None:
     if not picks:
         raise CoreError(f"{source_name} 的 pick 不能为空")
-    if picks == ["*"]:
+    norm_picks = [normalize_pick_entry(str(p), source_name) for p in picks]
+    if norm_picks == ["*"]:
         copy_clean_tree(up_dir, dst)
         return
     if dst.exists() or dst.is_symlink():
@@ -345,13 +360,10 @@ def copy_picked_source(up_dir: Path, picks: list[str], dst: Path, source_name: s
         else:
             shutil.rmtree(dst)
     dst.mkdir(parents=True, exist_ok=True)
-    for raw_p in picks:
-        p = raw_p.strip().strip("/")
-        if not p:
-            raise CoreError(f"{source_name} 的 pick 包含空路径")
+    for p in norm_picks:
         sp = up_dir / p
         if not sp.exists():
-            raise CoreError(f"{source_name} 的 pick 路径在 upstream/{source_name} 中不存在：{raw_p}（若刚新增该技能，请先运行 ./jstack upgrade {source_name} <锁定提交>）")
+            raise CoreError(f"{source_name} 的 pick 路径在 upstream/{source_name} 中不存在：{p}（若刚新增该技能，请先运行 ./jstack upgrade {source_name} <锁定提交>）")
         dp = dst / p
         if sp.is_dir():
             copy_clean_tree(sp, dp)
@@ -360,15 +372,13 @@ def copy_picked_source(up_dir: Path, picks: list[str], dst: Path, source_name: s
             shutil.copy2(sp, dp)
 
 
-def _unexpected_unpicked_paths(up_dir: Path, picks: list[str]) -> list[str]:
-    if picks == ["*"] or not up_dir.is_dir():
+def _unexpected_unpicked_paths(up_dir: Path, picks: list[str], source_name: str = "source") -> list[str]:
+    norm_picks = [normalize_pick_entry(str(p), source_name) for p in picks]
+    if norm_picks == ["*"] or not up_dir.is_dir():
         return []
     allowed_exact: set[str] = set()
     allowed_prefixes: list[str] = []
-    for raw_p in picks:
-        p = raw_p.strip().strip("/")
-        if not p:
-            continue
+    for p in norm_picks:
         sp = up_dir / p
         if sp.is_dir():
             allowed_prefixes.append(p + "/")
@@ -682,7 +692,12 @@ def cmd_check(root: Path = ROOT) -> int:
     for name in ("pstack", "matt"):
         scfg = sources.get(name) or {}
         vdir = root / "upstream" / name
-        picks = list(scfg.get("pick") or [])
+        raw_picks = list(scfg.get("pick") or [])
+        try:
+            picks = [normalize_pick_entry(str(p), name) for p in raw_picks]
+        except CoreError as exc:
+            pick_errs.append(str(exc))
+            continue
         for p in picks:
             if p == "*":
                 if not any(vdir.iterdir()) if vdir.is_dir() else True:
@@ -690,7 +705,7 @@ def cmd_check(root: Path = ROOT) -> int:
                 continue
             if not (vdir / p).exists():
                 pick_errs.append(f"{name} 的 pick 路径在 upstream/{name} 中不存在：{p}（请运行 ./jstack upgrade {name} <锁定提交>）")
-        extras = _unexpected_unpicked_paths(vdir, picks)
+        extras = _unexpected_unpicked_paths(vdir, picks, name)
         if extras:
             preview = ", ".join(extras[:5]) + (" ..." if len(extras) > 5 else "")
             pick_errs.append(f"upstream/{name} 存在未在 pick 中列出的多余文件（共 {len(extras)} 个，如 {preview}；请运行 ./jstack upgrade {name} <锁定提交> 同步）")
@@ -698,7 +713,7 @@ def cmd_check(root: Path = ROOT) -> int:
         if sroot.is_dir():
             for sm in sorted(sroot.rglob("SKILL.md")):
                 rel_sm = sm.relative_to(vdir).as_posix()
-                if picks != ["*"] and not any(rel_sm == p or rel_sm.startswith(p.strip("/") + "/") for p in picks):
+                if picks != ["*"] and not any(rel_sm == p or rel_sm.startswith(p + "/") for p in picks):
                     continue
                 sname = sm.parent.name
                 skill_owners.setdefault(sname, []).append(f"{name}:{rel_sm}")
@@ -1002,13 +1017,14 @@ def _upgrade_one(root: Path, cfg: dict[str, Any], source: str, ref_override: str
         upstream_all_skills = set(find_skill_names_in_dir(sub_root / "skills").keys())
 
         stage_dir = tmp / "picked"
-        if picks == ["*"]:
+        norm_picks = [normalize_pick_entry(str(p), source) for p in picks]
+        if norm_picks == ["*"]:
             copy_clean_tree(sub_root, stage_dir)
             if (stage_dir / ".git").exists():
                 shutil.rmtree(stage_dir / ".git")
         else:
             stage_dir.mkdir(parents=True, exist_ok=True)
-            for p in picks:
+            for p in norm_picks:
                 sp = sub_root / p
                 if not sp.exists():
                     raise CoreError(f"上游 {source} ({new_sha[:7]}) 中缺少 pick 路径：{p}")

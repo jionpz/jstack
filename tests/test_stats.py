@@ -158,11 +158,18 @@ sys.exit(1)
         sha_fail_pr = self._commit_at(t0 + 1800, "feat: fail review mentioning PASS (#12)", {
             "src/other.py": "y = 2\n",
         })
+        sha_fenced_pr = self._commit_at(t0 + 2400, "feat: pr with fenced review template only (#14)", {
+            "src/fenced.py": "z = 1\n",
+        })
         self._commit_at(t0 + 86400, "修复：修正中文路径、SQL 与 license_service (#13)", {
             "业务 模块/订单.py": "x = 2\n",
             "src/license_service.py": "ok = True\n",
             "src/query.sql": "-- header v2\n" + "".join(f"SELECT {i};\n" for i in range(1, 12)),
+            "src/fenced.py": "z = 2\n",
         })
+
+        # Force ANSI colors in global user .gitconfig to verify `stats.py` passes `--no-color` to `git diff`.
+        (self.iso.home / ".gitconfig").write_text("[color]\n\tui = always\n\tdiff = always\n", encoding="utf-8")
 
         for tool in ("bash", "git", "python3", "dirname", "pwd", "mktemp", "rm"):
             real = run_cmd(["which", tool]).stdout.strip()
@@ -173,6 +180,7 @@ sys.exit(1)
         prs = [
             {"number": 11, "mergedAt": _iso_utc(t0), "mergeCommit": {"oid": sha_cn}, "body": f"- `验证版本：{sha_cn}`\n- `复核：1 轮，PASS+NOTES，subagent`\n"},
             {"number": 12, "mergedAt": _iso_utc(t0 + 1800), "mergeCommit": {"oid": sha_fail_pr}, "body": f"验证版本：{sha_fail_pr}\n- **复核**：1 轮，FAIL（未达 PASS），subagent\n"},
+            {"number": 14, "mergedAt": _iso_utc(t0 + 2400), "mergeCommit": {"oid": sha_fenced_pr}, "body": "Example template:\n```markdown\n复核：1 轮，PASS，subagent\n```\nNo actual review ran.\n"},
         ]
         ev_noise = [{"event": "subscribed", "created_at": _iso_utc(now - 3600), "issue": {"number": 99}} for _ in range(100)]
         ev_page5 = [
@@ -198,5 +206,6 @@ sys.exit(1)
         hits_by_file = {h["file"] for item in rep["reworked_commits"] if item["commit"] == sha_cn for h in item["reworked_by"]}
         self.assertEqual(hits_by_file, {"业务 模块/订单.py", "src/license_service.py", "src/query.sql"})
         target_row = next(r for r in rep["rows"] if r["merged"] > 0)
+        self.assertEqual(target_row["rework"], "有复核 50% (1/2) / 无复核 50% (1/2)")
         self.assertEqual(target_row["first_pass"], "50% (1/2)")
         self.assertEqual(target_row["needs_human"], "1 次（中位 1.0h）")

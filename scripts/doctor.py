@@ -11,21 +11,52 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from jstack_core import JSTACK_VERSION
+from jstack_core import CoreError, JSTACK_VERSION, load_jstack_json, normalize_pick_entry
 
 ROOT = Path(__file__).resolve().parent.parent
 PLUGINS = ("pstack", "matt", "jstack")
 STANDARD_HARNESSES = ("claude-code", "codex", "pi", "omp", "cursor", "opencode")
 SUPPORTED_HARNESSES = (*STANDARD_HARNESSES, "generic")
 
-PLUGIN_CORE_SKILLS: dict[str, tuple[str, ...]] = {
-    "jstack": ("route",),
-    "matt": (
-        "grill-with-docs", "to-spec", "to-tickets", "wayfinder", "handoff",
-        "grilling", "domain-modeling", "research", "prototype", "setup-matt-pocock-skills",
-    ),
-    "pstack": ("poteto-mode",),
-}
+
+def _expected_plugin_skills(plugin: str) -> tuple[str, ...]:
+    if plugin == "jstack":
+        return ("route",)
+    try:
+        cfg = load_jstack_json(ROOT)
+        scfg = (cfg.get("sources") or {}).get(plugin) or {}
+        picks = [normalize_pick_entry(str(p), plugin) for p in (scfg.get("pick") or ["*"])]
+    except (CoreError, KeyError, TypeError):
+        picks = ["*"]
+    up_skills = ROOT / "upstream" / plugin / "skills"
+    if not up_skills.is_dir():
+        return ()
+    names: list[str] = []
+    for sm in sorted(up_skills.rglob("SKILL.md")):
+        if not sm.is_file():
+            continue
+        rel = sm.relative_to(ROOT / "upstream" / plugin).as_posix()
+        if picks != ["*"] and not any(rel == p or rel.startswith(p + "/") for p in picks):
+            continue
+        names.append(sm.parent.name)
+    return tuple(names)
+
+
+def _expected_opencode_agents() -> tuple[str, ...]:
+    try:
+        cfg = load_jstack_json(ROOT)
+        picks = [normalize_pick_entry(str(p), "pstack") for p in ((cfg.get("sources") or {}).get("pstack") or {}).get("pick", ["*"])]
+    except (CoreError, KeyError, TypeError):
+        picks = ["*"]
+    up_agents = ROOT / "upstream/pstack/agents"
+    if not up_agents.is_dir():
+        return ()
+    out: list[str] = []
+    for af in sorted(up_agents.glob("*.md")):
+        rel = af.relative_to(ROOT / "upstream/pstack").as_posix()
+        if picks == ["*"] or any(rel == p or rel.startswith(p + "/") for p in picks):
+            out.append(af.stem)
+    return tuple(out)
 
 STATE_LABELS = {
     "not_installed": "没装",
@@ -169,15 +200,12 @@ def _inspect_here_md(route_dir: Path | None) -> dict[str, Any]:
         entries["adapter"] = {"path": str(ap), "raw": adapter_rel, "exists": ex}
         if not ex:
             missing.append(str(ap))
-    for key, raw, marker in (
-        ("pstack", pstack_p, "skills/poteto-mode/SKILL.md"),
-        ("matt", matt_p, "skills/productivity/grilling/SKILL.md"),
-    ):
+    for key, raw in (("pstack", pstack_p), ("matt", matt_p)):
         if not raw:
             missing.append(f"<{key}>（未写入）")
         else:
             dp = Path(raw) if Path(raw).is_absolute() else (route_dir / raw)
-            ex = dp.is_dir() and (dp / marker).is_file()
+            ex = dp.is_dir() and bool(_find_skill_files(dp))
             entries[key] = {"path": str(dp), "raw": raw, "exists": ex}
             if not ex:
                 missing.append(str(dp))
@@ -202,6 +230,7 @@ def _inspect_plugin_dir(
     broken_force: bool = False,
 ) -> dict[str, Any]:
     ver = version_hint or _manifest_version(pdir) or "unknown"
+    core_skills = _expected_plugin_skills(plugin)
     if broken_force:
         return {
             "source": source,
@@ -210,12 +239,12 @@ def _inspect_plugin_dir(
             "active": False,
             "readable": False,
             "skills_readable": 0,
-            "missing_core_skills": list(PLUGIN_CORE_SKILLS[plugin]),
+            "missing_core_skills": list(core_skills),
             "reason": reason or "插件安装损坏",
         }
     skill_map = _find_skill_files(pdir, ignore_top_dirs={"upstream"} if plugin == "jstack" else None) if pdir.is_dir() else {}
-    missing_core = [s for s in PLUGIN_CORE_SKILLS[plugin] if s not in skill_map]
-    readable = bool(pdir.is_dir() and not missing_core)
+    missing_core = [s for s in core_skills if s not in skill_map]
+    readable = bool(pdir.is_dir() and skill_map and not missing_core)
     if not readable and not reason:
         reason = f"缺少核心技能：{', '.join(missing_core)}" if pdir.is_dir() else "安装路径不存在"
     return {
@@ -465,7 +494,7 @@ def _collect_opencode(home: Path) -> tuple[bool, dict[str, list[dict[str, Any]]]
         reason = ""
         broken_agents = False
         if p == "pstack":
-            missing_agents = [n for n in ("poteto-agent", "comment-sicko") if not (oc_cfg / "agents" / f"{n}.md").is_file()]
+            missing_agents = [n for n in _expected_opencode_agents() if not (oc_cfg / "agents" / f"{n}.md").is_file()]
             if missing_agents:
                 broken_agents = True
                 reason = f"缺少 agents：{', '.join(missing_agents)}"
@@ -523,7 +552,33 @@ def check_one_harness(harness: str, *, dest_override: str | None = None) -> tupl
     elif harness == "opencode":
         cli_ok, raw_sources, route_dir = _collect_opencode(home)
     else:
-        user_cfg = _read_json(_user_config_path())
+        cfg_path = _user_config_path()
+        user_cfg = None
+        if cfg_path.exists() or cfg_path.is_symlink():
+            user_cfg = _read_json(cfg_path)
+            if not isinstance(user_cfg, dict):
+                return 1, {
+                    "ok": False,
+                    "harness": "generic",
+                    "status": "invalid_config",
+                    "diagnostics": [{"code": "INVALID_CONFIG", "severity": "error", "message": f"配置文件格式无效：{cfg_path}"}],
+                }
+            h_obj = user_cfg.get("harnesses")
+            if h_obj is not None and not isinstance(h_obj, dict):
+                return 1, {
+                    "ok": False,
+                    "harness": "generic",
+                    "status": "invalid_config",
+                    "diagnostics": [{"code": "INVALID_CONFIG", "severity": "error", "message": f"{cfg_path} 中 harnesses 必须是 JSON 对象"}],
+                }
+            g_obj = (h_obj or {}).get("generic")
+            if g_obj is not None and (not isinstance(g_obj, dict) or (g_obj.get("dest") is not None and not isinstance(g_obj.get("dest"), str))):
+                return 1, {
+                    "ok": False,
+                    "harness": "generic",
+                    "status": "invalid_config",
+                    "diagnostics": [{"code": "INVALID_CONFIG", "severity": "error", "message": f"{cfg_path} 中 harnesses.generic.dest 必须是字符串"}],
+                }
         if dest_override is not None and not dest_override.strip():
             return 1, {
                 "ok": False,
@@ -532,7 +587,7 @@ def check_one_harness(harness: str, *, dest_override: str | None = None) -> tupl
                 "diagnostics": [{"code": "MISSING_DEST", "severity": "error", "message": "--dest 目录路径不能为空"}],
             }
         cfg_dest = ((user_cfg.get("harnesses") or {}).get("generic") or {}).get("dest") if isinstance(user_cfg, dict) else None
-        raw_dest = dest_override if dest_override is not None else cfg_dest
+        raw_dest = (dest_override if dest_override is not None else (cfg_dest or "")).strip()
         if not raw_dest:
             return 1, {
                 "ok": False,
@@ -618,7 +673,7 @@ def check_one_harness(harness: str, *, dest_override: str | None = None) -> tupl
 
 def _render_one_human(rep: dict[str, Any]) -> str:
     h = rep["harness"]
-    if rep["status"] in ("unknown_harness", "missing_dest"):
+    if rep["status"] in ("unknown_harness", "missing_dest", "invalid_config"):
         return "\n".join(f"jstack: {d['message']}" for d in rep.get("diagnostics", []))
 
     cli_tag = "CLI ✓" if rep.get("cli_present") else "CLI ✗"
@@ -698,9 +753,30 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     targets = list(STANDARD_HARNESSES)
-    ucfg = _read_json(_user_config_path())
-    if isinstance(ucfg, dict) and isinstance((ucfg.get("harnesses") or {}).get("generic"), dict):
-        if ((ucfg["harnesses"]["generic"]).get("dest") or "").strip():
+    cfg_path = _user_config_path()
+    if cfg_path.exists() or cfg_path.is_symlink():
+        ucfg = _read_json(cfg_path)
+        h_map = ucfg.get("harnesses") if isinstance(ucfg, dict) else None
+        if (
+            not isinstance(ucfg, dict)
+            or (h_map is not None and not isinstance(h_map, dict))
+            or (isinstance(h_map, dict) and any(not isinstance(v, dict) for v in h_map.values()))
+        ):
+            msg = f"配置文件格式无效：{cfg_path}"
+            if as_json:
+                print(json.dumps({"ok": False, "error": msg, "harnesses": {}}, ensure_ascii=False, indent=2))
+            else:
+                print(f"jstack: {msg}", file=sys.stderr)
+            return 1
+        if isinstance(h_map, dict) and "generic" in h_map:
+            g_cfg = h_map["generic"]
+            if g_cfg.get("dest") is not None and not isinstance(g_cfg.get("dest"), str):
+                msg = f"{cfg_path} 中 harnesses.generic.dest 必须是字符串"
+                if as_json:
+                    print(json.dumps({"ok": False, "error": msg, "harnesses": {}}, ensure_ascii=False, indent=2))
+                else:
+                    print(f"jstack: {msg}", file=sys.stderr)
+                return 1
             targets.append("generic")
 
     overall_rc = 0

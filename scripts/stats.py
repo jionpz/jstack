@@ -27,9 +27,27 @@ FIX_SUBJECT_RE = re.compile(r"^(?:(?:hot)?fix(?:\([^)]*\))?[!:]?(?:\s|$)|修复)
 HUNK_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 PORCELAIN_SHA_RE = re.compile(r"^([0-9a-f]{40}) \d+ \d+")
 REVIEW_LINE_RE = re.compile(r"^[ \t>*#`-]*\*{0,2}复核\*{0,2}`*[：:]\s*(.+?)[`*\s]*$", re.M)
+FENCE_LINE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 ROUNDS_RE = re.compile(r"(\d+)\s*轮")
 PR_NUM_SUBJECT_RE = re.compile(r"\(#(\d+)\)\s*$")
 ROOT_DOC_STEMS = {"license", "copying", "changelog", "changes", "notice", "authors"}
+
+
+def _strip_fenced_code_blocks(md_text: str) -> str:
+    out: list[str] = []
+    in_fence: tuple[str, int] | None = None
+    for ln in md_text.splitlines():
+        m = FENCE_LINE_RE.match(ln)
+        if m:
+            tok = m.group(1)
+            if in_fence is None:
+                in_fence = (tok[0], len(tok))
+            elif tok[0] == in_fence[0] and len(tok) >= in_fence[1] and not ln[m.end():].strip():
+                in_fence = None
+            continue
+        if in_fence is None:
+            out.append(ln)
+    return "\n".join(out)
 
 
 def _extract_review_verdict(rval: str) -> str:
@@ -128,7 +146,7 @@ def compute_rework_map(
             continue
         if _run_git(cwd, ["rev-parse", "--verify", "-q", f"{f_sha}^1"]).returncode != 0:
             continue
-        diff_proc = _run_git(cwd, ["diff", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/", "-U0", "-M", f"{f_sha}^1", f_sha])
+        diff_proc = _run_git(cwd, ["diff", "--no-color", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/", "-U0", "-M", f"{f_sha}^1", f_sha])
         if diff_proc.returncode != 0:
             continue
 
@@ -362,7 +380,7 @@ def compute_stats(cwd: Path, weeks: int = 8) -> dict[str, Any]:
 
         for s, _t, sub in w_commits:
             pr = _find_pr_for_commit(s, sub)
-            body = str((pr or {}).get("body") or "")
+            body = _strip_fenced_code_blocks(str((pr or {}).get("body") or ""))
             rm = REVIEW_LINE_RE.search(body)
             is_rw = s in rework_map
             if rm:

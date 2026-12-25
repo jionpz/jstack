@@ -42,11 +42,13 @@ _smoke_verify_upstream_zero_diff() {
 	local matt_p
 	pstack_p=$(jq -r '.here.entries.pstack.path // empty' "${doctor_json}")
 	matt_p=$(jq -r '.here.entries.matt.path // empty' "${doctor_json}")
-	[ -n "${pstack_p}" ] && [ -d "${pstack_p}/skills" ] && [ -d "${pstack_p}/docs" ] || { say "✗ ${label}: here.md 中 pstack 路径无效"; return 1; }
+	[ -n "${pstack_p}" ] && [ -d "${pstack_p}/skills" ] || { say "✗ ${label}: here.md 中 pstack 路径无效"; return 1; }
 	[ -n "${matt_p}" ] && [ -d "${matt_p}/skills" ] || { say "✗ ${label}: here.md 中 matt 路径无效"; return 1; }
-	diff -rq -x .DS_Store "${ROOT}/upstream/pstack/skills" "${pstack_p}/skills" >/dev/null || { say "✗ ${label}: 已装 pstack/skills 与 upstream 有差异"; return 1; }
-	diff -rq -x .DS_Store "${ROOT}/upstream/pstack/docs" "${pstack_p}/docs" >/dev/null || { say "✗ ${label}: 已装 pstack/docs 与 upstream 有差异"; return 1; }
-	diff -rq -x .DS_Store "${ROOT}/upstream/matt/skills" "${matt_p}/skills" >/dev/null || { say "✗ ${label}: 已装 matt/skills 与 upstream 有差异"; return 1; }
+	diff -rq -x .DS_Store "${ROOT}/dist/claude-code/pstack/skills" "${pstack_p}/skills" >/dev/null || { say "✗ ${label}: 已装 pstack/skills 与构建源有差异"; return 1; }
+	if [ -d "${ROOT}/dist/claude-code/pstack/docs" ]; then
+		[ -d "${pstack_p}/docs" ] && diff -rq -x .DS_Store "${ROOT}/dist/claude-code/pstack/docs" "${pstack_p}/docs" >/dev/null || { say "✗ ${label}: 已装 pstack/docs 与构建源有差异"; return 1; }
+	fi
+	diff -rq -x .DS_Store "${ROOT}/dist/claude-code/matt/skills" "${matt_p}/skills" >/dev/null || { say "✗ ${label}: 已装 matt/skills 与构建源有差异"; return 1; }
 	say "✓ ${label}: 已装 skills/ 与 docs/ 同 upstream/ 逐字节零差异"
 }
 
@@ -198,7 +200,8 @@ const { loadPlugins } = require(process.argv[3]);
   const fails = r.failures.filter(f => wanted.some(n => JSON.stringify(f).includes(n)));
   if (wanted.some(n => !by.has(n)) || fails.length) { console.error(JSON.stringify(fails)); process.exit(1); }
   const has = (p, l, n) => (by.get(p)?.[l] || []).some(x => x.name === n);
-  if (!has('jstack','skills','route') || !has('pstack','skills','poteto-mode') || !has('matt','skills','grill-with-docs') || !has('pstack','agents','poteto-agent')) process.exit(1);
+  const nonEmpty = (p, l) => (by.get(p)?.[l] || []).length > 0;
+  if (!has('jstack','skills','route') || !nonEmpty('pstack','skills') || !nonEmpty('matt','skills')) process.exit(1);
 })();
 JS
 		say "✓ Cursor: 原生 plugins-loader 加载 jstack/matt/pstack 通过"

@@ -51,14 +51,20 @@ cmd_update() {
 	if git -C "${ROOT}" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
 		is_git=1
 		old_desc=$(git -C "${ROOT}" describe --tags --always 2>/dev/null || git -C "${ROOT}" rev-parse --short HEAD)
-		old_ref=$(git -C "${ROOT}" describe --tags --exact-match 2>/dev/null || git -C "${ROOT}" rev-parse --short HEAD)
+		old_ref=$(git -C "${ROOT}" describe --tags --exact-match 2>/dev/null || git -C "${ROOT}" rev-parse HEAD)
 
 		if [ -n "${target}" ]; then
 			if [ -n "$(git -C "${ROOT}" status --porcelain --untracked-files=no)" ]; then
 				die "jstack 仓库有未提交的本地修改，无法切换到 ${target}"
 			fi
 			if [ "${JSTACK_NO_PULL:-0}" != "1" ] && git -C "${ROOT}" remote get-url origin >/dev/null 2>&1; then
-				git -C "${ROOT}" fetch -q --tags origin 2>/dev/null || true
+				if ! git -C "${ROOT}" rev-parse --verify -q "${target}^{commit}" >/dev/null 2>&1; then
+					git -C "${ROOT}" fetch -q --tags origin "${target}" 2>/dev/null ||
+						git -C "${ROOT}" fetch -q --unshallow --tags origin "+refs/heads/*:refs/remotes/origin/*" 2>/dev/null ||
+						git -C "${ROOT}" fetch -q --tags origin "+refs/heads/*:refs/remotes/origin/*" 2>/dev/null || true
+				else
+					git -C "${ROOT}" fetch -q --tags origin 2>/dev/null || true
+				fi
 			fi
 			git -C "${ROOT}" -c advice.detachedHead=false checkout -q "${target}" || die "无法切换到版本：${target}"
 		elif [ "${JSTACK_NO_PULL:-0}" != "1" ]; then
@@ -74,9 +80,14 @@ cmd_update() {
 						if [ "$(git -C "${ROOT}" symbolic-ref -q --short HEAD 2>/dev/null || true)" != "main" ]; then
 							git -C "${ROOT}" checkout -q main || die "无法切换到 main 分支"
 						fi
-						git -C "${ROOT}" merge --ff-only -q refs/remotes/origin/main || die "git pull --ff-only 失败"
+						if ! git -C "${ROOT}" merge --ff-only -q refs/remotes/origin/main 2>/dev/null; then
+							if [ "$(git -C "${ROOT}" rev-parse --is-shallow-repository 2>/dev/null || true)" = "true" ]; then
+								git -C "${ROOT}" fetch -q --unshallow --tags origin "+refs/heads/main:refs/remotes/origin/main" 2>/dev/null || true
+							fi
+							git -C "${ROOT}" merge --ff-only -q refs/remotes/origin/main || die "git pull --ff-only 失败"
+						fi
 					else
-						git -C "${ROOT}" checkout -q -b main --track refs/remotes/origin/main ||
+						git -C "${ROOT}" checkout -q -b main --track refs/remotes/origin/main 2>/dev/null ||
 							git -C "${ROOT}" checkout -q -B main refs/remotes/origin/main || die "无法检出 origin/main"
 					fi
 				elif ! git -C "${ROOT}" symbolic-ref -q HEAD >/dev/null 2>&1 && git -C "${ROOT}" show-ref --verify --quiet refs/heads/main; then

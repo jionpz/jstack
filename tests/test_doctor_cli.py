@@ -74,3 +74,25 @@ class DoctorV6Tests(unittest.TestCase):
         rep_inact = json.loads(rc_inact.stdout)
         self.assertFalse(rep_inact["ok"])
         self.assertIn("PLUGIN_INACTIVE", {d["code"] for d in rep_inact["diagnostics"]})
+
+    def test_doctor_malformed_user_config_returns_clean_error_without_traceback(self) -> None:
+        cfg_path = Path(self.env["JSTACK_CONFIG"])
+        cfg_path.parent.mkdir(parents=True, exist_ok=True)
+        bad_payloads = [
+            "not-json-at-all",
+            '["not", "an", "object"]',
+            '{"harnesses": ["cursor"]}',
+            '{"harnesses": {"cursor": "not-an-object"}}',
+            '{"harnesses": {"generic": "not-an-object"}}',
+            '{"harnesses": {"generic": {"dest": 123}}}',
+            '{"harnesses": {"generic": {"dest": "   "}}}',
+        ]
+        for raw in bad_payloads:
+            cfg_path.write_text(raw + "\n", encoding="utf-8")
+            for args in (["doctor"], ["doctor", "--json"], ["doctor", "--harness", "generic"], ["doctor", "--harness", "generic", "--json"]):
+                res = run_cmd([str(JSTACK), *args], env=self.env)
+                self.assertEqual(res.returncode, 1, f"expected rc=1 for {raw} with {args}: {res.stdout}{res.stderr}")
+                self.assertNotIn("Traceback", res.stdout + res.stderr)
+                if "--json" in args:
+                    parsed = json.loads(res.stdout)
+                    self.assertFalse(parsed["ok"])

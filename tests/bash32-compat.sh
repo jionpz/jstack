@@ -7,6 +7,13 @@ T=$(mktemp -d)
 trap 'rm -rf "${T}"' EXIT
 export HOME="${T}/home"
 export XDG_CONFIG_HOME="${HOME}/.config"
+export XDG_CACHE_HOME="${T}/cache"
+export JSTACK_CONFIG="${XDG_CONFIG_HOME}/jstack/config.json"
+export CLAUDE_CONFIG_DIR="${HOME}/.claude"
+export CODEX_HOME="${HOME}/.codex"
+export PI_CODING_AGENT_DIR="${HOME}/.pi/agent"
+export PI_AGENT_DIR="${PI_CODING_AGENT_DIR}"
+export OMP_PLUGINS_DIR="${HOME}/.omp/plugins"
 export CURSOR_HOME="${HOME}/.cursor"
 export CURSOR_PLUGINS_DIR="${CURSOR_HOME}/plugins"
 export OPENCODE_CONFIG_DIR="${XDG_CONFIG_HOME}/opencode"

@@ -236,3 +236,45 @@ class UpgradeAndCheckGatesTests(unittest.TestCase):
             core.cmd_upgrade(ws, ["matt"])
         self.assertIn("上游没有变化", buf2.getvalue())
         self.assertEqual(run_cmd(["git", "status", "--porcelain"], cwd=ws).stdout.strip(), "")
+
+    def test_pick_normalization_traversal_rejection_and_dynamic_skill_subset_install_doctor(self) -> None:
+        ws = _clone_mini_workspace(self.iso.base / "ws-pick")
+        shutil.copy2(REPO / "jstack", ws / "jstack")
+        (ws / "jstack").chmod(0o755)
+        shutil.copytree(REPO / "scripts", ws / "scripts", ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+
+        # 1. `..` and absolute paths in `pick` are rejected cleanly.
+        for bad_pick in ("../outside", "skills/../../escape", "/etc/passwd"):
+            with self.assertRaises(core.CoreError):
+                core.normalize_pick_entry(bad_pick, "matt")
+
+        # 2. `./` prefix in `pick` normalizes cleanly, AND removing `grilling` + `research` from `matt.pick`
+        #    works end-to-end across `build`, `check`, `install`, and `doctor` (no hardcoded core skill list!).
+        shutil.rmtree(ws / "upstream/matt/skills/productivity/grilling")
+        shutil.rmtree(ws / "upstream/matt/skills/engineering/research")
+        cfg = json.loads((ws / "jstack.json").read_text(encoding="utf-8"))
+        cfg["sources"]["matt"]["pick"] = [
+            f"./{p}" if idx == 0 else p
+            for idx, p in enumerate(cfg["sources"]["matt"]["pick"])
+            if p not in ("skills/productivity/grilling", "skills/engineering/research")
+        ]
+        cfg["sources"]["matt"]["tree"] = core.tree_hash(ws / "upstream/matt")
+        cfg["workflow"] = [
+            row for row in cfg["workflow"]
+            if not any("grilling" in u or "research" in u for u in (row.get("use") or []))
+        ]
+        (ws / "jstack.json").write_text(json.dumps(cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+        core.sync_route_workflow_table(ws)
+        core.build_dist(ws)
+        rc, out = self._run_check_capture(ws)
+        self.assertEqual(rc, 0, out)
+
+        self.iso.write_shim("opencode", f"#!{sys.executable}\nimport sys\nif '--version' in sys.argv: print('2.6.7')\n")
+        env = self.iso.env()
+        for h in ("cursor", "opencode"):
+            r_inst = run_cmd([str(ws / "jstack"), "install", "--harness", h], cwd=ws, env=env)
+            self.assertEqual(r_inst.returncode, 0, r_inst.stdout + r_inst.stderr)
+            r_doc = run_cmd([str(ws / "jstack"), "doctor", "--harness", h, "--json"], cwd=ws, env=env)
+            self.assertEqual(r_doc.returncode, 0, r_doc.stdout + r_doc.stderr)
+            self.assertTrue(json.loads(r_doc.stdout)["ok"])
