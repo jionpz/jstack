@@ -57,14 +57,16 @@ cmd_update() {
 			if [ -n "$(git -C "${ROOT}" status --porcelain --untracked-files=no)" ]; then
 				die "jstack 仓库有未提交的本地修改，无法切换到 ${target}"
 			fi
-			if [ "${JSTACK_NO_PULL:-0}" != "1" ] && git -C "${ROOT}" remote get-url origin >/dev/null 2>&1; then
-				if ! git -C "${ROOT}" rev-parse --verify -q "${target}^{commit}" >/dev/null 2>&1; then
+			if ! git -C "${ROOT}" rev-parse --verify -q "${target}^{commit}" >/dev/null 2>&1; then
+				if [ "${JSTACK_NO_PULL:-0}" != "1" ] && git -C "${ROOT}" remote get-url origin >/dev/null 2>&1; then
 					git -C "${ROOT}" fetch -q --tags origin "${target}" 2>/dev/null ||
 						git -C "${ROOT}" fetch -q --unshallow --tags origin "+refs/heads/*:refs/remotes/origin/*" 2>/dev/null ||
 						git -C "${ROOT}" fetch -q --tags origin "+refs/heads/*:refs/remotes/origin/*" 2>/dev/null || true
-				else
-					git -C "${ROOT}" fetch -q --tags origin 2>/dev/null || true
 				fi
+			fi
+			git -C "${ROOT}" rev-parse --verify -q "${target}^{commit}" >/dev/null 2>&1 || die "无法切换到版本：${target}"
+			if [ "$(git -C "${ROOT}" cat-file -t "${target}^{commit}:jstack.json" 2>/dev/null || true)" != "blob" ]; then
+				die "不支持切换到 v6 之前的版本：${target}（该版本无 jstack.json；如需旧版请先卸载再手动切换）"
 			fi
 			git -C "${ROOT}" -c advice.detachedHead=false checkout -q "${target}" || die "无法切换到版本：${target}"
 		elif [ "${JSTACK_NO_PULL:-0}" != "1" ]; then

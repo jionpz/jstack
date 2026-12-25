@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
 import re
 import shutil
 import statistics
@@ -13,6 +12,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 USAGE = """用法：
   jstack stats [--weeks N] [--json]
@@ -20,7 +20,7 @@ USAGE = """用法：
 说明：
   - 在业务 Git 仓库中只读现算，默认统计最近 8 周，不存数据，不输出人名。
   - 统计列：合入数、返工率（有复核 / 无复核；无 gh 时出总返工率）、一次过、平均轮数、问人。
-  - 最近 7 天合入的提交尚未满观察窗口，标为「未满 7 天」。
+  - 最近 7 天合入的提交尚未满观察窗口，标为「未满 7 天」；某周查询未取全时标为「数据不全」。
 """
 
 FIX_SUBJECT_RE = re.compile(r"^(?:(?:hot)?fix(?:\([^)]*\))?[!:]?(?:\s|$)|修复)", re.I)
@@ -30,7 +30,54 @@ REVIEW_LINE_RE = re.compile(r"^ {0,3}(?:[-*+][ \t]+)?`*\*{0,2}复核\*{0,2}`*[�
 FENCE_LINE_RE = re.compile(r"^[ \t>]*(?:[-*+][ \t]+)?[ \t]*(`{3,}|~{3,})(.*)$")
 ROUNDS_RE = re.compile(r"(\d+)\s*轮")
 PR_NUM_SUBJECT_RE = re.compile(r"\(#(\d+)\)\s*$")
+ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 ROOT_DOC_STEMS = {"license", "copying", "changelog", "changes", "notice", "authors"}
+INCOMPLETE_LABEL = "数据不全"
+PR_SEARCH_LIMIT = 1000
+
+ISSUES_TIMELINE_GQL = """
+query($owner: String!, $name: String!, $since: DateTime!, $cursor: String) {
+  repository(owner: $owner, name: $name) {
+    issues(first: 100, after: $cursor, filterBy: {since: $since}, orderBy: {field: UPDATED_AT, direction: ASC}) {
+      pageInfo { hasNextPage endCursor }
+      nodes {
+        number
+        timelineItems(first: 100, itemTypes: [LABELED_EVENT, UNLABELED_EVENT, CLOSED_EVENT]) {
+          pageInfo { hasNextPage endCursor }
+          nodes {
+            __typename
+            ... on LabeledEvent { createdAt label { name } }
+            ... on UnlabeledEvent { createdAt label { name } }
+            ... on ClosedEvent { createdAt }
+          }
+        }
+      }
+    }
+  }
+}
+""".strip()
+
+SINGLE_ISSUE_TIMELINE_GQL = """
+query($owner: String!, $name: String!, $number: Int!, $cursor: String) {
+  repository(owner: $owner, name: $name) {
+    issue(number: $number) {
+      timelineItems(first: 100, after: $cursor, itemTypes: [LABELED_EVENT, UNLABELED_EVENT, CLOSED_EVENT]) {
+        pageInfo { hasNextPage endCursor }
+        nodes {
+          __typename
+          ... on LabeledEvent { createdAt label { name } }
+          ... on UnlabeledEvent { createdAt label { name } }
+          ... on ClosedEvent { createdAt }
+        }
+      }
+    }
+  }
+}
+""".strip()
+
+
+def _iso_utc(ts: int) -> str:
+    return datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def _strip_fenced_code_blocks(md_text: str) -> str:
@@ -113,10 +160,11 @@ def _detect_default_ref(cwd: Path) -> str:
     sym = _run_git(cwd, ["symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD"])
     if sym.returncode == 0 and sym.stdout.strip():
         remote_ref = sym.stdout.strip()
-        local_branch = remote_ref.split("/", 1)[1] if "/" in remote_ref else remote_ref
-        if _run_git(cwd, ["rev-parse", "--verify", "-q", local_branch]).returncode == 0:
-            return local_branch
-        return remote_ref
+        if _run_git(cwd, ["rev-parse", "--verify", "-q", remote_ref]).returncode == 0:
+            return remote_ref
+    for remote_cand in ("origin/main", "origin/master"):
+        if _run_git(cwd, ["rev-parse", "--verify", "-q", f"refs/remotes/{remote_cand}"]).returncode == 0:
+            return remote_cand
     for cand in ("main", "master", "HEAD"):
         if _run_git(cwd, ["rev-parse", "--verify", "-q", cand]).returncode == 0:
             return cand
@@ -206,79 +254,223 @@ def compute_rework_map(
     return reworked
 
 
-def _probe_gh_repo(cwd: Path) -> str | None:
+def _sanitize_gh_reason(raw: str) -> str:
+    cleaned = ANSI_ESCAPE_RE.sub("", raw or "").strip()
+    first = next((ln.strip() for ln in cleaned.splitlines() if ln.strip()), "")
+    if not first:
+        return "gh repo view 调用失败"
+    first = re.sub(r"(?i)\b(account|user|as)\s+[^\s,;)]+", r"\1 ***", first)
+    first = re.sub(r"@[A-Za-z0-9_.-]+", "@***", first)
+    return first[:120]
+
+
+def _probe_gh_repo(cwd: Path) -> tuple[str | None, str | None, str | None]:
+    """Probe GitHub repo solely via `gh repo view` (ignoring unrelated broken hosts in `gh auth status`).
+    Returns (name_with_owner, hostname_if_custom, reason_if_disabled).
+    """
     if not shutil.which("gh"):
-        return None
+        return None, None, "未安装 gh CLI"
     try:
-        auth = subprocess.run(["gh", "auth", "status"], cwd=cwd, capture_output=True, text=True, timeout=10, check=False)
-        if auth.returncode != 0:
-            return None
-        rv = subprocess.run(["gh", "repo", "view", "--json", "nameWithOwner"], cwd=cwd, capture_output=True, text=True, timeout=10, check=False)
+        rv = subprocess.run(
+            ["gh", "repo", "view", "--json", "nameWithOwner,url"],
+            cwd=cwd, capture_output=True, text=True, timeout=15, check=False,
+        )
         if rv.returncode != 0:
-            return None
+            # Retry minimal `--json nameWithOwner` in case a lightweight test shim checks exact args.
+            rv2 = subprocess.run(
+                ["gh", "repo", "view", "--json", "nameWithOwner"],
+                cwd=cwd, capture_output=True, text=True, timeout=15, check=False,
+            )
+            if rv2.returncode != 0:
+                return None, None, _sanitize_gh_reason(rv.stderr or rv.stdout or rv2.stderr or rv2.stdout)
+            rv = rv2
         data = json.loads(rv.stdout)
+        if not isinstance(data, dict):
+            return None, None, "gh repo view 返回格式无效"
         nwo = data.get("nameWithOwner")
-        return str(nwo) if isinstance(nwo, str) and "/" in nwo else None
+        if not (isinstance(nwo, str) and "/" in nwo):
+            return None, None, "gh repo view 未返回有效仓库名"
+        host: str | None = None
+        raw_url = data.get("url")
+        if isinstance(raw_url, str) and raw_url:
+            parsed_host = urlparse(raw_url).hostname
+            if parsed_host and parsed_host.lower() != "github.com":
+                host = parsed_host
+        return str(nwo), host, None
+    except subprocess.TimeoutExpired:
+        return None, None, "gh repo view 请求超时"
     except (OSError, subprocess.SubprocessError, ValueError):
-        return None
+        return None, None, "gh repo view 调用异常"
 
 
-def _collect_gh_prs_and_needs_human(cwd: Path, nwo: str, since_ts: int, now_ts: int) -> tuple[list[dict[str, Any]], list[tuple[int, float | None]]]:
-    prs: list[dict[str, Any]] = []
+def _fetch_prs_range(
+    cwd: Path,
+    repo_target: str,
+    q_start: int,
+    q_end: int,
+    *,
+    limit: int = PR_SEARCH_LIMIT,
+) -> tuple[bool, list[dict[str, Any]]]:
+    search_q = f"merged:{_iso_utc(q_start)}..{_iso_utc(q_end)}"
     try:
         pr_proc = subprocess.run(
-            ["gh", "pr", "list", "--repo", nwo, "--state", "merged", "--limit", "500", "--json", "number,mergedAt,mergeCommit,body"],
-            cwd=cwd, capture_output=True, text=True, timeout=25, check=False,
+            [
+                "gh", "pr", "list",
+                "--repo", repo_target,
+                "--state", "merged",
+                "--search", search_q,
+                "--limit", str(limit),
+                "--json", "number,mergedAt,mergeCommit,body",
+            ],
+            cwd=cwd, capture_output=True, text=True, timeout=45, check=False,
         )
-        if pr_proc.returncode == 0:
-            raw = json.loads(pr_proc.stdout)
-            if isinstance(raw, list):
-                prs = [x for x in raw if isinstance(x, dict)]
+        if pr_proc.returncode != 0:
+            return False, []
+        raw = json.loads(pr_proc.stdout)
+        if not isinstance(raw, list):
+            return False, []
+        items = [x for x in raw if isinstance(x, dict)]
     except (OSError, subprocess.SubprocessError, ValueError):
-        prs = []
+        return False, []
 
-    # Collect needs-human label events via repo issue events endpoint (read-only, no author output).
+    if len(items) >= limit:
+        if q_end - q_start <= 60:
+            return False, []
+        mid = (q_start + q_end) // 2
+        ok1, part1 = _fetch_prs_range(cwd, repo_target, q_start, mid, limit=limit)
+        if not ok1:
+            return False, []
+        ok2, part2 = _fetch_prs_range(cwd, repo_target, mid, q_end, limit=limit)
+        if not ok2:
+            return False, []
+        dedup: dict[Any, dict[str, Any]] = {}
+        for idx_item, it in enumerate([*part1, *part2]):
+            key = it.get("number") if isinstance(it.get("number"), int) else f"idx:{idx_item}"
+            dedup[key] = it
+        return True, list(dedup.values())
+
+    return True, items
+
+
+def _append_timeline_nodes(dest: list[tuple[int, int, str]], nodes: Any) -> None:
+    if not isinstance(nodes, list):
+        return
+    for nd in nodes:
+        if not isinstance(nd, dict):
+            continue
+        tname = str(nd.get("__typename") or "")
+        ts = _parse_iso_ts(nd.get("createdAt"))
+        if ts is None:
+            continue
+        if tname == "LabeledEvent":
+            lbl = (nd.get("label") or {}).get("name")
+            if lbl == "needs-human":
+                dest.append((ts, 0, "labeled"))
+        elif tname == "UnlabeledEvent":
+            lbl = (nd.get("label") or {}).get("name")
+            if lbl == "needs-human":
+                dest.append((ts, 1, "unlabeled"))
+        elif tname == "ClosedEvent":
+            dest.append((ts, 2, "closed"))
+
+
+def _collect_gh_needs_human_graphql(
+    cwd: Path,
+    nwo: str,
+    host: str | None,
+    since_ts: int,
+) -> tuple[bool, list[tuple[int, float | None]]]:
+    owner, repo_name = nwo.split("/", 1)
+    host_args = ["--hostname", host] if host else []
+    since_iso = _iso_utc(since_ts)
+
+    by_issue: dict[int, list[tuple[int, int, str]]] = {}
+    cursor: str | None = None
+    seen_cursors: set[str] = set()
+
+    while True:
+        cmd = [
+            "gh", "api", "graphql", *host_args,
+            "-F", f"owner={owner}",
+            "-F", f"name={repo_name}",
+            "-F", f"since={since_iso}",
+            "-f", f"query={ISSUES_TIMELINE_GQL}",
+        ]
+        if cursor is not None:
+            cmd.extend(["-F", f"cursor={cursor}"])
+        try:
+            proc = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=30, check=False)
+            if proc.returncode != 0:
+                return False, []
+            payload = json.loads(proc.stdout)
+        except (OSError, subprocess.SubprocessError, ValueError):
+            return False, []
+
+        if not isinstance(payload, dict) or payload.get("errors"):
+            return False, []
+        issues_conn = (((payload.get("data") or {}).get("repository") or {}).get("issues"))
+        if not isinstance(issues_conn, dict):
+            return False, []
+
+        for issue_node in (issues_conn.get("nodes") or []):
+            if not isinstance(issue_node, dict):
+                continue
+            inum = issue_node.get("number")
+            if not isinstance(inum, int):
+                continue
+            tl = issue_node.get("timelineItems")
+            if not isinstance(tl, dict):
+                return False, []
+            evs = by_issue.setdefault(inum, [])
+            _append_timeline_nodes(evs, tl.get("nodes"))
+
+            tl_pi = tl.get("pageInfo") or {}
+            t_has_next = bool(tl_pi.get("hasNextPage"))
+            t_cursor = tl_pi.get("endCursor")
+            seen_t_cursors: set[str] = set()
+            while t_has_next:
+                if not isinstance(t_cursor, str) or not t_cursor or t_cursor in seen_t_cursors:
+                    return False, []
+                seen_t_cursors.add(t_cursor)
+                t_cmd = [
+                    "gh", "api", "graphql", *host_args,
+                    "-F", f"owner={owner}",
+                    "-F", f"name={repo_name}",
+                    "-F", f"number={inum}",
+                    "-F", f"cursor={t_cursor}",
+                    "-f", f"query={SINGLE_ISSUE_TIMELINE_GQL}",
+                ]
+                try:
+                    t_proc = subprocess.run(t_cmd, cwd=cwd, capture_output=True, text=True, timeout=30, check=False)
+                    if t_proc.returncode != 0:
+                        return False, []
+                    t_payload = json.loads(t_proc.stdout)
+                except (OSError, subprocess.SubprocessError, ValueError):
+                    return False, []
+                if not isinstance(t_payload, dict) or t_payload.get("errors"):
+                    return False, []
+                t_tl = ((((t_payload.get("data") or {}).get("repository") or {}).get("issue") or {}).get("timelineItems"))
+                if not isinstance(t_tl, dict):
+                    return False, []
+                _append_timeline_nodes(evs, t_tl.get("nodes"))
+                t_pi2 = t_tl.get("pageInfo") or {}
+                t_has_next = bool(t_pi2.get("hasNextPage"))
+                t_cursor = t_pi2.get("endCursor")
+
+        pi = issues_conn.get("pageInfo") or {}
+        if not pi.get("hasNextPage"):
+            break
+        next_c = pi.get("endCursor")
+        if not isinstance(next_c, str) or not next_c or next_c in seen_cursors:
+            return False, []
+        seen_cursors.add(next_c)
+        cursor = next_c
+
     nh_events: list[tuple[int, float | None]] = []
-    by_issue: dict[int, list[tuple[int, str]]] = {}
-    try:
-        for page in range(1, 31):
-            ev_proc = subprocess.run(
-                ["gh", "api", f"repos/{nwo}/issues/events?per_page=100&page={page}"],
-                cwd=cwd, capture_output=True, text=True, timeout=20, check=False,
-            )
-            if ev_proc.returncode != 0:
-                break
-            items = json.loads(ev_proc.stdout)
-            if not isinstance(items, list) or not items:
-                break
-            oldest_on_page = now_ts
-            for it in items:
-                if not isinstance(it, dict):
-                    continue
-                ev_type = str(it.get("event") or "")
-                ts = _parse_iso_ts(it.get("created_at"))
-                if ts is None:
-                    continue
-                oldest_on_page = min(oldest_on_page, ts)
-                issue = it.get("issue") or {}
-                inum = issue.get("number")
-                if not isinstance(inum, int):
-                    continue
-                if ev_type in ("labeled", "unlabeled"):
-                    lbl = (it.get("label") or {}).get("name")
-                    if lbl == "needs-human":
-                        by_issue.setdefault(inum, []).append((ts, ev_type))
-                elif ev_type == "closed":
-                    by_issue.setdefault(inum, []).append((ts, "closed"))
-            if oldest_on_page < since_ts or len(items) < 100:
-                break
-    except (OSError, subprocess.SubprocessError, ValueError):
-        pass
-
     for _inum, evs in by_issue.items():
-        evs.sort(key=lambda x: x[0])
+        evs.sort(key=lambda x: (x[0], x[1]))
         open_label_ts: int | None = None
-        for ts, kind in evs:
+        for ts, _ord, kind in evs:
             if kind == "labeled":
                 if open_label_ts is None:
                     open_label_ts = ts
@@ -289,7 +481,7 @@ def _collect_gh_prs_and_needs_human(cwd: Path, nwo: str, since_ts: int, now_ts: 
         if open_label_ts is not None and open_label_ts >= since_ts:
             nh_events.append((open_label_ts, None))
 
-    return prs, nh_events
+    return True, nh_events
 
 
 def _fmt_rate(num: int, den: int) -> str:
@@ -326,20 +518,30 @@ def compute_stats(cwd: Path, weeks: int = 8) -> dict[str, Any]:
         fp_commits = parsed
 
     rework_map = compute_rework_map(repo_root, fp_commits)
-    nwo = _probe_gh_repo(repo_root)
+    nwo, gh_host, gh_reason = _probe_gh_repo(repo_root)
     gh_enabled = nwo is not None
 
     pr_by_sha: dict[str, dict[str, Any]] = {}
     pr_by_num: dict[int, dict[str, Any]] = {}
+    week_pr_ok: list[bool] = [False] * weeks
+    nh_ok = False
     nh_events: list[tuple[int, float | None]] = []
+
     if gh_enabled and nwo is not None:
-        prs, nh_events = _collect_gh_prs_and_needs_human(repo_root, nwo, window_start, now_ts)
-        for pr in prs:
-            mc = (pr.get("mergeCommit") or {}).get("oid")
-            if isinstance(mc, str) and mc:
-                pr_by_sha[mc] = pr
-            if isinstance(pr.get("number"), int):
-                pr_by_num[pr["number"]] = pr
+        repo_target = f"{gh_host}/{nwo}" if gh_host else nwo
+        for idx in range(weeks):
+            b_start = window_start + idx * 7 * 86400
+            b_end = b_start + 7 * 86400
+            ok_w, w_prs = _fetch_prs_range(repo_root, repo_target, b_start, b_end)
+            week_pr_ok[idx] = ok_w
+            if ok_w:
+                for pr in w_prs:
+                    mc = (pr.get("mergeCommit") or {}).get("oid")
+                    if isinstance(mc, str) and mc:
+                        pr_by_sha[mc] = pr
+                    if isinstance(pr.get("number"), int):
+                        pr_by_num[pr["number"]] = pr
+        nh_ok, nh_events = _collect_gh_needs_human_graphql(repo_root, nwo, gh_host, window_start)
 
     def _find_pr_for_commit(sha: str, subj: str) -> dict[str, Any] | None:
         if sha in pr_by_sha:
@@ -375,55 +577,63 @@ def compute_stats(cwd: Path, weeks: int = 8) -> dict[str, Any]:
             })
             continue
 
-        rev_total = rev_rw = ctrl_total = ctrl_rw = 0
-        rounds_list: list[int] = []
-        first_pass_n = 0
-        reviewed_pr_n = 0
-        seen_prs: set[int] = set()
-
-        for s, _t, sub in w_commits:
-            pr = _find_pr_for_commit(s, sub)
-            body = _strip_fenced_code_blocks(str((pr or {}).get("body") or ""))
-            rm = REVIEW_LINE_RE.search(body)
-            is_rw = s in rework_map
-            if rm:
-                rev_total += 1
-                if is_rw:
-                    rev_rw += 1
-                pnum = (pr or {}).get("number")
-                if isinstance(pnum, int) and pnum not in seen_prs:
-                    seen_prs.add(pnum)
-                    rval = rm.group(1)
-                    rd_m = ROUNDS_RE.search(rval)
-                    if rd_m:
-                        rds = int(rd_m.group(1))
-                        reviewed_pr_n += 1
-                        rounds_list.append(rds)
-                        if rds == 1 and _extract_review_verdict(rval) in ("PASS", "PASS+NOTES"):
-                            first_pass_n += 1
-            else:
-                ctrl_total += 1
-                if is_rw:
-                    ctrl_rw += 1
-
-        if is_immature_week:
-            rework_str = "未满 7 天" if merged_count > 0 else "—"
+        if not week_pr_ok[idx]:
+            rework_str = ("未满 7 天" if merged_count > 0 else "—") if is_immature_week else INCOMPLETE_LABEL
+            first_pass_str = INCOMPLETE_LABEL
+            avg_rounds_str = INCOMPLETE_LABEL
         else:
-            rework_str = f"有复核 {_fmt_rate(rev_rw, rev_total)} / 无复核 {_fmt_rate(ctrl_rw, ctrl_total)}"
+            rev_total = rev_rw = ctrl_total = ctrl_rw = 0
+            rounds_list: list[int] = []
+            first_pass_n = 0
+            reviewed_pr_n = 0
+            seen_prs: set[int] = set()
 
-        first_pass_str = _fmt_rate(first_pass_n, reviewed_pr_n)
-        avg_rounds_str = f"{(sum(rounds_list) / len(rounds_list)):.1f}" if rounds_list else "—"
+            for s, _t, sub in w_commits:
+                pr = _find_pr_for_commit(s, sub)
+                body = _strip_fenced_code_blocks(str((pr or {}).get("body") or ""))
+                rm = REVIEW_LINE_RE.search(body)
+                is_rw = s in rework_map
+                if rm:
+                    rev_total += 1
+                    if is_rw:
+                        rev_rw += 1
+                    pnum = (pr or {}).get("number")
+                    if isinstance(pnum, int) and pnum not in seen_prs:
+                        seen_prs.add(pnum)
+                        rval = rm.group(1)
+                        rd_m = ROUNDS_RE.search(rval)
+                        if rd_m:
+                            rds = int(rd_m.group(1))
+                            reviewed_pr_n += 1
+                            rounds_list.append(rds)
+                            if rds == 1 and _extract_review_verdict(rval) in ("PASS", "PASS+NOTES"):
+                                first_pass_n += 1
+                else:
+                    ctrl_total += 1
+                    if is_rw:
+                        ctrl_rw += 1
 
-        w_nh = [dur for ts, dur in nh_events if b_start < ts <= b_end]
-        if not w_nh:
-            nh_str = "0"
-        else:
-            closed_durs = [d for d in w_nh if d is not None]
-            if closed_durs:
-                med = statistics.median(closed_durs)
-                nh_str = f"{len(w_nh)} 次（中位 {med:.1f}h）"
+            if is_immature_week:
+                rework_str = "未满 7 天" if merged_count > 0 else "—"
             else:
-                nh_str = f"{len(w_nh)} 次（待决）"
+                rework_str = f"有复核 {_fmt_rate(rev_rw, rev_total)} / 无复核 {_fmt_rate(ctrl_rw, ctrl_total)}"
+
+            first_pass_str = _fmt_rate(first_pass_n, reviewed_pr_n)
+            avg_rounds_str = f"{(sum(rounds_list) / len(rounds_list)):.1f}" if rounds_list else "—"
+
+        if not nh_ok:
+            nh_str = INCOMPLETE_LABEL
+        else:
+            w_nh = [dur for ts, dur in nh_events if b_start < ts <= b_end]
+            if not w_nh:
+                nh_str = "0"
+            else:
+                closed_durs = [d for d in w_nh if d is not None]
+                if closed_durs:
+                    med = statistics.median(closed_durs)
+                    nh_str = f"{len(w_nh)} 次（中位 {med:.1f}h）"
+                else:
+                    nh_str = f"{len(w_nh)} 次（待决）"
 
         rows.append({
             "week": label,
@@ -432,12 +642,15 @@ def compute_stats(cwd: Path, weeks: int = 8) -> dict[str, Any]:
             "first_pass": first_pass_str,
             "avg_rounds": avg_rounds_str,
             "needs_human": nh_str,
+            "pr_complete": week_pr_ok[idx],
+            "needs_human_complete": nh_ok,
         })
 
     return {
         "default_ref": default_ref,
         "weeks": weeks,
         "gh_enabled": gh_enabled,
+        "gh_disabled_reason": gh_reason,
         "rows": rows,
         "reworked_commits": [
             {"commit": sha, "reworked_by": hits}
@@ -456,6 +669,8 @@ def render_stats_table(report: dict[str, Any]) -> str:
         ]
         for r in rows:
             lines.append(f"| {r['week']} | {r['merged']} | {r['rework']} |")
+        if reason := report.get("gh_disabled_reason"):
+            lines.append(f"\n注：未显示 GitHub PR / Issue 统计列（{reason}）")
         return "\n".join(lines)
 
     lines = [

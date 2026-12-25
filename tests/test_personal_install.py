@@ -445,6 +445,12 @@ class PersonalInstallV6Tests(unittest.TestCase):
         run_cmd(["git", "init", "-qb", "main"], cwd=origin)
         run_cmd(["git", "config", "user.name", "Rel"], cwd=origin)
         run_cmd(["git", "config", "user.email", "rel@example.com"], cwd=origin)
+        # Seed a pre-v6 tag `v5.0.2` (without `jstack.json`) before committing v6 files.
+        (origin / "LEGACY_V5.txt").write_text("v5.0.2\n", encoding="utf-8")
+        run_cmd(["git", "add", "LEGACY_V5.txt"], cwd=origin)
+        run_cmd(["git", "commit", "-qm", "release v5.0.2"], cwd=origin)
+        run_cmd(["git", "tag", "v5.0.2"], cwd=origin)
+        (origin / "LEGACY_V5.txt").unlink()
         run_cmd(["git", "add", "-A"], cwd=origin)
         run_cmd(["git", "commit", "-qm", "release v6.0.0-a"], cwd=origin)
         run_cmd(["git", "tag", "v6.0.0-a"], cwd=origin)
@@ -533,15 +539,27 @@ class PersonalInstallV6Tests(unittest.TestCase):
         self.assertIn("Extra body v2.", (pi_dir / "agents/extra-agent.md").read_text(encoding="utf-8"))
 
         # Bumping JSTACK_VERSION alone invalidates .build-stamp so `./jstack update` upgrades manifests cleanly.
+        import re as _re
         core_py = origin / "scripts/jstack_core.py"
-        core_py.write_text(core_py.read_text(encoding="utf-8").replace('JSTACK_VERSION = "6.0.0"', 'JSTACK_VERSION = "6.0.1"'), encoding="utf-8")
+        core_py.write_text(_re.sub(r'JSTACK_VERSION = "[^"]+"', 'JSTACK_VERSION = "6.99.0"', core_py.read_text(encoding="utf-8")), encoding="utf-8")
         run_cmd(["git", "add", "-A"], cwd=origin)
-        run_cmd(["git", "commit", "-qm", "release v6.0.1"], cwd=origin)
+        run_cmd(["git", "commit", "-qm", "release v6.99.0"], cwd=origin)
         sha_v601 = run_cmd(["git", "rev-parse", "HEAD"], cwd=origin).stdout.strip()
         up_v601 = run_cmd([str(clone / "jstack"), "update"], env=live_env)
         self.assertEqual(up_v601.returncode, 0, up_v601.stdout + up_v601.stderr)
         cur_mf = json.loads((cur_local / "jstack/.cursor-plugin/plugin.json").read_text(encoding="utf-8"))
-        self.assertEqual(cur_mf["version"], "6.0.1")
+        self.assertEqual(cur_mf["version"], "6.99.0")
+
+        # Attempting `./jstack update v5.0.2` (pre-v6 without jstack.json) is refused leaving repo and harnesses completely untouched.
+        head_before_v5 = run_cmd(["git", "rev-parse", "HEAD"], cwd=clone).stdout.strip()
+        snap_before_v5 = {p.relative_to(cur_local).as_posix(): p.read_bytes() for p in sorted(cur_local.rglob("*")) if p.is_file()}
+        bad_v5 = run_cmd([str(clone / "jstack"), "update", "v5.0.2"], env=live_env)
+        self.assertNotEqual(bad_v5.returncode, 0)
+        self.assertIn("v6 之前", bad_v5.stderr)
+        self.assertEqual(run_cmd(["git", "rev-parse", "HEAD"], cwd=clone).stdout.strip(), head_before_v5)
+        self.assertEqual(run_cmd(["git", "status", "--porcelain"], cwd=clone).stdout.strip(), "")
+        snap_after_v5 = {p.relative_to(cur_local).as_posix(): p.read_bytes() for p in sorted(cur_local.rglob("*")) if p.is_file()}
+        self.assertEqual(snap_after_v5, snap_before_v5)
 
         # Real shallow + single-branch clone (`file://`, `--depth 1 -b v6.0.0-a`) advances across multi-commit gap and rolls back by 40-char SHA cleanly.
         shallow_clone = self.iso.base / "jstack-shallow"
