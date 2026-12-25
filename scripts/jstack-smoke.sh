@@ -137,12 +137,15 @@ smoke_codex() {
 	mkdir -p "${dir}" "${CODEX_HOME}"
 	_smoke_make_clean_repo "${repo}" || return 1
 	(cd "${repo}" && _smoke_lifecycle "Codex" codex "${dir}/codex") || return 1
-	if env -i PATH="${PATH}" HOME="${HOME}" CODEX_HOME="${CODEX_HOME}" bash -c 'cd "$1" && exec codex debug prompt-input' _ "${repo}" >"${dir}/catalog.json" 2>/dev/null; then
-		jq -er '.[] | select(.role=="developer") | .content[]?.text // empty' "${dir}/catalog.json" | grep -q 'jstack:route' || {
-			say "✗ Codex: 未在目录中发现 jstack:route"
-			return 1
-		}
-	fi
+	env -i PATH="${PATH}" HOME="${HOME}" CODEX_HOME="${CODEX_HOME}" bash -c 'cd "$1" && exec codex debug prompt-input' _ "${repo}" >"${dir}/catalog.json" 2>"${dir}/catalog.err" || {
+		say "✗ Codex: codex debug prompt-input 执行失败"
+		tail -15 "${dir}/catalog.err" | sed 's/^/  /'
+		return 1
+	}
+	jq -er '.[] | select(.role=="developer") | .content[]?.text // empty' "${dir}/catalog.json" | grep -q 'jstack:route' || {
+		say "✗ Codex: 未在目录中发现 jstack:route"
+		return 1
+	}
 	"${ROOT}/jstack" uninstall --harness codex >"${dir}/uninstall.log" 2>&1 || { say "✗ Codex: 卸载失败"; return 1; }
 	_smoke_check_clean_repo "Codex" "${repo}" || return 1
 }
@@ -199,7 +202,8 @@ smoke_cursor() {
 	(cd "${repo}" && _smoke_lifecycle "Cursor" cursor "${dir}/cursor") || return 1
 	grep -q 'bug-fix: smoke-model high' "${CURSOR_HOME}/rules/pstack-models.mdc" || { say "✗ Cursor: pstack-models.mdc 未同步"; return 1; }
 	if [ -f "${loader}" ]; then
-		node - "${HOME}" "${loader}" "${repo}" >"${dir}/loader.out" 2>"${dir}/loader.err" <<'JS' || { say "✗ Cursor 加载器校验失败"; cat "${dir}/loader.err"; return 1; }
+		if command -v node >/dev/null 2>&1; then
+			node - "${HOME}" "${loader}" "${repo}" >"${dir}/loader.out" 2>"${dir}/loader.err" <<'JS' || { say "✗ Cursor 加载器校验失败"; cat "${dir}/loader.err"; return 1; }
 const { loadPlugins } = require(process.argv[3]);
 (async () => {
   const r = await loadPlugins({ roots: [process.argv[4]], home: process.argv[2], backend: null, userLocal: true, localVariables: async () => new Map(), skipInstalls: async () => new Map() });
@@ -212,7 +216,10 @@ const { loadPlugins } = require(process.argv[3]);
   if (!has('jstack','skills','route') || !nonEmpty('pstack','skills') || !nonEmpty('matt','skills')) process.exit(1);
 })();
 JS
-		say "✓ Cursor: 原生 plugins-loader 加载 jstack/matt/pstack 通过"
+			say "✓ Cursor: 原生 plugins-loader 加载 jstack/matt/pstack 通过"
+		else
+			say "- Cursor: 未找到 node，跳过原生 plugins-loader 加载校验"
+		fi
 	fi
 	"${ROOT}/jstack" uninstall --harness cursor >"${dir}/uninstall.log" 2>&1 || { say "✗ Cursor: 卸载失败"; return 1; }
 	_smoke_check_clean_repo "Cursor" "${repo}" || return 1
@@ -291,19 +298,25 @@ cmd_smoke() {
 	*) die "用法：./jstack smoke [claude-code|codex|pi|omp|cursor|opencode|generic|all]" ;;
 	esac
 	for harness in ${harnesses}; do
-		if { [ "${harness}" = cursor ] || [ "${harness}" = generic ] || harness_present "${harness}"; } && "smoke_${harness//-/_}"; then
-			say "✓ ${harness} smoke 通过"
-			continue
+		if [ "${harness}" != cursor ] && [ "${harness}" != generic ] && ! harness_present "${harness}"; then
+			case ${which}:${harness} in
+			all:omp | all:codex | all:opencode | all:pi)
+				say "- ${harness} 未安装，跳过 smoke"
+				continue
+				;;
+			*)
+				say "✗ ${harness} 未安装，无法执行 smoke"
+				rc=1
+				continue
+				;;
+			esac
 		fi
-		case ${which}:${harness} in
-		all:omp | all:cursor | all:codex | all:opencode | all:pi)
-			say "! ${harness} smoke 未通过或未安装"
-			;;
-		*)
-			say "✗ ${harness} smoke 未通过或未安装"
+		if "smoke_${harness//-/_}"; then
+			say "✓ ${harness} smoke 通过"
+		else
+			say "✗ ${harness} smoke 失败"
 			rc=1
-			;;
-		esac
+		fi
 	done
 	[ "${rc}" -eq 0 ] && say "✓ smoke 通过" || say "✗ smoke 未通过"
 	return "${rc}"

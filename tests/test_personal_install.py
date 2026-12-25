@@ -214,6 +214,9 @@ if args[:3] == ["plugin", "marketplace", "remove"]:
     save(inst_p, [x for x in load(inst_p, []) if not x["pluginId"].endswith(f"@{{args[3]}}")])
     sys.exit(0)
 if args[:2] == ["plugin", "list"]:
+    if "--marketplace" not in args:
+        print("unscoped codex plugin list forbidden (#241)", file=sys.stderr)
+        sys.exit(2)
     print(json.dumps({{"installed": load(inst_p, [])}}))
     sys.exit(0)
 if args[:2] == ["plugin", "add"]:
@@ -689,3 +692,361 @@ class PersonalInstallV6Tests(unittest.TestCase):
         ):
             res = run_cmd([str(JSTACK), *bad], env=self.env)
             self.assertNotEqual(res.returncode, 0, f"expected failure for {bad}")
+
+    def test_generic_nested_upstream_user_files_and_wrong_dest_uninstall_protection(self) -> None:
+        exp_a = self.iso.base / "generic-a"
+        r_inst = run_cmd([str(JSTACK), "install", "--harness", "generic", "--dest", str(exp_a)], env=self.env)
+        self.assertEqual(r_inst.returncode, 0, r_inst.stderr)
+
+        # Problem 1: nested directory named `upstream` (e.g. route/harness/upstream/my-file.md) must block update & uninstall before first write.
+        nested_user = exp_a / "route/harness/upstream/my-file.md"
+        nested_user.parent.mkdir(parents=True, exist_ok=True)
+        nested_user.write_text("user nested note\n", encoding="utf-8")
+        receipt_snap = {p.name: p.read_bytes() for p in sorted((exp_a / ".jstack-receipts").glob("*.json"))}
+
+        bad_upd = run_cmd([str(JSTACK), "update"], env=self.env)
+        self.assertNotEqual(bad_upd.returncode, 0)
+        self.assertIn("harness/upstream/my-file.md", bad_upd.stderr)
+        self.assertEqual(nested_user.read_text(encoding="utf-8"), "user nested note\n")
+        self.assertEqual({p.name: p.read_bytes() for p in sorted((exp_a / ".jstack-receipts").glob("*.json"))}, receipt_snap)
+
+        bad_un = run_cmd([str(JSTACK), "uninstall", "--harness", "generic"], env=self.env)
+        self.assertNotEqual(bad_un.returncode, 0)
+        self.assertIn("harness/upstream/my-file.md", bad_un.stderr)
+        self.assertEqual(nested_user.read_text(encoding="utf-8"), "user nested note\n")
+        self.assertEqual({p.name: p.read_bytes() for p in sorted((exp_a / ".jstack-receipts").glob("*.json"))}, receipt_snap)
+
+        shutil.rmtree(nested_user.parent)
+
+        # Problem 9: uninstalling generic with a different `--dest B` must NOT unregister `A` from config.json.
+        exp_b = self.iso.base / "nonexistent-b"
+        wrong_un = run_cmd([str(JSTACK), "uninstall", "--harness", "generic", "--dest", str(exp_b)], env=self.env)
+        self.assertEqual(wrong_un.returncode, 0, wrong_un.stderr)
+        self.assertTrue((exp_a / "route/SKILL.md").is_file())
+        cfg_path = Path(self.env["JSTACK_CONFIG"])
+        cfg_data = json.loads(cfg_path.read_text(encoding="utf-8"))
+        self.assertIn("generic", cfg_data["harnesses"])
+        self.assertEqual(cfg_data["harnesses"]["generic"]["dest"], str(exp_a.resolve()))
+
+        # Future `jstack update` still updates `A`.
+        cfg_data["harnesses"]["generic"]["main"] = "still-tracked-model high"
+        cfg_path.write_text(json.dumps(cfg_data, indent=2) + "\n", encoding="utf-8")
+        up_ok = run_cmd([str(JSTACK), "update"], env=self.env)
+        self.assertEqual(up_ok.returncode, 0, up_ok.stderr)
+        self.assertIn("bug-fix: still-tracked-model high", (exp_a / "route/here.md").read_text(encoding="utf-8"))
+
+        # Matching uninstall removes `A` and unregisters `generic`.
+        real_un = run_cmd([str(JSTACK), "uninstall", "--harness", "generic"], env=self.env)
+        self.assertEqual(real_un.returncode, 0, real_un.stderr)
+        self.assertFalse((exp_a / "route").exists())
+        self.assertNotIn("generic", json.loads(cfg_path.read_text(encoding="utf-8"))["harnesses"])
+
+    def test_pi_registration_failure_at_each_package_rolls_back_and_recovers(self) -> None:
+        pi_dir = self.iso.home / ".pi/agent"
+        (pi_dir / "agents").mkdir(parents=True, exist_ok=True)
+        (pi_dir / "settings.json").write_text('{"defaultThinkingLevel": "high"}\n', encoding="utf-8")
+        (pi_dir / "agents/user-own.md").write_text("# user own agent\n", encoding="utf-8")
+
+        counter_f = self.iso.base / "pi_install_calls.txt"
+        self.iso.write_shim("pi", f"""#!{sys.executable}
+import json, os, sys
+from pathlib import Path
+
+agent_dir = Path(os.environ.get("PI_CODING_AGENT_DIR") or Path.home() / ".pi/agent")
+settings_p = agent_dir / "settings.json"
+cnt_p = Path({str(counter_f)!r})
+args = sys.argv[1:]
+if args[0] == "install":
+    n = (int(cnt_p.read_text()) if cnt_p.is_file() else 0) + 1
+    cnt_p.write_text(str(n))
+    fail_at = os.environ.get("FAIL_PI_AT")
+    if fail_at and str(n) == fail_at:
+        print(f"injected pi install failure at call {{n}}", file=sys.stderr)
+        sys.exit(42)
+    src = args[1]
+    data = json.loads(settings_p.read_text()) if settings_p.is_file() else {{}}
+    pkgs = data.setdefault("packages", [])
+    if src not in pkgs:
+        pkgs.append(src)
+    settings_p.parent.mkdir(parents=True, exist_ok=True)
+    settings_p.write_text(json.dumps(data, indent=2) + "\\n")
+    sys.exit(0)
+if args[0] == "remove":
+    if os.environ.get("FAIL_PI_REMOVE") == "1":
+        sys.exit(42)
+    src = args[1]
+    data = json.loads(settings_p.read_text()) if settings_p.is_file() else {{}}
+    data["packages"] = [x for x in data.get("packages", []) if x != src]
+    settings_p.parent.mkdir(parents=True, exist_ok=True)
+    settings_p.write_text(json.dumps(data, indent=2) + "\\n")
+    sys.exit(0)
+sys.exit(2)
+""")
+
+        for fail_idx in ("1", "2", "3"):
+            if counter_f.exists():
+                counter_f.unlink()
+            bad = run_cmd([str(JSTACK), "install", "--harness", "pi"], env={**self.env, "FAIL_PI_AT": fail_idx, "FAIL_PI_REMOVE": "1"})
+            self.assertNotEqual(bad.returncode, 0, f"expected failure at pi package {fail_idx}")
+            self.assertFalse((pi_dir / "jstack").exists(), f"jstack dir leaked after failure at {fail_idx}")
+            self.assertFalse((pi_dir / "agents/poteto-agent.md").exists())
+            self.assertTrue((pi_dir / "agents/user-own.md").is_file())
+            st = json.loads((pi_dir / "settings.json").read_text(encoding="utf-8"))
+            self.assertEqual(st.get("defaultThinkingLevel"), "high")
+            self.assertEqual(st.get("packages", []), [])
+
+            # Recovery: without hand-deleting anything, both uninstall and retry install succeed!
+            u_ok = run_cmd([str(JSTACK), "uninstall", "--harness", "pi"], env=self.env)
+            self.assertEqual(u_ok.returncode, 0, u_ok.stdout + u_ok.stderr)
+            i_ok = run_cmd([str(JSTACK), "install", "--harness", "pi"], env=self.env)
+            self.assertEqual(i_ok.returncode, 0, i_ok.stdout + i_ok.stderr)
+            u_clean = run_cmd([str(JSTACK), "uninstall", "--harness", "pi"], env=self.env)
+            self.assertEqual(u_clean.returncode, 0, u_clean.stdout + u_clean.stderr)
+
+    def test_multi_harness_update_preflight_runtime_rollback_and_remote_fetch_warning(self) -> None:
+        origin = self.iso.base / "upd-origin"
+        origin.mkdir(parents=True)
+        shutil.copy2(REPO / "jstack", origin / "jstack")
+        (origin / "jstack").chmod(0o755)
+        shutil.copy2(REPO / "jstack.json", origin / "jstack.json")
+        shutil.copytree(REPO / "scripts", origin / "scripts", ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+        shutil.copytree(REPO / "skills", origin / "skills")
+        (origin / ".gitignore").write_text("dist/\n", encoding="utf-8")
+        ignore_fn = shutil.ignore_patterns("node_modules", "__pycache__", "*.pyc", ".DS_Store")
+        shutil.copytree(REPO / "upstream/pstack", origin / "upstream/pstack", ignore=ignore_fn)
+        shutil.copytree(REPO / "upstream/matt", origin / "upstream/matt", ignore=ignore_fn)
+
+        import re as _re
+        core_py = origin / "scripts/jstack_core.py"
+        core_py.write_text(_re.sub(r'JSTACK_VERSION = "[^"]+"', 'JSTACK_VERSION = "6.0.0"', core_py.read_text(encoding="utf-8")), encoding="utf-8")
+        run_cmd(["git", "init", "-qb", "main"], cwd=origin)
+        run_cmd(["git", "config", "user.name", "Rel"], cwd=origin)
+        run_cmd(["git", "config", "user.email", "rel@example.com"], cwd=origin)
+        run_cmd(["git", "add", "-A"], cwd=origin)
+        run_cmd(["git", "commit", "-qm", "v6.0.0"], cwd=origin)
+        run_cmd(["git", "tag", "v6.0.0"], cwd=origin)
+
+        core_py.write_text(_re.sub(r'JSTACK_VERSION = "[^"]+"', 'JSTACK_VERSION = "6.0.2"', core_py.read_text(encoding="utf-8")), encoding="utf-8")
+        route_md = origin / "skills/route/SKILL.md"
+        route_md.write_text(route_md.read_text(encoding="utf-8") + "\n<!-- v6.0.2-tag -->\n", encoding="utf-8")
+        run_cmd(["git", "add", "-A"], cwd=origin)
+        run_cmd(["git", "commit", "-qm", "v6.0.2"], cwd=origin)
+        run_cmd(["git", "tag", "v6.0.2"], cwd=origin)
+        sha_602 = run_cmd(["git", "rev-parse", "HEAD"], cwd=origin).stdout.strip()
+
+        clone = self.iso.base / "upd-clone"
+        run_cmd(["git", "clone", "-q", str(origin), str(clone)])
+        live_env = {**self.env, "JSTACK_NO_PULL": "0"}
+        gen_dest = self.iso.base / "upd-generic"
+
+        # Install generic first, cursor second, codex third (so generic mutates before cursor/codex in config order!).
+        self.assertEqual(run_cmd([str(clone / "jstack"), "install", "--harness", "generic", "--dest", str(gen_dest)], env=live_env).returncode, 0)
+        self.assertEqual(run_cmd([str(clone / "jstack"), "install", "--harness", "cursor"], env=live_env).returncode, 0)
+        self.assertEqual(run_cmd([str(clone / "jstack"), "install", "--harness", "codex"], env=live_env).returncode, 0)
+
+        # 3a. Hand-edit Cursor's installed route/SKILL.md -> `./jstack update v6.0.0` rejected BEFORE git checkout or generic write!
+        cur_route = self.iso.home / ".cursor/plugins/local/jstack/skills/route/SKILL.md"
+        orig_cur_route = cur_route.read_text(encoding="utf-8")
+        cur_route.write_text(orig_cur_route + "\nuser local edit\n", encoding="utf-8")
+        bad_pre = run_cmd([str(clone / "jstack"), "update", "v6.0.0"], env=live_env)
+        self.assertNotEqual(bad_pre.returncode, 0)
+        self.assertEqual(run_cmd(["git", "rev-parse", "HEAD"], cwd=clone).stdout.strip(), sha_602)
+        self.assertEqual(json.loads((gen_dest / ".jstack-receipts/jstack.json").read_text(encoding="utf-8"))["version"], "6.0.2")
+        self.assertIn("<!-- v6.0.2-tag -->", (gen_dest / "route/SKILL.md").read_text(encoding="utf-8"))
+        self.assertIn("user local edit", cur_route.read_text(encoding="utf-8"))
+        cur_route.write_text(orig_cur_route, encoding="utf-8")
+
+        # 3b. Inject runtime failure on codex `plugin add` AFTER generic & cursor updated to 6.0.0 -> Git & all harnesses roll back to 6.0.2!
+        orig_codex_shim = (self.iso.bin_dir / "codex").read_text(encoding="utf-8")
+        self.iso.write_shim("codex", orig_codex_shim.replace(
+            'if args[:2] == ["plugin", "add"]:',
+            'if args[:2] == ["plugin", "add"]:\n    if os.environ.get("FAIL_CODEX_ADD") == "1": sys.exit(42)',
+        ))
+        bad_mid = run_cmd([str(clone / "jstack"), "update", "v6.0.0"], env={**live_env, "FAIL_CODEX_ADD": "1"})
+        self.assertNotEqual(bad_mid.returncode, 0)
+        self.assertIn("已回滚宿主", bad_mid.stderr)
+        self.assertIn("恢复命令：./jstack update", bad_mid.stderr)
+        self.assertEqual(run_cmd(["git", "rev-parse", "HEAD"], cwd=clone).stdout.strip(), sha_602)
+        self.assertEqual(run_cmd(["git", "symbolic-ref", "--short", "HEAD"], cwd=clone).stdout.strip(), "main")
+        self.assertEqual(json.loads((gen_dest / ".jstack-receipts/jstack.json").read_text(encoding="utf-8"))["version"], "6.0.2")
+        self.assertIn("<!-- v6.0.2-tag -->", (gen_dest / "route/SKILL.md").read_text(encoding="utf-8"))
+        self.assertEqual(json.loads((self.iso.home / ".cursor/plugins/.jstack-receipts/jstack.json").read_text(encoding="utf-8"))["version"], "6.0.2")
+        doc_after_rb = json.loads(run_cmd([str(clone / "jstack"), "doctor", "--json"], env=live_env).stdout)
+        self.assertTrue(doc_after_rb["ok"], doc_after_rb)
+
+        # 3c. Broken origin remote during no-arg `./jstack update` explicitly warns that local cache was used.
+        run_cmd(["git", "remote", "set-url", "origin", str(self.iso.base / "missing-remote.git")], cwd=clone)
+        cached_up = run_cmd([str(clone / "jstack"), "update"], env=live_env)
+        self.assertEqual(cached_up.returncode, 0, cached_up.stdout + cached_up.stderr)
+        self.assertIn("本地缓存", cached_up.stdout + cached_up.stderr)
+
+    def test_codex_uninstall_query_failure_and_config_toml_verification(self) -> None:
+        # Codex shim writing real `[plugins."<id>"]\nenabled = true` entries to CODEX_HOME/config.toml.
+        self.iso.write_shim("codex", f"""#!{sys.executable}
+import json, os, re, shutil, sys
+from pathlib import Path
+
+home = Path(os.environ["CODEX_HOME"])
+mp_p = home / "mp.json"
+inst_p = home / "installed.json"
+toml_p = home / "config.toml"
+args = sys.argv[1:]
+
+def load(p, default):
+    return json.loads(p.read_text()) if p.is_file() else default
+
+def save(p, obj):
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps(obj, indent=2) + "\\n")
+
+if args[:3] == ["plugin", "marketplace", "list"]:
+    mp = load(mp_p, None)
+    print(json.dumps({{"marketplaces": [{{"name": "jstack", "root": mp["source"]}}] if mp else []}}))
+    sys.exit(0)
+if args[:3] == ["plugin", "marketplace", "add"]:
+    save(mp_p, {{"source": args[3]}})
+    print(json.dumps({{"marketplaceName": "jstack"}}))
+    sys.exit(0)
+if args[:3] == ["plugin", "marketplace", "remove"]:
+    if mp_p.is_file():
+        mp_p.unlink()
+    sys.exit(0)
+if args[:2] == ["plugin", "list"]:
+    if "--marketplace" not in args:
+        sys.exit(2)
+    if os.environ.get("CODEX_LIST_MODE") == "fail":
+        print("codex registry unavailable", file=sys.stderr)
+        sys.exit(42)
+    if os.environ.get("CODEX_LIST_MODE") == "empty":
+        print(json.dumps({{"installed": []}}))
+        sys.exit(0)
+    print(json.dumps({{"installed": load(inst_p, [])}}))
+    sys.exit(0)
+if args[:2] == ["plugin", "add"]:
+    pid = args[2]
+    name = pid.split("@", 1)[0]
+    src = Path(load(mp_p, {{}})["source"]) / name
+    ver = json.loads((src / ".claude-plugin/plugin.json").read_text())["version"]
+    dst = home / "plugins/cache/jstack" / name / ver
+    if dst.exists():
+        shutil.rmtree(dst)
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(src, dst)
+    inst = [x for x in load(inst_p, []) if x["pluginId"] != pid]
+    inst.append({{"pluginId": pid, "installed": True, "enabled": True}})
+    save(inst_p, inst)
+    cur_t = toml_p.read_text() if toml_p.is_file() else ""
+    sec = f'[plugins."{{pid}}"]\\nenabled = true\\n'
+    if f'[plugins."{{pid}}"]' not in cur_t:
+        toml_p.write_text(cur_t + "\\n" + sec)
+    print(json.dumps({{"ok": True}}))
+    sys.exit(0)
+if args[:2] == ["plugin", "remove"]:
+    pid = args[2]
+    if os.environ.get("CODEX_KEEP_TOML") != "1":
+        name = pid.split("@", 1)[0]
+        cbase = home / "plugins/cache/jstack" / name
+        if cbase.is_dir():
+            shutil.rmtree(cbase)
+        save(inst_p, [x for x in load(inst_p, []) if x["pluginId"] != pid])
+        if toml_p.is_file():
+            txt = toml_p.read_text()
+            txt = re.sub(rf'\\[plugins\\."{{re.escape(pid)}}"\\]\\nenabled\\s*=\\s*true\\n?', '', txt)
+            toml_p.write_text(txt)
+    print(json.dumps({{"ok": True}}))
+    sys.exit(0)
+sys.exit(2)
+""")
+        self.assertEqual(run_cmd([str(JSTACK), "install", "--harness", "codex"], env=self.env).returncode, 0)
+        codex_home = Path(self.env["CODEX_HOME"])
+        self.assertIn('[plugins."pstack@jstack"]', (codex_home / "config.toml").read_text(encoding="utf-8"))
+
+        # 5a. Query failure preserves cache, receipts, config.toml, and jstack config.json!
+        u_fail = run_cmd([str(JSTACK), "uninstall", "--harness", "codex"], env={**self.env, "CODEX_LIST_MODE": "fail"})
+        self.assertNotEqual(u_fail.returncode, 0)
+        self.assertTrue((codex_home / "plugins/.jstack-receipts/jstack.json").is_file())
+        self.assertTrue((codex_home / "plugins/cache/jstack/jstack").is_dir())
+        self.assertIn("codex", json.loads(Path(self.env["JSTACK_CONFIG"]).read_text(encoding="utf-8"))["harnesses"])
+
+        # 5b. Empty `installed` list while `config.toml` still retains `enabled = true` after remove -> uninstall fails and preserves receipts!
+        u_stale = run_cmd(
+            [str(JSTACK), "uninstall", "--harness", "codex"],
+            env={**self.env, "CODEX_LIST_MODE": "empty", "CODEX_KEEP_TOML": "1"},
+        )
+        self.assertNotEqual(u_stale.returncode, 0)
+        self.assertTrue((codex_home / "plugins/.jstack-receipts/jstack.json").is_file())
+        self.assertIn("codex", json.loads(Path(self.env["JSTACK_CONFIG"]).read_text(encoding="utf-8"))["harnesses"])
+
+        # 5c. Healthy uninstall removes plugins from config.toml, cache, receipts, and jstack config.json.
+        u_ok = run_cmd([str(JSTACK), "uninstall", "--harness", "codex"], env=self.env)
+        self.assertEqual(u_ok.returncode, 0, u_ok.stdout + u_ok.stderr)
+        self.assertNotIn("enabled = true", (codex_home / "config.toml").read_text(encoding="utf-8"))
+        self.assertFalse((codex_home / "plugins/.jstack-receipts").exists())
+        self.assertNotIn("codex", json.loads(Path(self.env["JSTACK_CONFIG"]).read_text(encoding="utf-8"))["harnesses"])
+
+    def test_smoke_distinguishes_absent_optional_harness_from_broken_harness(self) -> None:
+        smoke_iso = IsolatedEnv("js-smk6-")
+        self.addCleanup(smoke_iso.cleanup)
+        for util in (
+            "bash", "sh", "git", "python3", "jq", "diff", "grep", "sed", "tail", "cat",
+            "cp", "mv", "rm", "mkdir", "chmod", "dirname", "basename", "pwd", "mktemp",
+            "env", "uname", "tr", "wc", "head", "sort", "find",
+        ):
+            real_u = shutil.which(util)
+            if real_u and not (smoke_iso.bin_dir / util).exists():
+                (smoke_iso.bin_dir / util).symlink_to(real_u)
+        smoke_iso.write_shim("claude", _fake_claude_shim())
+        s_env = smoke_iso.env(inherit_path=False)
+
+        # 4a. Optional harnesses (codex, pi, omp, opencode) absent -> marked skipped, smoke exits 0.
+        r_skip = run_cmd([str(JSTACK), "smoke"], env=s_env, timeout=120)
+        self.assertEqual(r_skip.returncode, 0, r_skip.stdout + r_skip.stderr)
+        self.assertIn("- codex 未安装，跳过 smoke", r_skip.stdout)
+        self.assertIn("✓ smoke 通过", r_skip.stdout)
+
+        # 4b. Optional harness `codex` present in PATH and failing (exit 42) -> single smoke, full smoke, AND `check --smoke` exit non-zero!
+        smoke_iso.write_shim("codex", "#!/bin/sh\nexit 42\n")
+        r_single_fail = run_cmd([str(JSTACK), "smoke", "codex"], env=s_env, timeout=60)
+        self.assertNotEqual(r_single_fail.returncode, 0)
+        r_all_fail = run_cmd([str(JSTACK), "smoke"], env=s_env, timeout=120)
+        self.assertNotEqual(r_all_fail.returncode, 0, r_all_fail.stdout + r_all_fail.stderr)
+        self.assertIn("✗ codex smoke 失败", r_all_fail.stdout)
+        self.assertIn("✗ smoke 未通过", r_all_fail.stdout)
+
+        # Verify `jstack check --smoke` on a lightweight workspace copy (without recursing into full unittest suite) also exits non-zero!
+        mini_ws = smoke_iso.base / "mini-check-ws"
+        mini_ws.mkdir(parents=True)
+        shutil.copy2(REPO / "jstack", mini_ws / "jstack")
+        (mini_ws / "jstack").chmod(0o755)
+        shutil.copy2(REPO / "jstack.json", mini_ws / "jstack.json")
+        shutil.copytree(REPO / "scripts", mini_ws / "scripts", ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+        shutil.copytree(REPO / "skills", mini_ws / "skills")
+        (mini_ws / "upstream").mkdir()
+        (mini_ws / "upstream/pstack").symlink_to(REPO / "upstream/pstack")
+        (mini_ws / "upstream/matt").symlink_to(REPO / "upstream/matt")
+        (mini_ws / "tests").mkdir()
+        (mini_ws / "tests/test_noop.py").write_text("import unittest\nclass T(unittest.TestCase):\n    def test_ok(self): pass\n", encoding="utf-8")
+        (mini_ws / "tests/bash32-compat.sh").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        (mini_ws / "tests/bash32-compat.sh").chmod(0o755)
+        smoke_iso.write_shim(
+            "claude",
+            _fake_claude_shim().replace(
+                "sys.exit(2)\n",
+                'if args[:2] == ["plugin", "validate"]:\n    sys.exit(0)\nsys.exit(2)\n',
+            ),
+        )
+        r_chk_smoke = run_cmd([str(mini_ws / "jstack"), "check", "--smoke"], cwd=mini_ws, env=s_env, timeout=120)
+        self.assertNotEqual(r_chk_smoke.returncode, 0, r_chk_smoke.stdout + r_chk_smoke.stderr)
+        self.assertIn("✗ codex smoke 失败", r_chk_smoke.stdout)
+
+        # 4c. Codex install succeeds, `codex debug prompt-input` exits 1 -> full smoke catches it and exits non-zero!
+        smoke_iso.write_shim(
+            "codex",
+            _fake_codex_shim().replace(
+                "sys.exit(2)\n",
+                'if args[:2] == ["debug", "prompt-input"]:\n    print("prompt-input broken", file=sys.stderr)\n    sys.exit(1)\nsys.exit(2)\n',
+            ),
+        )
+        r_dbg_fail = run_cmd([str(JSTACK), "smoke", "codex"], env=s_env, timeout=60)
+        self.assertNotEqual(r_dbg_fail.returncode, 0)
+        self.assertIn("prompt-input", r_dbg_fail.stdout)

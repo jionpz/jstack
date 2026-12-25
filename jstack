@@ -44,12 +44,23 @@ cmd_update() {
 		esac
 	fi
 
+	need_work
+	local runner_dir="${WORK}/runner"
+	local tx_dir="${WORK}/tx"
+	mkdir -p "${runner_dir}"
+	cp "${ROOT}/scripts/personal-install.py" "${ROOT}/scripts/jstack_core.py" "${runner_dir}/"
+
 	local is_git=""
 	local old_desc="unknown"
 	local old_ref=""
+	local old_sha=""
+	local old_branch=""
 	local new_desc="unknown"
+	local used_cached_remote=""
 	if git -C "${ROOT}" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
 		is_git=1
+		old_sha=$(git -C "${ROOT}" rev-parse HEAD)
+		old_branch=$(git -C "${ROOT}" symbolic-ref -q --short HEAD 2>/dev/null || true)
 		old_desc=$(git -C "${ROOT}" describe --tags --always 2>/dev/null || git -C "${ROOT}" rev-parse --short HEAD)
 		old_ref=$(git -C "${ROOT}" describe --tags --exact-match 2>/dev/null || git -C "${ROOT}" rev-parse HEAD)
 
@@ -68,14 +79,27 @@ cmd_update() {
 			if [ "$(git -C "${ROOT}" cat-file -t "${target}^{commit}:jstack.json" 2>/dev/null || true)" != "blob" ]; then
 				die "不支持切换到 v6 之前的版本：${target}（该版本无 jstack.json；如需旧版请先卸载再手动切换）"
 			fi
+		fi
+	fi
+
+	# Preflight ALL configured harnesses and snapshot pre-update state BEFORE switching Git checkout
+	JSTACK_ROOT="${ROOT}" python3 -sEB "${runner_dir}/personal-install.py" --prepare-update "${tx_dir}"
+
+	if [ -n "${is_git}" ]; then
+		if [ -n "${target}" ]; then
 			git -C "${ROOT}" -c advice.detachedHead=false checkout -q "${target}" || die "无法切换到版本：${target}"
 		elif [ "${JSTACK_NO_PULL:-0}" != "1" ]; then
 			if [ -n "$(git -C "${ROOT}" status --porcelain --untracked-files=no)" ]; then
 				say "- jstack 仓库存在未提交本地改动，跳过版本切换，按当前工作树更新宿主"
 			else
+				local fetch_failed=""
 				if git -C "${ROOT}" remote get-url origin >/dev/null 2>&1; then
-					git -C "${ROOT}" fetch -q --tags origin "+refs/heads/main:refs/remotes/origin/main" 2>/dev/null ||
-						git -C "${ROOT}" fetch -q --tags origin 2>/dev/null || true
+					if ! git -C "${ROOT}" fetch -q --tags origin "+refs/heads/main:refs/remotes/origin/main" 2>"${WORK}/fetch.err" &&
+						! git -C "${ROOT}" fetch -q --tags origin 2>>"${WORK}/fetch.err"; then
+						fetch_failed=1
+						used_cached_remote=1
+						say "! 无法从远端 origin 拉取最新提交，本次使用本地缓存版本同步宿主" >&2
+					fi
 				fi
 				if git -C "${ROOT}" show-ref --verify --quiet refs/remotes/origin/main; then
 					if git -C "${ROOT}" show-ref --verify --quiet refs/heads/main; then
@@ -83,7 +107,7 @@ cmd_update() {
 							git -C "${ROOT}" checkout -q main || die "无法切换到 main 分支"
 						fi
 						if ! git -C "${ROOT}" merge --ff-only -q refs/remotes/origin/main 2>/dev/null; then
-							if [ "$(git -C "${ROOT}" rev-parse --is-shallow-repository 2>/dev/null || true)" = "true" ]; then
+							if [ -z "${fetch_failed}" ] && [ "$(git -C "${ROOT}" rev-parse --is-shallow-repository 2>/dev/null || true)" = "true" ]; then
 								git -C "${ROOT}" fetch -q --unshallow --tags origin "+refs/heads/main:refs/remotes/origin/main" 2>/dev/null || true
 							fi
 							git -C "${ROOT}" merge --ff-only -q refs/remotes/origin/main || die "git pull --ff-only 失败"
@@ -94,7 +118,7 @@ cmd_update() {
 					fi
 				elif ! git -C "${ROOT}" symbolic-ref -q HEAD >/dev/null 2>&1 && git -C "${ROOT}" show-ref --verify --quiet refs/heads/main; then
 					git -C "${ROOT}" checkout -q main
-				elif git -C "${ROOT}" rev-parse --abbrev-ref --symbolic-full-name '@{u}' >/dev/null 2>&1; then
+				elif [ -z "${fetch_failed}" ] && git -C "${ROOT}" rev-parse --abbrev-ref --symbolic-full-name '@{u}' >/dev/null 2>&1; then
 					git -C "${ROOT}" pull --ff-only -q || die "git pull --ff-only 失败"
 				fi
 			fi
@@ -102,9 +126,33 @@ cmd_update() {
 		new_desc=$(git -C "${ROOT}" describe --tags --always 2>/dev/null || git -C "${ROOT}" rev-parse --short HEAD)
 	fi
 
-	python3 -sEB "${ROOT}/scripts/personal-install.py" update
+	local up_rc=0
+	JSTACK_UPDATE_TX_DIR="${tx_dir}" python3 -sEB "${ROOT}/scripts/personal-install.py" update || up_rc=$?
+	if [ "${up_rc}" -ne 0 ]; then
+		if [ -n "${is_git}" ]; then
+			local cur_sha=""
+			local cur_branch=""
+			cur_sha=$(git -C "${ROOT}" rev-parse HEAD 2>/dev/null || true)
+			cur_branch=$(git -C "${ROOT}" symbolic-ref -q --short HEAD 2>/dev/null || true)
+			if [ "${cur_sha}" != "${old_sha}" ] || [ "${cur_branch}" != "${old_branch}" ]; then
+				if [ -n "${old_branch}" ]; then
+					git -C "${ROOT}" checkout -q -B "${old_branch}" "${old_sha}" 2>/dev/null ||
+						git -C "${ROOT}" -c advice.detachedHead=false checkout -q "${old_sha}" 2>/dev/null || true
+				else
+					git -C "${ROOT}" -c advice.detachedHead=false checkout -q "${old_sha}" 2>/dev/null || true
+				fi
+			fi
+		fi
+		JSTACK_ROOT="${ROOT}" python3 -sEB "${runner_dir}/personal-install.py" --restore-update "${tx_dir}" --old-ref "${old_ref}" || true
+		return "${up_rc}"
+	fi
+
 	if [ -n "${is_git}" ]; then
-		say "版本：${old_desc} -> ${new_desc}（退回命令：./jstack update ${old_ref}）"
+		if [ -n "${used_cached_remote}" ]; then
+			say "版本：${old_desc} -> ${new_desc}（远端拉取失败，仅使用本地缓存；退回命令：./jstack update ${old_ref}）"
+		else
+			say "版本：${old_desc} -> ${new_desc}（退回命令：./jstack update ${old_ref}）"
+		fi
 	else
 		say "已按 config.json 更新宿主（当前目录非 Git 仓库）"
 	fi
