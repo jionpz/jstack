@@ -47,7 +47,7 @@
       ]
     },
     {
-      "when": "用 pstack 排查问题、修 bug、开发、重构、优化性能、接手任务或开 PR",
+      "when": "排查程序问题、修 bug、开发、重构、优化性能、接手工程任务或开 PR",
       "use": [
         "pstack:skills/poteto-mode/SKILL.md"
       ]
@@ -71,13 +71,31 @@
       ]
     },
     {
+      "when": "润色成稿，去掉空话并保留原意和语气",
+      "use": [
+        "pstack:skills/unslop/SKILL.md"
+      ]
+    },
+    {
+      "when": "撰写或审阅技术文档、README、RFC 或 PR 说明",
+      "use": [
+        "pstack:skills/technical-writing/SKILL.md"
+      ]
+    },
+    {
+      "when": "直接核验实际产物或运行结果",
+      "use": [
+        "pstack:skills/principle-prove-it-works/SKILL.md"
+      ]
+    },
+    {
       "when": "初始化项目的 matt 工程技能配置",
       "use": [
         "matt:skills/engineering/setup-matt-pocock-skills/SKILL.md"
       ]
     },
     {
-      "when": "通过问答梳理想法",
+      "when": "用户希望通过多轮问答推敲想法或决策",
       "use": [
         "matt:skills/productivity/grilling/SKILL.md"
       ]
@@ -95,7 +113,7 @@
       ]
     },
     {
-      "when": "查阅一手资料并整理研究笔记",
+      "when": "后台查阅一手资料并在仓库中保存研究笔记",
       "use": [
         "matt:skills/engineering/research/SKILL.md"
       ]
@@ -119,7 +137,7 @@
       ]
     },
     {
-      "when": "将方案拆成任务单",
+      "when": "拆分任务并写入配置的任务系统",
       "use": [
         "matt:skills/engineering/to-tickets/SKILL.md"
       ]

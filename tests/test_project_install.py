@@ -146,9 +146,27 @@ class ProjectInstallTests(unittest.TestCase):
         skills = sorted(d.name for d in (self.repo / ".claude/skills").iterdir() if (d / "SKILL.md").is_file())
         self.assertEqual(len(skills), expected_n)
 
+        rule = (self.repo / ".claude/rules/jstack.md").read_text(encoding="utf-8").strip()
+        agents = (self.repo / "AGENTS.md").read_text(encoding="utf-8")
+        self.assertIn(f"<!-- jstack:start -->\n{rule}\n<!-- jstack:end -->", agents)
+        self.assertIn("除非用户明确要求跳过 jstack", rule)
+        self.assertIn("每个新任务", rule)
+        self.assertIn(".claude/skills/route/SKILL.md", rule)
+
+        route = (self.repo / ".claude/skills/route/SKILL.md").read_text(encoding="utf-8")
+        self.assertEqual(route, (ROOT / "skills/route/SKILL.md").read_text(encoding="utf-8"))
+        # Project installs flatten Matt's categories and keep one directory per skill.
+        entries = re.findall(r"`<(?:pstack|matt)>/skills/(?:[\w-]+/)?([\w-]+)/SKILL\.md`", route)
+        for name in ("unslop", "technical-writing", "principle-prove-it-works", "grilling", "research", "poteto-mode"):
+            self.assertIn(name, entries)
+        for name in entries:
+            self.assertTrue((self.repo / ".claude/skills" / name / "SKILL.md").is_file(), name)
+
         here = (self.repo / ".claude/skills/route/here.md").read_text(encoding="utf-8")
         self.assertIn("Claude Code、OMP、OpenCode、Cursor", here)
         self.assertIn(".pi/settings.json", here)
+        self.assertIn("harness/codex.md", here)
+        self.assertTrue((self.repo / ".claude/skills/route/harness/codex.md").is_file())
         self.assertIn("`<pstack>`：../..", here)
 
         self.assertEqual(_check_skill_relative_links(self.repo / ".claude/skills"), [])
@@ -160,6 +178,8 @@ class ProjectInstallTests(unittest.TestCase):
         targets = (
             self.repo / ".claude/jstack.lock.json",
             self.repo / ".claude/skills/route/here.md",
+            self.repo / ".claude/skills/route/SKILL.md",
+            self.repo / ".claude/rules/jstack.md",
             self.repo / ".pi/settings.json",
             self.repo / "AGENTS.md",
         )
@@ -171,6 +191,46 @@ class ProjectInstallTests(unittest.TestCase):
         for p, (mtime, data) in before.items():
             self.assertEqual(p.stat().st_mtime_ns, mtime, f"mtime changed: {p}")
             self.assertEqual(p.read_bytes(), data, f"content changed: {p}")
+
+    def test_update_replaces_v71_opt_in_rule_only_if_unmodified(self) -> None:
+        # Reproduce the old receipts without requiring a checkout of the previous tag.
+        old_rule = "需要在 pstack 和 matt 之间选技能时，使用 `route` 技能。\n".encode()
+        old_block = b"<!-- jstack:start -->\n" + old_rule + b"<!-- jstack:end -->"
+        rule_path = self.repo / ".claude/rules/jstack.md"
+        rule_path.parent.mkdir(parents=True)
+        rule_path.write_bytes(old_rule)
+        lock_path = self.repo / ".claude/jstack.lock.json"
+        lock = {
+            "schema": 1,
+            "jstack": {"version": "7.1.0", "commit": "old"},
+            "files": {".claude/rules/jstack.md": hashlib.sha256(old_rule).hexdigest()},
+            "agents_md": {"block_sha256": hashlib.sha256(old_block).hexdigest(), "created": False},
+        }
+        lock_path.write_text(json.dumps(lock), encoding="utf-8")
+        agents = self.repo / "AGENTS.md"
+        original = b"# Team rules\r\n"
+        previous = original + b"\r\n" + old_block.replace(b"\n", b"\r\n") + b"\r\n"
+
+        edited = previous.replace(b"route", b"my-route")
+        agents.write_bytes(edited)
+        blocked = self.run_jstack("update", "--project", str(self.repo))
+        self.assertEqual(blocked.returncode, 1)
+        self.assertIn("AGENTS.md", blocked.stderr)
+        self.assertEqual(agents.read_bytes(), edited)
+        self.assertEqual(rule_path.read_bytes(), old_rule)
+
+        agents.write_bytes(previous)
+        updated = self.run_jstack("update", "--project", str(self.repo))
+        self.assertEqual(updated.returncode, 0, updated.stderr)
+        rule = rule_path.read_bytes()
+        self.assertNotEqual(rule, old_rule)
+        self.assertEqual(agents.read_bytes(), previous.replace(old_rule.rstrip(), rule.rstrip().replace(b"\n", b"\r\n")))
+        again = self.run_jstack("update", "--project", str(self.repo))
+        self.assertEqual(again.returncode, 0, again.stderr)
+        self.assertIn("无改动", again.stdout)
+        removed = self.run_jstack("uninstall", "--project", str(self.repo))
+        self.assertEqual(removed.returncode, 0, removed.stderr)
+        self.assertEqual(agents.read_bytes(), original)
 
     def test_existing_agents_md_preserved_and_restored_byte_for_byte(self) -> None:
         orig = b"# My Project\n\nCustom rules stay here.\n"

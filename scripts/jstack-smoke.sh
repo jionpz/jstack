@@ -349,6 +349,26 @@ smoke_project() {
 	expected_n=$(python3 -c 'import pathlib,sys; print(len([d for d in (pathlib.Path(sys.argv[1]) / ".claude/skills").iterdir() if (d / "SKILL.md").is_file()]))' "${clone}")
 	[ "${expected_n}" -gt 0 ] || { say "✗ Project: 技能数为 0"; return 1; }
 
+	# Codex reads the project rule through AGENTS.md, without any personal plugins.
+	if command -v codex >/dev/null 2>&1; then
+		local h_codex="${dir}/home-codex"
+		mkdir -p "${h_codex}/.codex"
+		(cd "${clone}" && env -i PATH="${PATH}" HOME="${h_codex}" CODEX_HOME="${h_codex}/.codex" \
+			codex debug prompt-input "整理一份周报") >"${dir}/project-input.json" 2>"${dir}/project-input.err" || {
+			say "✗ Project/Codex: 无法读取 prompt-input"
+			tail -15 "${dir}/project-input.err"
+			return 1
+		}
+		jq -e --rawfile rule "${clone}/.claude/rules/jstack.md" \
+			'any(.[] | .content[]?.text // empty; contains($rule | rtrimstr("\n")))' "${dir}/project-input.json" >/dev/null || {
+			say "✗ Project/Codex: 会话输入中缺少默认路由规则"
+			return 1
+		}
+		say "✓ Project/Codex: 会话输入包含默认路由规则"
+	else
+		say "- Project/Codex: 未安装 codex，跳过"
+	fi
+
 	# OMP probe
 	if command -v omp >/dev/null 2>&1; then
 		local h_omp="${dir}/home-omp"
