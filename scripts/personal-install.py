@@ -531,7 +531,7 @@ def run_cli(argv: list[str], *, env_extra: dict[str, str] | None = None, check_o
     if env_extra:
         env.update(env_extra)
     try:
-        proc = subprocess.run(argv, env=env, text=True, capture_output=True, check=False, timeout=60)
+        proc = subprocess.run(argv, env=env, text=True, capture_output=True, check=False, timeout=120)
     except (OSError, subprocess.SubprocessError) as exc:
         raise InstallError(f"执行命令失败（{' '.join(argv)}）：{exc}") from exc
     if check_ok and proc.returncode != 0:
@@ -2728,6 +2728,28 @@ def _restore_harness_from_tx(h_meta: dict[str, Any], h_slot: Path) -> None:
         remove_if_empty(p_root)
 
 
+def _dump_dist_scan_cache(path: Path) -> None:
+    entries = [[k[0], k[1], list(k[2]), v] for k, v in _DIST_SCAN_CACHE.items()]
+    atomic_write_bytes(path, json.dumps(entries, ensure_ascii=False).encode("utf-8"), mode=0o644)
+
+
+def _load_dist_scan_cache(path: Path) -> None:
+    raw = read_json(path)
+    if not isinstance(raw, list):
+        return
+    for item in raw:
+        if (
+            isinstance(item, list)
+            and len(item) == 4
+            and isinstance(item[0], str)
+            and isinstance(item[1], bool)
+            and isinstance(item[2], list)
+            and all(isinstance(x, str) for x in item[2])
+            and isinstance(item[3], dict)
+        ):
+            _DIST_SCAN_CACHE[(item[0], item[1], tuple(item[2]))] = item[3]
+
+
 def prepare_update_transaction(tx_dir: Path) -> list[str]:
     global _DIST_SCAN_READY
     user_cfg = load_or_init_user_config(create_if_missing=False)
@@ -2750,6 +2772,8 @@ def prepare_update_transaction(tx_dir: Path) -> list[str]:
             preflight_harness_for_update(h, user_cfg)
 
     tx_dir.mkdir(parents=True, exist_ok=True)
+    if _DIST_SCAN_READY and _DIST_SCAN_CACHE:
+        _dump_dist_scan_cache(tx_dir / "dist-scan-cache.json")
     manifest: dict[str, Any] = {
         "harnesses": harnesses,
         "had_dist": had_dist,
@@ -2981,6 +3005,8 @@ def main(argv: list[str] | None = None) -> int:
                             ):
                                 repo_cfg = load_jstack_json(ROOT)
                                 _DIST_SCAN_READY = True
+                                _DIST_SCAN_CACHE.clear()
+                                _load_dist_scan_cache(ext_tx_dir / "dist-scan-cache.json")
                                 reuse_prepared = True
                     except CoreError as exc:
                         raise InstallError(str(exc)) from exc

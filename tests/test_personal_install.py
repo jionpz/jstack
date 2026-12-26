@@ -9,7 +9,7 @@ import sys
 import unittest
 from pathlib import Path
 
-from _harness import IsolatedEnv, JSTACK, REPO, disable_git_auto_gc, init_git_repo, make_mini_workspace, run_cmd
+from _harness import IsolatedEnv, JSTACK, REPO, disable_git_auto_gc, get_shared_mini_jstack, init_git_repo, make_mini_workspace, run_cmd
 
 
 def _fake_claude_shim() -> str:
@@ -482,7 +482,8 @@ class PersonalInstallV6Tests(unittest.TestCase):
             "self_merge": [],
         }, indent=2) + "\n", encoding="utf-8")
 
-        res = run_cmd([str(JSTACK), "update"], env=self.env)
+        mini_jstack = get_shared_mini_jstack()
+        res = run_cmd([str(mini_jstack), "update"], env=self.env)
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         self.assertTrue((self.iso.home / ".cursor/plugins/local/jstack/skills/route/here.md").is_file())
         for untouched in (
@@ -665,7 +666,8 @@ class PersonalInstallV6Tests(unittest.TestCase):
         payload = '{"harnesses":{"claude-code":{"main":"caller-sentinel-model"}}}\n'
         sentinel_cfg.write_text(payload, encoding="utf-8")
         bash_bin = "/bin/bash" if Path("/bin/bash").is_file() else "bash"
-        res = run_cmd([bash_bin, str(REPO / "tests/bash32-compat.sh")], cwd=REPO, env={**self.env, "JSTACK_CONFIG": str(sentinel_cfg)})
+        mini_root = get_shared_mini_jstack().parent
+        res = run_cmd([bash_bin, str(mini_root / "tests/bash32-compat.sh")], cwd=mini_root, env={**self.env, "JSTACK_CONFIG": str(sentinel_cfg)})
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         self.assertEqual(sentinel_cfg.read_text(encoding="utf-8"), payload)
 
@@ -681,11 +683,12 @@ class PersonalInstallV6Tests(unittest.TestCase):
         return rule
 
     def test_update_retires_only_owned_legacy_rules(self) -> None:
+        mini_jstack = get_shared_mini_jstack()
         for h in ("claude-code", "cursor"):
-            r = run_cmd([str(JSTACK), "install", "--harness", h], env=self.env)
+            r = run_cmd([str(mini_jstack), "install", "--harness", h], env=self.env)
             self.assertEqual(r.returncode, 0, r.stderr)
             rule = self._seed_legacy_rule(h)
-            up = run_cmd([str(JSTACK), "update"], env=self.env)
+            up = run_cmd([str(mini_jstack), "update"], env=self.env)
             self.assertEqual(up.returncode, 0, up.stderr)
             self.assertFalse(rule.exists())
             receipt = rule.parent.parent / "plugins/.jstack-receipts/jstack.json"
@@ -694,58 +697,59 @@ class PersonalInstallV6Tests(unittest.TestCase):
             target = self.iso.base / f"{h}-user-rule"
             rule.rename(target)
             rule.symlink_to(target)
-            up = run_cmd([str(JSTACK), "update"], env=self.env)
+            up = run_cmd([str(mini_jstack), "update"], env=self.env)
             self.assertEqual(up.returncode, 0, up.stderr)
             self.assertTrue(rule.is_symlink() and target.is_file())
 
     def test_user_owned_model_rules_and_modified_installed_files_are_protected(self) -> None:
+        mini_jstack = get_shared_mini_jstack()
         user_rule = self.iso.home / ".claude/rules/pstack-models.md"
         user_rule.parent.mkdir(parents=True, exist_ok=True)
         user_rule.write_text("# user custom models\nbug-fix: opus low\n", encoding="utf-8")
 
-        r = run_cmd([str(JSTACK), "install", "--harness", "claude-code"], env=self.env)
+        r = run_cmd([str(mini_jstack), "install", "--harness", "claude-code"], env=self.env)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(user_rule.read_text(encoding="utf-8"), "# user custom models\nbug-fix: opus low\n")
 
-        u = run_cmd([str(JSTACK), "uninstall", "--harness", "claude-code"], env=self.env)
+        u = run_cmd([str(mini_jstack), "uninstall", "--harness", "claude-code"], env=self.env)
         self.assertEqual(u.returncode, 0, u.stderr)
         self.assertEqual(user_rule.read_text(encoding="utf-8"), "# user custom models\nbug-fix: opus low\n")
 
         # User hand-editing a jstack-generated pstack-models.mdc survives 2+ consecutive `jstack update` runs.
-        run_cmd([str(JSTACK), "install", "--harness", "cursor"], env=self.env)
+        run_cmd([str(mini_jstack), "install", "--harness", "cursor"], env=self.env)
         cur_rule = self._seed_legacy_rule("cursor")
         edited_rule = cur_rule.read_text(encoding="utf-8").replace("bug-fix: inherit-parent", "bug-fix: user-custom-model high")
         cur_rule.write_text(edited_rule, encoding="utf-8")
         for _ in range(2):
-            up_r = run_cmd([str(JSTACK), "update"], env=self.env)
+            up_r = run_cmd([str(mini_jstack), "update"], env=self.env)
             self.assertEqual(up_r.returncode, 0, up_r.stderr)
         self.assertIn("bug-fix: user-custom-model high", cur_rule.read_text(encoding="utf-8"))
-        run_cmd([str(JSTACK), "uninstall", "--harness", "cursor"], env=self.env)
+        run_cmd([str(mini_jstack), "uninstall", "--harness", "cursor"], env=self.env)
         self.assertTrue(cur_rule.is_file())
 
         # Failed install does not create/pollute config.json; generic protects extra user files under route/upstream/.
         fresh_cfg = self.iso.base / "clean-cfg.json"
         (self.iso.home / ".cursor/plugins/local/flow").mkdir(parents=True, exist_ok=True)
-        bad_inst = run_cmd([str(JSTACK), "install", "--harness", "cursor"], env={**self.env, "JSTACK_CONFIG": str(fresh_cfg)})
+        bad_inst = run_cmd([str(mini_jstack), "install", "--harness", "cursor"], env={**self.env, "JSTACK_CONFIG": str(fresh_cfg)})
         self.assertNotEqual(bad_inst.returncode, 0)
         self.assertFalse(fresh_cfg.exists())
         shutil.rmtree(self.iso.home / ".cursor/plugins/local/flow")
 
         g_exp = self.iso.base / "gen-safe"
-        run_cmd([str(JSTACK), "install", "--harness", "generic", "--dest", str(g_exp)], env=self.env)
+        run_cmd([str(mini_jstack), "install", "--harness", "generic", "--dest", str(g_exp)], env=self.env)
         (g_exp / "route/upstream/USER_NOTES.md").write_text("keep me\n", encoding="utf-8")
-        bad_gu = run_cmd([str(JSTACK), "uninstall", "--harness", "generic"], env=self.env)
+        bad_gu = run_cmd([str(mini_jstack), "uninstall", "--harness", "generic"], env=self.env)
         self.assertNotEqual(bad_gu.returncode, 0)
         self.assertTrue((g_exp / "route/upstream/USER_NOTES.md").is_file())
 
         # Hand-modifying an installed file blocks overwrite and uninstall.
-        run_cmd([str(JSTACK), "install", "--harness", "opencode"], env=self.env)
+        run_cmd([str(mini_jstack), "install", "--harness", "opencode"], env=self.env)
         tampered = Path(self.env["OPENCODE_CONFIG_DIR"]) / "skills/route/SKILL.md"
         tampered.write_text("user edit\n", encoding="utf-8")
-        reinst = run_cmd([str(JSTACK), "install", "--harness", "opencode"], env=self.env)
+        reinst = run_cmd([str(mini_jstack), "install", "--harness", "opencode"], env=self.env)
         self.assertNotEqual(reinst.returncode, 0)
         self.assertIn("已改动", reinst.stderr)
-        uninst = run_cmd([str(JSTACK), "uninstall", "--harness", "opencode"], env=self.env)
+        uninst = run_cmd([str(mini_jstack), "uninstall", "--harness", "opencode"], env=self.env)
         self.assertNotEqual(uninst.returncode, 0)
         self.assertIn("已改动", uninst.stderr)
 
@@ -757,7 +761,7 @@ class PersonalInstallV6Tests(unittest.TestCase):
         cfg_obj = json.loads(cfg_p.read_text(encoding="utf-8"))
         cfg_obj["harnesses"]["pi"] = {}
         cfg_p.write_text(json.dumps(cfg_obj, indent=2) + "\n", encoding="utf-8")
-        pi_un = run_cmd([str(JSTACK), "uninstall", "--harness", "pi"], env=self.env)
+        pi_un = run_cmd([str(mini_jstack), "uninstall", "--harness", "pi"], env=self.env)
         self.assertEqual(pi_un.returncode, 0, pi_un.stdout + pi_un.stderr)
         self.assertEqual(pi_user_ag.read_text(encoding="utf-8"), "# user own pi agent\n")
         self.assertNotIn("pi", json.loads(cfg_p.read_text(encoding="utf-8"))["harnesses"])
@@ -777,8 +781,9 @@ class PersonalInstallV6Tests(unittest.TestCase):
             self.assertNotEqual(res.returncode, 0, f"expected failure for {bad}")
 
     def test_generic_nested_upstream_user_files_and_wrong_dest_uninstall_protection(self) -> None:
+        mini_jstack = get_shared_mini_jstack()
         exp_a = self.iso.base / "generic-a"
-        r_inst = run_cmd([str(JSTACK), "install", "--harness", "generic", "--dest", str(exp_a)], env=self.env)
+        r_inst = run_cmd([str(mini_jstack), "install", "--harness", "generic", "--dest", str(exp_a)], env=self.env)
         self.assertEqual(r_inst.returncode, 0, r_inst.stderr)
 
         # Problem 1: nested directory named `upstream` (e.g. route/harness/upstream/my-file.md) must block update & uninstall before first write.
@@ -787,13 +792,13 @@ class PersonalInstallV6Tests(unittest.TestCase):
         nested_user.write_text("user nested note\n", encoding="utf-8")
         receipt_snap = {p.name: p.read_bytes() for p in sorted((exp_a / ".jstack-receipts").glob("*.json"))}
 
-        bad_upd = run_cmd([str(JSTACK), "update"], env=self.env)
+        bad_upd = run_cmd([str(mini_jstack), "update"], env=self.env)
         self.assertNotEqual(bad_upd.returncode, 0)
         self.assertIn("harness/upstream/my-file.md", bad_upd.stderr)
         self.assertEqual(nested_user.read_text(encoding="utf-8"), "user nested note\n")
         self.assertEqual({p.name: p.read_bytes() for p in sorted((exp_a / ".jstack-receipts").glob("*.json"))}, receipt_snap)
 
-        bad_un = run_cmd([str(JSTACK), "uninstall", "--harness", "generic"], env=self.env)
+        bad_un = run_cmd([str(mini_jstack), "uninstall", "--harness", "generic"], env=self.env)
         self.assertNotEqual(bad_un.returncode, 0)
         self.assertIn("harness/upstream/my-file.md", bad_un.stderr)
         self.assertEqual(nested_user.read_text(encoding="utf-8"), "user nested note\n")
@@ -803,7 +808,7 @@ class PersonalInstallV6Tests(unittest.TestCase):
 
         # Problem 9: uninstalling generic with a different `--dest B` must NOT unregister `A` from config.json.
         exp_b = self.iso.base / "nonexistent-b"
-        wrong_un = run_cmd([str(JSTACK), "uninstall", "--harness", "generic", "--dest", str(exp_b)], env=self.env)
+        wrong_un = run_cmd([str(mini_jstack), "uninstall", "--harness", "generic", "--dest", str(exp_b)], env=self.env)
         self.assertEqual(wrong_un.returncode, 0, wrong_un.stderr)
         self.assertTrue((exp_a / "route/SKILL.md").is_file())
         cfg_path = Path(self.env["JSTACK_CONFIG"])
@@ -815,12 +820,12 @@ class PersonalInstallV6Tests(unittest.TestCase):
         here = exp_a / "route/here.md"
         original = here.read_bytes()
         here.unlink()
-        up_ok = run_cmd([str(JSTACK), "update"], env=self.env)
+        up_ok = run_cmd([str(mini_jstack), "update"], env=self.env)
         self.assertEqual(up_ok.returncode, 0, up_ok.stderr)
         self.assertEqual(here.read_bytes(), original)
 
         # Matching uninstall removes `A` and unregisters `generic`.
-        real_un = run_cmd([str(JSTACK), "uninstall", "--harness", "generic"], env=self.env)
+        real_un = run_cmd([str(mini_jstack), "uninstall", "--harness", "generic"], env=self.env)
         self.assertEqual(real_un.returncode, 0, real_un.stderr)
         self.assertFalse((exp_a / "route").exists())
         self.assertNotIn("generic", json.loads(cfg_path.read_text(encoding="utf-8"))["harnesses"])
@@ -867,10 +872,11 @@ if args[0] == "remove":
 sys.exit(2)
 """)
 
+        mini_jstack = get_shared_mini_jstack()
         for fail_idx in ("1", "2", "3"):
             if counter_f.exists():
                 counter_f.unlink()
-            bad = run_cmd([str(JSTACK), "install", "--harness", "pi"], env={**self.env, "FAIL_PI_AT": fail_idx, "FAIL_PI_REMOVE": "1"})
+            bad = run_cmd([str(mini_jstack), "install", "--harness", "pi"], env={**self.env, "FAIL_PI_AT": fail_idx, "FAIL_PI_REMOVE": "1"})
             self.assertNotEqual(bad.returncode, 0, f"expected failure at pi package {fail_idx}")
             self.assertFalse((pi_dir / "jstack").exists(), f"jstack dir leaked after failure at {fail_idx}")
             self.assertFalse((pi_dir / "agents/poteto-agent.md").exists())
@@ -880,18 +886,18 @@ sys.exit(2)
             self.assertEqual(st.get("packages", []), [])
 
             # Recovery: without hand-deleting anything, both uninstall and retry install succeed!
-            u_ok = run_cmd([str(JSTACK), "uninstall", "--harness", "pi"], env=self.env)
+            u_ok = run_cmd([str(mini_jstack), "uninstall", "--harness", "pi"], env=self.env)
             self.assertEqual(u_ok.returncode, 0, u_ok.stdout + u_ok.stderr)
-            i_ok = run_cmd([str(JSTACK), "install", "--harness", "pi"], env=self.env)
+            i_ok = run_cmd([str(mini_jstack), "install", "--harness", "pi"], env=self.env)
             self.assertEqual(i_ok.returncode, 0, i_ok.stdout + i_ok.stderr)
-            u_clean = run_cmd([str(JSTACK), "uninstall", "--harness", "pi"], env=self.env)
+            u_clean = run_cmd([str(mini_jstack), "uninstall", "--harness", "pi"], env=self.env)
             self.assertEqual(u_clean.returncode, 0, u_clean.stdout + u_clean.stderr)
 
         # Corrupting `settings.json` mid-`pi install` must not crash rollback, AND fresh install without pre-existing `settings.json` leaves no empty `settings.json`!
         (pi_dir / "settings.json").unlink()
         if counter_f.exists():
             counter_f.unlink()
-        bad_fresh = run_cmd([str(JSTACK), "install", "--harness", "pi"], env={**self.env, "FAIL_PI_AT": "2"})
+        bad_fresh = run_cmd([str(mini_jstack), "install", "--harness", "pi"], env={**self.env, "FAIL_PI_AT": "2"})
         self.assertNotEqual(bad_fresh.returncode, 0)
         self.assertFalse((pi_dir / "settings.json").exists(), "fresh failed pi install leaked newly created settings.json")
         self.assertFalse((pi_dir / "jstack").exists())
@@ -899,7 +905,7 @@ sys.exit(2)
         (pi_dir / "settings.json").write_text('{"defaultThinkingLevel": "high"}\n', encoding="utf-8")
         orig_pi_shim = (self.iso.bin_dir / "pi").read_text(encoding="utf-8")
         self.iso.write_shim("pi", "#!/bin/sh\nprintf '{\"defaultThinkingLevel\":\"high\",\"packages\":[' >\"$PI_CODING_AGENT_DIR/settings.json\"\nexit 42\n")
-        bad_corrupt = run_cmd([str(JSTACK), "install", "--harness", "pi"], env=self.env)
+        bad_corrupt = run_cmd([str(mini_jstack), "install", "--harness", "pi"], env=self.env)
         self.assertNotEqual(bad_corrupt.returncode, 0)
         self.assertNotIn("无法读取 JSON 文件", bad_corrupt.stderr)
         self.assertEqual(json.loads((pi_dir / "settings.json").read_text(encoding="utf-8")), {"defaultThinkingLevel": "high"})
@@ -1092,12 +1098,13 @@ if args[:2] == ["plugin", "remove"]:
     sys.exit(0)
 sys.exit(2)
 """)
-        self.assertEqual(run_cmd([str(JSTACK), "install", "--harness", "codex"], env=self.env).returncode, 0)
+        mini_jstack = get_shared_mini_jstack()
+        self.assertEqual(run_cmd([str(mini_jstack), "install", "--harness", "codex"], env=self.env).returncode, 0)
         codex_home = Path(self.env["CODEX_HOME"])
         self.assertIn('[plugins."pstack@jstack"]', (codex_home / "config.toml").read_text(encoding="utf-8"))
 
         # 5a. Query failure preserves cache, receipts, config.toml, and jstack config.json!
-        u_fail = run_cmd([str(JSTACK), "uninstall", "--harness", "codex"], env={**self.env, "CODEX_LIST_MODE": "fail"})
+        u_fail = run_cmd([str(mini_jstack), "uninstall", "--harness", "codex"], env={**self.env, "CODEX_LIST_MODE": "fail"})
         self.assertNotEqual(u_fail.returncode, 0)
         self.assertTrue((codex_home / "plugins/.jstack-receipts/jstack.json").is_file())
         self.assertTrue((codex_home / "plugins/cache/jstack/jstack").is_dir())
@@ -1105,7 +1112,7 @@ sys.exit(2)
 
         # 5b. Empty `installed` list while `config.toml` still retains `enabled = true` after remove -> uninstall fails and preserves receipts!
         u_stale = run_cmd(
-            [str(JSTACK), "uninstall", "--harness", "codex"],
+            [str(mini_jstack), "uninstall", "--harness", "codex"],
             env={**self.env, "CODEX_LIST_MODE": "empty", "CODEX_KEEP_TOML": "1"},
         )
         self.assertNotEqual(u_stale.returncode, 0)
@@ -1113,7 +1120,7 @@ sys.exit(2)
         self.assertIn("codex", json.loads(Path(self.env["JSTACK_CONFIG"]).read_text(encoding="utf-8"))["harnesses"])
 
         # 5c. Healthy uninstall removes plugins from config.toml, cache, receipts, and jstack config.json.
-        u_ok = run_cmd([str(JSTACK), "uninstall", "--harness", "codex"], env=self.env)
+        u_ok = run_cmd([str(mini_jstack), "uninstall", "--harness", "codex"], env=self.env)
         self.assertEqual(u_ok.returncode, 0, u_ok.stdout + u_ok.stderr)
         self.assertNotIn("enabled = true", (codex_home / "config.toml").read_text(encoding="utf-8"))
         self.assertFalse((codex_home / "plugins/.jstack-receipts").exists())
@@ -1341,7 +1348,7 @@ sys.exit(2)
         ro_pdir.chmod(0o500)
         try:
             ro_res = run_cmd(
-                [str(JSTACK), "install", "--harness", "cursor"],
+                [str(get_shared_mini_jstack()), "install", "--harness", "cursor"],
                 env={
                     **self.env,
                     "HOME": str(ro_home),

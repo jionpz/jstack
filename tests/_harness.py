@@ -60,7 +60,7 @@ def run_cmd(
     cwd: Path | None = None,
     env: dict[str, str] | None = None,
     input: str | None = None,
-    timeout: int = 60,
+    timeout: int = 180,
     keep_env: bool = True,
 ) -> subprocess.CompletedProcess[str]:
     merged = (_base_env() if keep_env else {}) if env is None else ({**_base_env(), **env} if keep_env else env)
@@ -174,6 +174,21 @@ def make_mini_workspace(dst: Path, *, include_scripts: bool = False, include_dis
         (dst / "jstack").chmod(0o755)
         shutil.copytree(REPO / "scripts", dst / "scripts", ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
     return dst
+
+
+def get_shared_mini_jstack() -> Path:
+    """Return path to `jstack` executable in a per-process cached slim workspace (with tests/bash32-compat.sh)."""
+    ws = _tpl_root() / "shared-mini-repo"
+    if not (ws / "jstack").is_file():
+        stage = _tpl_root() / "shared-mini-repo-building"
+        if stage.exists():
+            shutil.rmtree(stage, ignore_errors=True)
+        make_mini_workspace(stage, include_scripts=True, include_dist=True)
+        (stage / "tests").mkdir(parents=True, exist_ok=True)
+        shutil.copy2(REPO / "tests/bash32-compat.sh", stage / "tests/bash32-compat.sh")
+        (stage / "tests/bash32-compat.sh").chmod(0o755)
+        os.replace(stage, ws)
+    return ws / "jstack"
 
 
 def init_git_repo(

@@ -7,6 +7,7 @@ import difflib
 import hashlib
 import json
 import os
+import platform
 import re
 import shutil
 import stat
@@ -1345,7 +1346,12 @@ def cmd_unittest(root: Path, argv: list[str]) -> int:
         raise CoreError(f"未在 {tests_dir} 发现任何测试")
 
     raw_jobs_str = os.environ.get("JSTACK_TEST_JOBS")
-    raw_jobs = int(raw_jobs_str) if raw_jobs_str else min(os.cpu_count() or 4, 6)
+    if raw_jobs_str:
+        raw_jobs = int(raw_jobs_str)
+    elif sys.platform == "darwin" and platform.machine() == "x86_64":
+        raw_jobs = min(os.cpu_count() or 3, 3)
+    else:
+        raw_jobs = min(os.cpu_count() or 4, 6)
     jobs = max(1, min(len(leaf_tests), raw_jobs))
     if jobs == 1:
         res = unittest.TextTestRunner(verbosity=1).run(suite)
