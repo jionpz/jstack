@@ -44,6 +44,8 @@ jstack 把锁定版本的 [pstack](upstream/pstack/README.md) 和 [Matt Pocock �
 
 本机的 `~/.config/jstack/config.json` 由安装器维护。`harnesses` 登记宿主，`harnesses.generic.dest` 记录导出目录。模型选择、验证和交付流程由上游技能、宿主、用户和项目规则决定。安装或使用索引本身不授权对外操作。
 
+从 v7.0.0 升级到 v7.1.0 时运行 `./jstack update v7.1.0`；已有项目级安装的仓库，由维护者重跑 `./jstack update --project <仓库>` 并提 PR。
+
 从 v6 升级到 v7 时，运行 `./jstack update v7.0.0`。v7 移除了 `jstack stats`，停止写入模型规则，也不再使用自动合并名单和 matt 初始化默认值。请查看[职责边界与迁移说明](docs/scope.md)。从 v5 迁移前，先在旧版对每个用过的宿主运行 `./jstack uninstall --harness <名> --plugins flow,spec,pstack`，再安装新版。
 
 ## 维护索引与上游
