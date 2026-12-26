@@ -1,13 +1,17 @@
 #!/usr/bin/env bash
 # JStack v7 — pstack 与 matt 的技能索引和多宿主安装工具。
 #   ./jstack install --harness <claude-code|codex|pi|omp|cursor|opencode|generic> [--dest <目录>]
+#   ./jstack install --project <仓库目录>
 #   ./jstack update [版本]
+#   ./jstack update --project <仓库目录>
 #   ./jstack uninstall --harness <claude-code|codex|pi|omp|cursor|opencode|generic> [--dest <目录>]
+#   ./jstack uninstall --project <仓库目录>
 #   ./jstack upgrade [pstack|matt] [提交]
 #   ./jstack build
 #   ./jstack check [--smoke]
-#   ./jstack smoke [claude-code|codex|pi|omp|cursor|opencode|generic|all]
+#   ./jstack smoke [claude-code|codex|pi|omp|cursor|opencode|generic|project|all]
 #   ./jstack doctor [--harness <名>] [--dest <目录>] [--json]
+#   ./jstack doctor --project <仓库目录>
 set -euo pipefail
 export PYTHONDONTWRITEBYTECODE=1
 
@@ -26,7 +30,20 @@ load_mod() {
 	done
 }
 
+has_project_flag() {
+	local arg
+	for arg in "$@"; do
+		case "${arg}" in
+		--project | --project=*) return 0 ;;
+		esac
+	done
+	return 1
+}
+
 cmd_update() {
+	if has_project_flag "$@"; then
+		exec python3 -sEB "${ROOT}/scripts/project-install.py" update "$@"
+	fi
 	local target=""
 	if [ $# -gt 0 ]; then
 		case "$1" in
@@ -204,10 +221,28 @@ cmd_check() {
 }
 
 case "${1:-}" in
-install) shift; exec python3 -sEB "${ROOT}/scripts/personal-install.py" install "$@" ;;
+install)
+	shift
+	if has_project_flag "$@"; then
+		exec python3 -sEB "${ROOT}/scripts/project-install.py" install "$@"
+	fi
+	exec python3 -sEB "${ROOT}/scripts/personal-install.py" install "$@"
+	;;
 update) shift; cmd_update "$@" ;;
-uninstall) shift; exec python3 -sEB "${ROOT}/scripts/personal-install.py" uninstall "$@" ;;
-doctor) shift; exec python3 -sEB "${ROOT}/scripts/doctor.py" "$@" ;;
+uninstall)
+	shift
+	if has_project_flag "$@"; then
+		exec python3 -sEB "${ROOT}/scripts/project-install.py" uninstall "$@"
+	fi
+	exec python3 -sEB "${ROOT}/scripts/personal-install.py" uninstall "$@"
+	;;
+doctor)
+	shift
+	if has_project_flag "$@"; then
+		exec python3 -sEB "${ROOT}/scripts/project-install.py" doctor "$@"
+	fi
+	exec python3 -sEB "${ROOT}/scripts/doctor.py" "$@"
+	;;
 upgrade) shift; exec python3 -sEB "${ROOT}/scripts/jstack_core.py" upgrade "$@" ;;
 build) shift; exec python3 -sEB "${ROOT}/scripts/jstack_core.py" build "$@" ;;
 check) shift; cmd_check "$@" ;;

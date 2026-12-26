@@ -22,13 +22,19 @@
 
 | 环节 | jstack 的工作 | 决策归属 |
 |---|---|---|
-| 分发 | 锁定版本和选集，构建、安装、诊断、更新、回滚、卸载 | 上游维护技能正文，用户选择宿主 |
+| 分发 | 锁定版本和选集，构建、个人安装或项目级安装（`--project`）、诊断、更新、回滚、卸载 | 上游维护技能正文，用户选择宿主，团队选择是否提交到项目仓 |
 | 入口 | 按需求找到一个技能，提供真实路径和宿主工具映射 | 用户选择任务，技能选择剧本、步骤和完成条件 |
 | 模型 | 适配宿主支持的参数和代理文件头 | [setup-pstack](../upstream/pstack/skills/setup-pstack/SKILL.md)、用户和宿主决定模型与预算。面板人数随上游设置变化 |
 | 项目初始化 | 提供 [matt setup](../upstream/matt/skills/engineering/setup-matt-pocock-skills/SKILL.md) 入口 | matt 按项目现状和用户选择配置任务系统、术语和文档位置 |
 | 验证与交付 | 提供相关技能入口，不增加评审轮次或 PR 字段 | 上游提供方法，项目和 CI 定门禁，用户与宿主决定权限 |
 
 团队需要的验收或交付流程应在项目内维护。例如，只需本地修改时，可以在任务中明确这一范围。上游的[开 PR 剧本](../upstream/pstack/skills/poteto-mode/playbooks/opening-a-pr.md) 包含对外操作，索引本身不授权这些动作。
+
+## v7.1.0 项目级安装补充
+
+v5 的 ADR-0021（可用 `git show 80f3354:docs/adr/0021-self-contained-repo-and-personal-plugins.md` 查看）曾为避免冷克隆下 CAS 断链和个人/项目诊断混淆，移除了项目级安装，并明确放弃“团队自动获得完全一致的技能目录”这一保证。
+
+v7.1.0 通过 `./jstack install --project <仓库>` 恢复了这一能力：产物全部以普通文件提交进业务仓库（无符号链接、无需本机 CAS 或安装 jstack），主目录位于 `.agents/`，Claude Code 通过 `.claude/skills/jstack-project/` 项目内插件副本加载（避开个人安装的 `jstack` 插件），子代理定义按宿主分别写入 `.cursor/agents/`、`.omp/agents/`、`.opencode/agents/`、`.pi/agents/`。它只用于需要团队一致且不侵入其他项目的仓库；个人安装仍然可用，且与项目级安装互不登记。
 
 ## 已安装用户迁移
 

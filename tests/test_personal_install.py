@@ -1137,7 +1137,13 @@ sys.exit(2)
             real_u = shutil.which(util)
             if real_u and not (smoke_iso.bin_dir / util).exists():
                 (smoke_iso.bin_dir / util).symlink_to(real_u)
-        smoke_iso.write_shim("claude", _fake_claude_shim())
+        smoke_iso.write_shim(
+            "claude",
+            _fake_claude_shim().replace(
+                "sys.exit(2)\n",
+                'if args[:2] == ["plugin", "validate"]:\n    sys.exit(0)\nsys.exit(2)\n',
+            ),
+        )
         s_env = smoke_iso.env(inherit_path=False)
 
         # Build a lightweight workspace copy (without recursing into full unittest suite) for all smoke sub-checks.
