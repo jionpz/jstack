@@ -23,7 +23,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-15
+          # macos-15 (arm64) 存在 GitHub 容量排队超时，用 macos-15-intel 稳定分配机器
+          - os: macos-15-intel
             python: system
           - os: ubuntu-24.04
             python: '3.12'
