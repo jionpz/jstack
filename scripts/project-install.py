@@ -749,17 +749,38 @@ def cmd_uninstall(project: Path) -> int:
 
 
 def _warn_personal_overlap() -> list[str]:
+    found: set[str] = set()
+    try:
+        import doctor
+
+        for h in PERSONAL_HOST_NAMES:
+            try:
+                _, rep = doctor.check_one_harness(h)
+                if isinstance(rep, dict) and rep.get("status") != "not_installed":
+                    found.add(h)
+            except Exception:
+                continue
+    except Exception:
+        pass
     cfg_path = user_config_path()
     data = read_json(cfg_path)
-    if not isinstance(data, dict):
-        return []
-    harnesses = data.get("harnesses")
-    if not isinstance(harnesses, dict):
-        return []
-    found = [h for h in PERSONAL_HOST_NAMES if h in harnesses]
+    if isinstance(data, dict) and isinstance(data.get("harnesses"), dict):
+        for h in PERSONAL_HOST_NAMES:
+            if h in data["harnesses"]:
+                found.add(h)
     if not found:
         return []
-    return [f"警告：个人安装与项目安装同时存在（{', '.join(found)}），同名技能会重复出现"]
+    ordered = sorted(found)
+    msgs = [
+        f"警告：检测到个人安装（{', '.join(ordered)}），与项目安装同时存在时同名技能会重复出现"
+        "（Claude Code 中个人安装带 pstack:/matt:/jstack: 前缀）"
+    ]
+    if "claude-code" in found:
+        msgs.append(
+            "警告：Cursor 默认开启 thirdPartyExtensibility，会读取 ~/.claude 下的插件；"
+            "用 Cursor 打开本项目时，Claude Code 的个人安装也会重复出现"
+        )
+    return msgs
 
 
 def cmd_doctor(project: Path) -> int:

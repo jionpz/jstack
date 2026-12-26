@@ -74,8 +74,24 @@ class ProjectInstallTests(unittest.TestCase):
         self.tmp = Path(self._tmp.name)
         self.repo = self.tmp / "repo"
         self.repo.mkdir()
+        home = self.tmp / "home"
+        xdg_cfg = home / ".config"
+        cursor_home = home / ".cursor"
+        pi_dir = home / ".pi/agent"
+        for d in (home, xdg_cfg, cursor_home, pi_dir):
+            d.mkdir(parents=True, exist_ok=True)
         self.env = os.environ.copy()
-        self.env["JSTACK_CONFIG"] = str(self.tmp / "config.json")
+        self.env["HOME"] = str(home)
+        self.env["XDG_CONFIG_HOME"] = str(xdg_cfg)
+        self.env["JSTACK_CONFIG"] = str(xdg_cfg / "jstack/config.json")
+        self.env["CLAUDE_CONFIG_DIR"] = str(home / ".claude")
+        self.env["CODEX_HOME"] = str(home / ".codex")
+        self.env["PI_CODING_AGENT_DIR"] = str(pi_dir)
+        self.env["PI_AGENT_DIR"] = str(pi_dir)
+        self.env["OMP_PLUGINS_DIR"] = str(home / ".omp/plugins")
+        self.env["CURSOR_HOME"] = str(cursor_home)
+        self.env["CURSOR_PLUGINS_DIR"] = str(cursor_home / "plugins")
+        self.env["OPENCODE_CONFIG_DIR"] = str(xdg_cfg / "opencode")
         self.env["PYTHONDONTWRITEBYTECODE"] = "1"
         subprocess.run(["git", "-C", str(self.repo), "-c", "init.defaultBranch=main", "init", "-q"], check=True)
         subprocess.run(["git", "-C", str(self.repo), "config", "user.name", "Test"], check=True)
@@ -264,10 +280,13 @@ class ProjectInstallTests(unittest.TestCase):
         r_ok = self.run_jstack("doctor", "--project", str(self.repo))
         self.assertEqual(r_ok.returncode, 0, r_ok.stderr + r_ok.stdout)
 
-        Path(self.env["JSTACK_CONFIG"]).write_text(json.dumps({"harnesses": {"omp": {}}}), encoding="utf-8")
+        cfg_file = Path(self.env["JSTACK_CONFIG"])
+        cfg_file.parent.mkdir(parents=True, exist_ok=True)
+        cfg_file.write_text(json.dumps({"harnesses": {"omp": {}}}), encoding="utf-8")
         r_warn = self.run_jstack("doctor", "--project", str(self.repo))
         self.assertEqual(r_warn.returncode, 0, r_warn.stderr + r_warn.stdout)
-        self.assertIn("个人安装与项目安装同时存在", r_warn.stdout)
+        self.assertIn("检测到个人安装", r_warn.stdout)
+        self.assertIn("omp", r_warn.stdout)
 
         target_rel = ".claude/rules/jstack.md"
         (self.repo / target_rel).write_text("tampered\n", encoding="utf-8")
@@ -346,6 +365,36 @@ class ProjectInstallTests(unittest.TestCase):
         self.assertFalse((self.repo / ".agents").exists())
         self.assertTrue((self.repo / ".claude/jstack.lock.json").is_file())
         self.assertTrue((self.repo / ".claude/skills/route/here.md").is_file())
+
+    def test_doctor_detects_personal_cursor_dir_without_config(self) -> None:
+        r_in = self.run_jstack("install", "--project", str(self.repo))
+        self.assertEqual(r_in.returncode, 0, r_in.stderr + r_in.stdout)
+
+        # Create minimal Cursor local personal plugin without touching JSTACK_CONFIG
+        mf = Path(self.env["CURSOR_PLUGINS_DIR"]) / "local/jstack/.cursor-plugin/plugin.json"
+        mf.parent.mkdir(parents=True)
+        mf.write_text(json.dumps({"name": "jstack", "version": "7.1.0"}) + "\n", encoding="utf-8")
+
+        self.assertFalse(Path(self.env["JSTACK_CONFIG"]).exists())
+        r_doc = self.run_jstack("doctor", "--project", str(self.repo))
+        self.assertEqual(r_doc.returncode, 0, r_doc.stderr + r_doc.stdout)
+        self.assertIn("检测到个人安装", r_doc.stdout)
+        self.assertIn("cursor", r_doc.stdout)
+
+    def test_doctor_warns_claude_cursor_third_party_extensibility(self) -> None:
+        import shutil
+        if not shutil.which("claude"):
+            self.skipTest("claude CLI not installed")
+        r_in = self.run_jstack("install", "--project", str(self.repo))
+        self.assertEqual(r_in.returncode, 0, r_in.stderr + r_in.stdout)
+        r_cc = self.run_jstack("install", "--harness", "claude-code")
+        self.assertEqual(r_cc.returncode, 0, r_cc.stderr + r_cc.stdout)
+
+        r_doc = self.run_jstack("doctor", "--project", str(self.repo))
+        self.assertEqual(r_doc.returncode, 0, r_doc.stderr + r_doc.stdout)
+        self.assertIn("检测到个人安装", r_doc.stdout)
+        self.assertIn("claude-code", r_doc.stdout)
+        self.assertIn("thirdPartyExtensibility", r_doc.stdout)
 
 
 if __name__ == "__main__":

@@ -32,7 +32,7 @@ jstack 把锁定版本的 [pstack](upstream/pstack/README.md) 和 [Matt Pocock �
 - **目录结构**：全部内容只放一份在 `.claude/` 下（`skills/`、`docs/`、`README.md`、`LICENSE-*`、`agents/`、`rules/jstack.md`、`jstack.lock.json`），所有宿主共享同一份裸名技能；Pi 不读 `.claude/skills/`，在 `.pi/settings.json` 中合并 `"../.claude/skills"`；子代理定义分别写入 `.claude/agents/`（Claude Code）、`.cursor/agents/`（Cursor）、`.omp/agents/`、`.opencode/agents/`、`.pi/agents/`；`AGENTS.md` 追加受管块。全程只写普通文件，不使用符号链接，兼容 Windows。
 - **体积与更新**：共约 7.7M，随仓库提交，不登记到 `~/.config/jstack/config.json`。个人 `./jstack update` 不会修改项目；项目升级由维护者重跑 `./jstack update --project` 并提 PR。从旧版 `.agents/` 布局升级时，重跑 `./jstack update --project` 会自动迁移并清理空目录。
 - **成员首次打开**：在 Claude Code 中，信任对话框默认选中 `No, exit`，需按方向键选到 `Yes, I trust this folder`；在 Pi 中需确认项目信任。
-- **与个人安装共存**：Claude Code 中个人安装使用 `pstack:`、`matt:`、`jstack:` 前缀，项目安装使用裸名，两者可并存；同一宿主同时存在个人安装和项目安装时，`doctor --project` 会给出警告。
+- **与个人安装共存**：Claude Code 中个人安装使用 `pstack:`、`matt:`、`jstack:` 前缀，项目安装使用裸名，两者可并存；`doctor --project` 会直接检测各宿主的个人安装并给出警告。Cursor 默认开启 `thirdPartyExtensibility`，会读取 `~/.claude` 下的插件，所以用 Cursor 时不要同时给 Claude 和 Cursor 装个人 jstack；Cursor 询问是否导入 Claude Code 代理（`importClaudeCodeAgents`）时选“不导入”，子代理就只从 `.cursor/agents/` 读一份。
 
 ## 更新和卸载
 

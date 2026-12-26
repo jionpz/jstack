@@ -26,7 +26,7 @@ jstack 分发 `pstack`、`matt` 和 `jstack` 三个插件或对应目录。`jsta
 | Pi | `.pi/settings.json`（`../.claude/skills`）与 `.pi/agents/` | CLI 1.8.0，冷克隆下已实测通过 `.pi/settings.json` 发现全部 71 个技能且无重复 |
 | OpenCode 2 | `.claude/skills/` 与 `.opencode/agents/` | CLI 2.5.0，冷克隆下已实测发现全部 71 个技能且无重复（均来自 `.claude/skills/`），`poteto-agent` 唯一 |
 | Claude Code | `.claude/skills/`、`.claude/agents/` 与 `.claude/rules/jstack.md` | CLI 2.1.347：经信任对话框（默认选中 `No, exit`，需选 `Yes, I trust this folder`）接受后，`init` 事件中以裸名加载全部常驻技能（70/71；`typescript-best-practices` 带 `paths` 条件）与 2 个子代理；与个人安装的 `pstack:`/`jstack:` 插件共存 |
-| Cursor | `.claude/skills/` 与 `.cursor/agents/` | 已从 Cursor 3.32.25 源码确认扫描 `.claude/skills/`、监视 `.cursor/agents/`；运行时加载未验证 |
+| Cursor | `.claude/skills/` 与 `.cursor/agents/` | 已从 Cursor 3.32.25 源码确认扫描 `.claude/skills/`、监视 `.cursor/agents/`；`thirdPartyExtensibility` 默认为 `true`（会读取 `~/.claude` 下插件），`importClaudeCodeAgents` 默认为 `null`；运行时加载未验证 |
 
 ## 安装边界
 
@@ -34,4 +34,4 @@ jstack 分发 `pstack`、`matt` 和 `jstack` 三个插件或对应目录。`jsta
 - `here.md` 记录宿主、对照表和两家上游路径。模型角色配置由上游和宿主管理。旧版全局规则的处理见[迁移说明](scope.md)。
 - 每个插件在 `.jstack-receipts/` 记录文件摘要。Pi 与 OpenCode 2 使用 `jstack/.receipts/`。用户修改过的安装文件受回执保护。
 - 个人安装不向业务仓写文件，不修改全局说明或 `opencode.json`。宿主 CLI 可能更新插件登记，安装器不改用户设置的模型、推理档位和权限。
-- 项目级安装只写入目标仓库的 `.claude/`、`.cursor/agents/`、`.omp/agents/`、`.opencode/agents/`、`.pi/agents/`、`.pi/settings.json`（JSON 合并）与 `AGENTS.md` 受管块，并由 `.claude/jstack.lock.json` 记录摘要以保护手改文件；不登记到本机配置。
+- 项目级安装只写入目标仓库的 `.claude/`、`.cursor/agents/`、`.omp/agents/`、`.opencode/agents/`、`.pi/agents/`、`.pi/settings.json`（JSON 合并）与 `AGENTS.md` 受管块，并由 `.claude/jstack.lock.json` 记录摘要以保护手改文件；不登记到本机配置。`doctor --project` 会直接检测各宿主的个人安装（含 `~/.claude` 对 Cursor 的兼容读取）并给出警告。
