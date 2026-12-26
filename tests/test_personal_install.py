@@ -1,6 +1,7 @@
-"""Tests for JStack v6 personal installer, updater, rollback, OpenCode 2, generic portability, and ownership safety."""
+"""Tests for JStack v7 personal installer, updater, rollback, OpenCode 2, generic portability, and ownership safety."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
@@ -324,6 +325,12 @@ class PersonalInstallV6Tests(unittest.TestCase):
         self.iso.write_shim("opencode", _fake_opencode_shim("2.6.7"))
         self.env = self.iso.env()
 
+    def _clone_release(self, origin: Path, dest: Path, *options: str) -> None:
+        # Use Git's transport instead of copying loose objects while a commit may be repacking them.
+        result = run_cmd(["git", "clone", "-q", *options, origin.as_uri(), str(dest)])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertTrue((dest / "jstack").is_file(), f"missing jstack in {dest}: {result.stderr}")
+
     def _assert_zero_upstream_diff(self, pstack_dir: Path, matt_dir: Path) -> None:
         for sub in ("skills", "docs"):
             up_base = REPO / "upstream/pstack" / sub
@@ -355,10 +362,12 @@ class PersonalInstallV6Tests(unittest.TestCase):
             ("opencode", []),
             ("generic", ["--dest", str(export_dir)]),
         ]
+        here_before = {}
         for h, extra in cases:
             r1 = run_cmd([str(JSTACK), "install", "--harness", h, *extra], cwd=biz_repo, env=self.env)
             self.assertEqual(r1.returncode, 0, f"{h} install failed: {r1.stdout}{r1.stderr}")
-            self.assertIn("先读 `route` 技能", r1.stdout)
+            self.assertIn("`route` 索引", r1.stdout)
+            self.assertNotIn("全局说明", r1.stdout)
 
             # Reinstall is idempotent (3 plugins report 无变化).
             r2 = run_cmd([str(JSTACK), "install", "--harness", h, *extra], cwd=biz_repo, env=self.env)
@@ -372,9 +381,13 @@ class PersonalInstallV6Tests(unittest.TestCase):
             self.assertTrue(rep["ok"] and rep["here"]["ok"], rep)
             here_path = Path(rep["here"]["path"])
             here_text = here_path.read_text(encoding="utf-8")
-            self.assertIn("bug-fix: inherit-parent", here_text)
-            self.assertIn("arena runners: inherit-parent\n", here_text)
-            self.assertIn("可以自己合：无（都要用户点名）", here_text)
+            here_before[here_path] = here_text
+            self.assertEqual(here_text.splitlines(), [
+                f"- 宿主：{h}",
+                f"- 对照表：harness/{h}.md",
+                "- `<pstack>`：" + rep["here"]["entries"]["pstack"]["raw"],
+                "- `<matt>`：" + rep["here"]["entries"]["matt"]["raw"],
+            ])
             self._assert_zero_upstream_diff(
                 Path(rep["here"]["entries"]["pstack"]["path"]),
                 Path(rep["here"]["entries"]["matt"]["path"]),
@@ -406,8 +419,12 @@ class PersonalInstallV6Tests(unittest.TestCase):
         # Business repo untouched.
         self.assertEqual(run_cmd(["git", "status", "--porcelain"], cwd=biz_repo).stdout.strip(), "")
 
-        # Edit model tiers & self_merge in config.json and run `jstack update`: only here.md & model rules update.
+        # Settings from older releases are preserved on disk but never become instructions.
         cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+        self.assertEqual(set(cfg), {"harnesses"})
+        for h, _ in cases:
+            if h != "generic":
+                self.assertEqual(cfg["harnesses"][h], {})
         cfg["harnesses"]["claude-code"] = {"deep": "opus xhigh", "main": "sonnet high", "other": "gemini-4-neon-xhigh"}
         cfg["harnesses"]["cursor"] = {"main": "claude-opus-5-5-high-fast"}
         cfg["matt"] = {"tracker": "gitlab", "domain_docs": "multi"}
@@ -424,19 +441,11 @@ class PersonalInstallV6Tests(unittest.TestCase):
         self.assertIn("Claude Code matt 已是当前版本", up.stdout)
         self.assertEqual(cc_pstack_skill.stat().st_mtime_ns, mtime_before)
 
-        cc_here = Path(cc_doc_before["here"]["path"]).read_text(encoding="utf-8")
-        self.assertIn("bug-fix: sonnet high", cc_here)
-        self.assertIn("arena runners: opus xhigh, gemini-4-neon-xhigh", cc_here)
-        self.assertIn("arena cross-judge pool: gemini-4-neon-xhigh", cc_here)
-        self.assertIn("可以自己合：acme/web-ui（没列的都要用户点名）", cc_here)
-        self.assertIn("任务系统 gitlab，领域文档 multi", cc_here)
-        cc_rule = (self.iso.home / ".claude/rules/pstack-models.md").read_text(encoding="utf-8")
-        self.assertIn("# defaults: 3", cc_rule)
-        self.assertIn("bug-fix: sonnet high", cc_rule)
-        cur_rule = (self.iso.home / ".cursor/rules/pstack-models.mdc").read_text(encoding="utf-8")
-        self.assertIn("alwaysApply: true", cur_rule)
-        self.assertIn("# defaults: 3", cur_rule)
-        self.assertIn("bug-fix: claude-opus-5-5-high-fast", cur_rule)
+        self.assertEqual(json.loads(cfg_path.read_text(encoding="utf-8")), cfg)
+        for path, old_text in here_before.items():
+            self.assertEqual(path.read_text(encoding="utf-8"), old_text)
+        self.assertFalse((self.iso.home / ".claude/rules/pstack-models.md").exists())
+        self.assertFalse((self.iso.home / ".cursor/rules/pstack-models.mdc").exists())
 
         # Global doctor across all 7 registered harnesses passes.
         all_doc = run_cmd([str(JSTACK), "doctor", "--json"], env=self.env)
@@ -512,7 +521,7 @@ class PersonalInstallV6Tests(unittest.TestCase):
         run_cmd(["git", "tag", "v6.0.0-a"], cwd=origin)
 
         clone = self.iso.base / "jstack-clone"
-        run_cmd(["git", "clone", "-q", str(origin), str(clone)])
+        self._clone_release(origin, clone)
         live_env = {**self.env, "JSTACK_NO_PULL": "0"}
 
         # Install cursor, opencode, and pi at v6.0.0-a and snapshot installed trees (including shared agents/ dirs).
@@ -563,7 +572,7 @@ class PersonalInstallV6Tests(unittest.TestCase):
 
         # Tag-cloned checkout (`git clone -b v6.0.0-a`, no local `main` branch) also advances to latest `main` on `./jstack update`.
         tag_clone = self.iso.base / "jstack-tag-clone"
-        run_cmd(["git", "clone", "-q", "-b", "v6.0.0-a", str(origin), str(tag_clone)])
+        self._clone_release(origin, tag_clone, "-b", "v6.0.0-a")
         up_tag = run_cmd([str(tag_clone / "jstack"), "update"], env=live_env)
         self.assertEqual(up_tag.returncode, 0, up_tag.stdout + up_tag.stderr)
         self.assertEqual(run_cmd(["git", "describe", "--tags"], cwd=tag_clone).stdout.strip(), "v6.0.0-b")
@@ -619,7 +628,7 @@ class PersonalInstallV6Tests(unittest.TestCase):
 
         # Real shallow + single-branch clone (`file://`, `--depth 1 -b v6.0.0-a`) advances across multi-commit gap and rolls back by 40-char SHA cleanly.
         shallow_clone = self.iso.base / "jstack-shallow"
-        run_cmd(["git", "clone", "-q", "--depth", "1", "--single-branch", "-b", "v6.0.0-a", f"file://{origin}", str(shallow_clone)])
+        self._clone_release(origin, shallow_clone, "--depth", "1", "--single-branch", "-b", "v6.0.0-a")
         self.assertEqual(run_cmd(["git", "rev-parse", "--is-shallow-repository"], cwd=shallow_clone).stdout.strip(), "true")
 
         up_sh1 = run_cmd([str(shallow_clone / "jstack"), "update"], env=live_env)
@@ -666,6 +675,35 @@ class PersonalInstallV6Tests(unittest.TestCase):
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         self.assertEqual(sentinel_cfg.read_text(encoding="utf-8"), payload)
 
+    def _seed_legacy_rule(self, harness: str) -> Path:
+        root = self.iso.home / (".claude" if harness == "claude-code" else ".cursor")
+        rule = root / ("rules/pstack-models.md" if harness == "claude-code" else "rules/pstack-models.mdc")
+        rule.parent.mkdir(parents=True, exist_ok=True)
+        rule.write_bytes(b"# managed by jstack\nbug-fix: inherit-parent\n")
+        receipt = root / "plugins/.jstack-receipts/jstack.json"
+        data = json.loads(receipt.read_text(encoding="utf-8"))
+        data["model_rule_sha256"] = hashlib.sha256(rule.read_bytes()).hexdigest()
+        receipt.write_text(json.dumps(data), encoding="utf-8")
+        return rule
+
+    def test_update_retires_only_owned_legacy_rules(self) -> None:
+        for h in ("claude-code", "cursor"):
+            r = run_cmd([str(JSTACK), "install", "--harness", h], env=self.env)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            rule = self._seed_legacy_rule(h)
+            up = run_cmd([str(JSTACK), "update"], env=self.env)
+            self.assertEqual(up.returncode, 0, up.stderr)
+            self.assertFalse(rule.exists())
+            receipt = rule.parent.parent / "plugins/.jstack-receipts/jstack.json"
+            self.assertNotIn("model_rule_sha256", json.loads(receipt.read_text(encoding="utf-8")))
+            self._seed_legacy_rule(h)
+            target = self.iso.base / f"{h}-user-rule"
+            rule.rename(target)
+            rule.symlink_to(target)
+            up = run_cmd([str(JSTACK), "update"], env=self.env)
+            self.assertEqual(up.returncode, 0, up.stderr)
+            self.assertTrue(rule.is_symlink() and target.is_file())
+
     def test_user_owned_model_rules_and_modified_installed_files_are_protected(self) -> None:
         user_rule = self.iso.home / ".claude/rules/pstack-models.md"
         user_rule.parent.mkdir(parents=True, exist_ok=True)
@@ -673,8 +711,6 @@ class PersonalInstallV6Tests(unittest.TestCase):
 
         r = run_cmd([str(JSTACK), "install", "--harness", "claude-code"], env=self.env)
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn("保留原文件不覆盖", r.stdout)
-        self.assertIn("-bug-fix: opus low", r.stdout)
         self.assertEqual(user_rule.read_text(encoding="utf-8"), "# user custom models\nbug-fix: opus low\n")
 
         u = run_cmd([str(JSTACK), "uninstall", "--harness", "claude-code"], env=self.env)
@@ -683,7 +719,7 @@ class PersonalInstallV6Tests(unittest.TestCase):
 
         # User hand-editing a jstack-generated pstack-models.mdc survives 2+ consecutive `jstack update` runs.
         run_cmd([str(JSTACK), "install", "--harness", "cursor"], env=self.env)
-        cur_rule = self.iso.home / ".cursor/rules/pstack-models.mdc"
+        cur_rule = self._seed_legacy_rule("cursor")
         edited_rule = cur_rule.read_text(encoding="utf-8").replace("bug-fix: inherit-parent", "bug-fix: user-custom-model high")
         cur_rule.write_text(edited_rule, encoding="utf-8")
         for _ in range(2):
@@ -782,11 +818,12 @@ class PersonalInstallV6Tests(unittest.TestCase):
         self.assertEqual(cfg_data["harnesses"]["generic"]["dest"], str(exp_a.resolve()))
 
         # Future `jstack update` still updates `A`.
-        cfg_data["harnesses"]["generic"]["main"] = "still-tracked-model high"
-        cfg_path.write_text(json.dumps(cfg_data, indent=2) + "\n", encoding="utf-8")
+        here = exp_a / "route/here.md"
+        original = here.read_bytes()
+        here.unlink()
         up_ok = run_cmd([str(JSTACK), "update"], env=self.env)
         self.assertEqual(up_ok.returncode, 0, up_ok.stderr)
-        self.assertIn("bug-fix: still-tracked-model high", (exp_a / "route/here.md").read_text(encoding="utf-8"))
+        self.assertEqual(here.read_bytes(), original)
 
         # Matching uninstall removes `A` and unregisters `generic`.
         real_un = run_cmd([str(JSTACK), "uninstall", "--harness", "generic"], env=self.env)
@@ -908,7 +945,7 @@ sys.exit(2)
         sha_602 = run_cmd(["git", "rev-parse", "HEAD"], cwd=origin).stdout.strip()
 
         clone = self.iso.base / "upd-clone"
-        run_cmd(["git", "clone", "-q", str(origin), str(clone)])
+        self._clone_release(origin, clone)
         live_env = {**self.env, "JSTACK_NO_PULL": "0"}
         gen_dest = self.iso.base / "upd-generic"
 
@@ -938,9 +975,12 @@ sys.exit(2)
             'if args[:2] == ["plugin", "add"]:',
             'if args[:2] == ["plugin", "add"]:\n    if os.environ.get("FAIL_CODEX_ADD") == "1": sys.exit(42)',
         ))
+        legacy_rule = self._seed_legacy_rule("cursor")
+        old_rule = legacy_rule.read_bytes()
         bad_mid = run_cmd([str(clone / "jstack"), "update", "v6.0.0"], env={**live_env, "FAIL_CODEX_ADD": "1"})
         self.assertNotEqual(bad_mid.returncode, 0)
         self.assertIn("已回滚宿主", bad_mid.stderr)
+        self.assertEqual(legacy_rule.read_bytes(), old_rule)
         self.assertIn("恢复命令：./jstack update", bad_mid.stderr)
         self.assertEqual(run_cmd(["git", "rev-parse", "HEAD"], cwd=clone).stdout.strip(), sha_602)
         self.assertEqual(run_cmd(["git", "symbolic-ref", "--short", "HEAD"], cwd=clone).stdout.strip(), "main")
@@ -1180,7 +1220,7 @@ sys.exit(2)
         run_cmd(["git", "tag", "v6.0.2"], cwd=origin)
 
         repo1 = self.iso.base / "repo1"
-        run_cmd(["git", "clone", "-q", str(origin), str(repo1)])
+        self._clone_release(origin, repo1)
 
         # 1. Unregistered user files inside Claude Code & OMP cache dirs must block install without deleting user files!
         cc_dir = Path(self.env["CLAUDE_CONFIG_DIR"])
@@ -1280,7 +1320,7 @@ sys.exit(2)
         # 3. Fresh clone WITHOUT `dist/`:
         # 3a. Receiptless clean Cursor install (keeping generated `here.md`!) succeeds on `update`; tampered `here.md` without receipt is rejected!
         fresh_a = self.iso.base / "fresh-a"
-        run_cmd(["git", "clone", "-q", str(origin), str(fresh_a)])
+        self._clone_release(origin, fresh_a)
         self.assertEqual(run_cmd([str(repo_moved / "jstack"), "install", "--harness", "cursor"], env=self.env).returncode, 0)
         cur_pdir = self.iso.home / ".cursor/plugins"
         shutil.rmtree(cur_pdir / ".jstack-receipts")
@@ -1296,7 +1336,7 @@ sys.exit(2)
 
         # 3b. Fresh clone WITHOUT `dist/` + OpenCode user custom `agents/poteto-agent.md` conflict -> blocked in `--prepare-update` BEFORE git checkout or generic write!
         fresh_b = self.iso.base / "fresh-b"
-        run_cmd(["git", "clone", "-q", str(origin), str(fresh_b)])
+        self._clone_release(origin, fresh_b)
         gen_b = self.iso.base / "gen-b"
         cfg_p = Path(self.env["JSTACK_CONFIG"])
         cfg_p.write_text('{"harnesses":{},"matt":{"tracker":"github","domain_docs":"single"},"self_merge":[]}\n', encoding="utf-8")

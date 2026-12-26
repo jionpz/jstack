@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
-"""JStack v6 personal installer, updater, and uninstaller across 6 harnesses + self-contained generic export."""
+"""JStack v7 personal installer, updater, and uninstaller across 6 harnesses + self-contained generic export."""
 from __future__ import annotations
 
-import difflib
 import hashlib
 import json
 import os
@@ -30,8 +29,6 @@ MARKETPLACE = "jstack"
 ALL_PLUGINS = ("pstack", "matt", "jstack")
 LEGACY_V5_PLUGINS = ("flow", "spec")
 SUPPORTED_HARNESSES = ("claude-code", "codex", "pi", "omp", "cursor", "opencode", "generic")
-MODEL_TIERS = ("deep", "main", "light", "other")
-MODEL_RULE_MARKER = "# managed by jstack"
 IGNORED_NAMES = {".DS_Store"}
 IGNORED_DIRS = {"node_modules", "__pycache__"}
 REMOVED_FLAGS = {
@@ -40,7 +37,7 @@ REMOVED_FLAGS = {
     "--with-pi-recommended", "--no-pi-recommended",
 }
 
-INSTALL_HINT = '提示：可在宿主的全局说明里加一句“改代码、写需求、评审、开 PR 之前，先读 `route` 技能”。'
+INSTALL_HINT = '需要查找 pstack 或 matt 技能时，可使用 `route` 索引。'
 
 USAGE = """用法：
   jstack install --harness <claude-code|codex|pi|omp|cursor|opencode|generic> [--dest <目录>]
@@ -208,11 +205,7 @@ def opencode_config_dir() -> Path:
 
 
 def default_user_config() -> dict[str, Any]:
-    return {
-        "harnesses": {},
-        "matt": {"tracker": "github", "domain_docs": "single"},
-        "self_merge": [],
-    }
+    return {"harnesses": {}}
 
 
 def load_or_init_user_config(*, create_if_missing: bool) -> dict[str, Any]:
@@ -230,19 +223,6 @@ def load_or_init_user_config(*, create_if_missing: bool) -> dict[str, Any]:
         cfg["harnesses"] = {}
     elif not isinstance(harnesses, dict):
         raise InstallError(f"{cpath} 中的 harnesses 必须是 JSON 对象")
-    matt = cfg.get("matt")
-    if matt is None:
-        cfg["matt"] = {"tracker": "github", "domain_docs": "single"}
-    elif not isinstance(matt, dict):
-        raise InstallError(f"{cpath} 中的 matt 必须是 JSON 对象")
-    else:
-        cfg["matt"].setdefault("tracker", "github")
-        cfg["matt"].setdefault("domain_docs", "single")
-    sm = cfg.get("self_merge")
-    if sm is None:
-        cfg["self_merge"] = []
-    elif not isinstance(sm, list) or any(not isinstance(x, str) for x in sm):
-        raise InstallError(f"{cpath} 中的 self_merge 必须是字符串数组")
     return cfg
 
 
@@ -254,136 +234,33 @@ def save_user_config(cfg: dict[str, Any]) -> None:
     atomic_write_bytes(cpath, payload, mode=0o644)
 
 
-# ---- Models, pstack_roles, pstack-models.{md,mdc}, and here.md ----
-def compute_role_models(repo_cfg: dict[str, Any], harness_cfg: dict[str, Any]) -> list[tuple[str, str]]:
-    pstack_roles = repo_cfg.get("pstack_roles") or {}
-    tiers: dict[str, str] = {}
-    for t in MODEL_TIERS:
-        raw = harness_cfg.get(t)
-        if raw is not None and not isinstance(raw, str):
-            raise InstallError(f"config.json 模型档位 {t} 必须是字符串")
-        tiers[t] = (raw or "").strip()
-
-    resolved: list[tuple[str, str]] = []
-    for role, slots in pstack_roles.items():
-        vals: list[str] = []
-        for slot in slots:
-            if slot == "other":
-                if tiers["other"]:
-                    vals.append(tiers["other"])
-            else:
-                vals.append(tiers.get(slot) or "inherit-parent")
-        if not vals:
-            vals = ["inherit-parent"]
-        resolved.append((role, ", ".join(vals)))
-    return resolved
+# Older v6 installs wrote global pstack rules. Retire only an unchanged, receipted copy.
+def legacy_rule_owned(target: Path, harness: str, receipt: dict[str, Any] | None) -> bool:
+    if not receipt or receipt.get("harness") != harness or receipt.get("plugin") != "jstack":
+        return False
+    digest = receipt.get("model_rule_sha256")
+    if not isinstance(digest, str) or len(digest) != 64:
+        return False
+    if target.parent.is_symlink() or target.is_symlink() or not target.is_file():
+        return False
+    data = target.read_bytes()
+    return b"# managed by jstack" in data and sha256_bytes(data) == digest
 
 
-def render_model_rule_file(harness: str, role_models: list[tuple[str, str]]) -> bytes:
-    lines: list[str] = []
-    if harness == "cursor":
-        lines.extend([
-            "---",
-            "description: pstack per-role model choices (overrides skill defaults)",
-            "alwaysApply: true",
-            "---",
-        ])
-    lines.extend([
-        "# pstack model configuration. One line per role. Delete a line to fall back to the skill default.",
-        f"{MODEL_RULE_MARKER} — 修改 ~/.config/jstack/config.json 后运行 ./jstack update 更新。",
-        "# defaults: 3",
-        "# budget: large (xhigh)",
-    ])
-    for role, val in role_models:
-        lines.append(f"{role}: {val}")
-    return ("\n".join(lines) + "\n").encode("utf-8")
-
-
-def model_rule_target(harness: str) -> Path | None:
-    if harness == "claude-code":
-        return claude_config_dir() / "rules/pstack-models.md"
-    if harness == "cursor":
-        return cursor_home_dir() / "rules/pstack-models.mdc"
-    return None
-
-
-def sync_model_rule(harness: str, role_models: list[tuple[str, str]], receipt: dict[str, Any] | None) -> str | None:
-    target = model_rule_target(harness)
-    if target is None:
-        return None
-    wanted = render_model_rule_file(harness, role_models)
-    wanted_sha = sha256_bytes(wanted)
-    recorded_sha = (receipt or {}).get("model_rule_sha256")
-
-    if target.is_symlink():
-        print(f"! {target} 是符号链接，未覆盖；请自行核对模型配置。")
-        return "user-owned"
-
-    if target.exists():
-        actual = target.read_bytes()
-        actual_sha = sha256_bytes(actual)
-        actual_text = actual.decode("utf-8", errors="replace")
-        if recorded_sha == "user-owned":
-            is_jstack_owned = False
-        elif isinstance(recorded_sha, str) and len(recorded_sha) == 64:
-            is_jstack_owned = (actual_sha == recorded_sha)
-        else:
-            is_jstack_owned = (receipt is None and MODEL_RULE_MARKER in actual_text)
-        if not is_jstack_owned:
-            wanted_text = wanted.decode("utf-8")
-            diff = "".join(difflib.unified_diff(
-                actual_text.splitlines(keepends=True),
-                wanted_text.splitlines(keepends=True),
-                fromfile=f"{target} (现有文件)",
-                tofile=f"{target} (jstack 建议值)",
-            ))
-            print(f"! {target} 已存在且非 jstack 独占写入，保留原文件不覆盖；差异如下：")
-            if diff.strip():
-                print(diff.rstrip())
-            return "user-owned"
-        if actual == wanted:
-            return wanted_sha
-
-    atomic_write_bytes(target, wanted, mode=0o644)
-    return wanted_sha
-
-
-def remove_model_rule_if_owned(harness: str, receipt: dict[str, Any] | None) -> None:
-    target = model_rule_target(harness)
-    if target is None or not target.exists() or target.is_symlink():
-        return
-    recorded_sha = (receipt or {}).get("model_rule_sha256")
-    if not isinstance(recorded_sha, str) or len(recorded_sha) != 64:
-        return
-    if sha256_bytes(target.read_bytes()) == recorded_sha:
+def remove_legacy_rule(target: Path, harness: str, receipt: dict[str, Any] | None) -> None:
+    if legacy_rule_owned(target, harness, receipt):
         target.unlink()
         remove_if_empty(target.parent)
+        print(f"✓ 已清理旧版 jstack 生成的模型规则 {target}")
 
 
-def render_here_md(
-    harness: str,
-    pstack_ref: str,
-    matt_ref: str,
-    role_models: list[tuple[str, str]],
-    matt_cfg: dict[str, Any],
-    self_merge: list[str],
-) -> bytes:
-    adapter_rel = f"harness/{harness}.md"
-    tracker = str(matt_cfg.get("tracker") or "github").strip() or "github"
-    domain_docs = str(matt_cfg.get("domain_docs") or "single").strip() or "single"
-    clean_sm = [x.strip() for x in self_merge if x.strip()]
-    sm_str = f"{', '.join(clean_sm)}（没列的都要用户点名）" if clean_sm else "无（都要用户点名）"
+def render_here_md(harness: str, pstack_ref: str, matt_ref: str) -> bytes:
     lines = [
         f"- 宿主：{harness}",
-        f"- 对照表：{adapter_rel}",
+        f"- 对照表：harness/{harness}.md",
         f"- `<pstack>`：{pstack_ref}",
         f"- `<matt>`：{matt_ref}",
-        "- 模型：",
     ]
-    for role, val in role_models:
-        lines.append(f"  - {role}: {val}")
-    lines.append(f"- 可以自己合：{sm_str}")
-    lines.append(f"- matt 在新仓的默认答案：任务系统 {tracker}，领域文档 {domain_docs}")
     return ("\n".join(lines) + "\n").encode("utf-8")
 
 
@@ -497,21 +374,16 @@ def _is_jstack_generated_here_md(path: Path, harness: str) -> bool:
     except (OSError, UnicodeDecodeError):
         return False
     lines = text.splitlines()
-    if len(lines) < 7:
+    if len(lines) != 4:
         return False
-    if lines[0] != f"- 宿主：{harness}":
+    pstack = lines[2].removeprefix("- `<pstack>`：")
+    matt = lines[3].removeprefix("- `<matt>`：")
+    if harness == "generic":
+        if (pstack, matt) != ("upstream/pstack", "upstream/matt"):
+            return False
+    elif not (Path(pstack).is_absolute() and Path(matt).is_absolute()):
         return False
-    if lines[1] != f"- 对照表：harness/{harness}.md":
-        return False
-    if not lines[2].startswith("- `<pstack>`：") or not lines[3].startswith("- `<matt>`："):
-        return False
-    if lines[4] != "- 模型：":
-        return False
-    if not lines[-2].startswith("- 可以自己合："):
-        return False
-    if not lines[-1].startswith("- matt 在新仓的默认答案："):
-        return False
-    return all(ln.startswith("  - ") and ": " in ln for ln in lines[5:-2])
+    return text.encode("utf-8") == render_here_md(harness, pstack, matt)
 
 
 def check_target_ownership(
@@ -542,7 +414,7 @@ def check_target_ownership(
         fb_ign = set(ignore_rel_paths or set())
         if fallback_here is not None:
             h_name, here_rel = fallback_here
-            if _is_jstack_generated_here_md(target / here_rel, h_name):
+            if receipt is None and _is_jstack_generated_here_md(target / here_rel, h_name):
                 fb_ign.add(here_rel)
         diffs = diff_trees(
             scan_tree_files(target, ignore_node_modules=ignore_node_modules, ignore_rel_paths=fb_ign),
@@ -688,12 +560,12 @@ def _check_custom_agent_ownership(
 
 
 # ---- Cursor ----
-def cursor_sync(repo_cfg: dict[str, Any], role_models: list[tuple[str, str]], matt_cfg: dict[str, Any], self_merge: list[str]) -> bool:
+def cursor_sync(repo_cfg: dict[str, Any]) -> bool:
     pdir = cursor_plugins_dir()
     receipts_dir = pdir / ".jstack-receipts"
     for leg in LEGACY_V5_PLUGINS:
         if (pdir / "local" / leg).exists() or (receipts_dir / f"{leg}.json").exists():
-            raise InstallError(f"检测到旧版 v5 Cursor 插件 {leg}，请先用旧版卸载后再安装 v6：{pdir / 'local' / leg}")
+            raise InstallError(f"检测到旧版 v5 Cursor 插件 {leg}，请先用旧版卸载后再安装新版：{pdir / 'local' / leg}")
 
     plans = []
     for p in ALL_PLUGINS:
@@ -733,15 +605,13 @@ def cursor_sync(repo_cfg: dict[str, Any], role_models: list[tuple[str, str]], ma
         "cursor",
         str(pstack_target.resolve(strict=False)),
         str(matt_target.resolve(strict=False)),
-        role_models, matt_cfg, self_merge,
     )
     expected_j_files = scan_tree_files(j_sdir)
     expected_j_files["skills/route/here.md"] = _here_file_entry(here_bytes)
-    rule_sha = sync_model_rule("cursor", role_models, j_receipt)
 
     if j_target.is_dir() and not diff_trees(scan_tree_files(j_target), expected_j_files):
-        if j_receipt is None or j_receipt.get("version") != j_ver or j_receipt.get("files") != expected_j_files or j_receipt.get("model_rule_sha256") != rule_sha:
-            write_receipt(j_rpath, {"harness": "cursor", "plugin": "jstack", "version": j_ver, "install_path": str(j_target), "files": expected_j_files, "model_rule_sha256": rule_sha})
+        if j_receipt is None or j_receipt.get("version") != j_ver or j_receipt.get("files") != expected_j_files or "model_rule_sha256" in j_receipt:
+            write_receipt(j_rpath, {"harness": "cursor", "plugin": "jstack", "version": j_ver, "install_path": str(j_target), "files": expected_j_files})
         print(f"✓ Cursor jstack 已是当前版本 {j_ver}（无变化）")
     else:
         base_only = scan_tree_files(j_sdir)
@@ -750,12 +620,13 @@ def cursor_sync(repo_cfg: dict[str, Any], role_models: list[tuple[str, str]], ma
             atomic_write_bytes(j_target / "skills/route/here.md", here_bytes, mode=0o644)
         else:
             replace_dir_atomic(j_sdir, j_target, extra_files={"skills/route/here.md": here_bytes})
-        write_receipt(j_rpath, {"harness": "cursor", "plugin": "jstack", "version": j_ver, "install_path": str(j_target), "files": expected_j_files, "model_rule_sha256": rule_sha})
+        write_receipt(j_rpath, {"harness": "cursor", "plugin": "jstack", "version": j_ver, "install_path": str(j_target), "files": expected_j_files})
         action = "已更新" if j_receipt is not None else "已安装"
         fresh_any = fresh_any or (j_receipt is None)
         print(f"✓ Cursor jstack {action}至 {j_target}（{j_ver}）")
 
     verify_here_paths_exist(j_target / "skills/route", "cursor", pstack_target, matt_target)
+    remove_legacy_rule(cursor_home_dir() / "rules/pstack-models.mdc", "cursor", j_receipt)
     return fresh_any
 
 
@@ -789,13 +660,13 @@ def cursor_uninstall() -> None:
             print(f"- Cursor 未安装 {p}，无需卸载")
         if rpath.exists():
             rpath.unlink()
-    remove_model_rule_if_owned("cursor", j_receipt)
+    remove_legacy_rule(cursor_home_dir() / "rules/pstack-models.mdc", "cursor", j_receipt)
     remove_if_empty(pdir / "local")
     remove_if_empty(receipts_dir)
 
 
 # ---- OpenCode 2 ----
-def opencode_sync(repo_cfg: dict[str, Any], role_models: list[tuple[str, str]], matt_cfg: dict[str, Any], self_merge: list[str]) -> bool:
+def opencode_sync(repo_cfg: dict[str, Any]) -> bool:
     verify_opencode_v2()
     oc_cfg = opencode_config_dir()
     if oc_cfg.is_symlink():
@@ -896,7 +767,6 @@ def opencode_sync(repo_cfg: dict[str, Any], role_models: list[tuple[str, str]], 
         "opencode",
         str(pstack_target.resolve(strict=False)),
         str(matt_target.resolve(strict=False)),
-        role_models, matt_cfg, self_merge,
     )
     expected_r_files = scan_tree_files(route_sdir)
     expected_r_files["here.md"] = _here_file_entry(here_bytes)
@@ -1005,9 +875,6 @@ def _check_generic_upstream_clean(upstream_base: Path, label_h: str) -> None:
 def generic_sync(
     dest_dir: Path,
     repo_cfg: dict[str, Any],
-    role_models: list[tuple[str, str]],
-    matt_cfg: dict[str, Any],
-    self_merge: list[str],
 ) -> bool:
     label_h = f"Generic ({dest_dir})"
     if dest_dir.is_symlink():
@@ -1044,7 +911,7 @@ def generic_sync(
         raise InstallError("；".join(errs_m))
 
     fresh_any = False
-    here_bytes = render_here_md("generic", "upstream/pstack", "upstream/matt", role_models, matt_cfg, self_merge)
+    here_bytes = render_here_md("generic", "upstream/pstack", "upstream/matt")
     expected_r_files = scan_tree_files(route_sdir)
     expected_r_files["here.md"] = _here_file_entry(here_bytes)
 
@@ -1182,14 +1049,14 @@ def pi_settings_has_pkg(agent_dir: Path, pkg_dir: Path) -> bool:
     return False
 
 
-def pi_sync(repo_cfg: dict[str, Any], role_models: list[tuple[str, str]], matt_cfg: dict[str, Any], self_merge: list[str]) -> bool:
+def pi_sync(repo_cfg: dict[str, Any]) -> bool:
     if not shutil.which("pi"):
         raise InstallError("需要 Pi CLI（pi）")
     agent_dir = pi_agent_dir()
     receipts_dir = agent_dir / "jstack/.receipts"
     for leg in LEGACY_V5_PLUGINS:
         if (agent_dir / "jstack" / leg).exists() or (receipts_dir / f"{leg}.json").exists():
-            raise InstallError(f"检测到旧版 v5 Pi 插件 {leg}，请先用旧版卸载后再安装 v6：{agent_dir / 'jstack' / leg}")
+            raise InstallError(f"检测到旧版 v5 Pi 插件 {leg}，请先用旧版卸载后再安装新版：{agent_dir / 'jstack' / leg}")
     pi_settings_packages(agent_dir)
 
     plans = []
@@ -1307,7 +1174,6 @@ def pi_sync(repo_cfg: dict[str, Any], role_models: list[tuple[str, str]], matt_c
                 "pi",
                 str(pstack_pkg.resolve(strict=False)),
                 str(matt_pkg.resolve(strict=False)),
-                role_models, matt_cfg, self_merge,
             )
             expected_j_files = scan_tree_files(j_sdir)
             expected_j_files["skills/route/here.md"] = _here_file_entry(here_bytes)
@@ -1538,7 +1404,7 @@ def claude_targets_for_plugin(cfg_dir: Path, plugin: str, existing: dict[str, An
     return out
 
 
-def claude_sync(repo_cfg: dict[str, Any], role_models: list[tuple[str, str]], matt_cfg: dict[str, Any], self_merge: list[str]) -> bool:
+def claude_sync(repo_cfg: dict[str, Any]) -> bool:
     if not shutil.which("claude"):
         raise InstallError("需要 Claude Code CLI（claude）")
     cfg_dir = claude_config_dir()
@@ -1552,7 +1418,7 @@ def claude_sync(repo_cfg: dict[str, Any], role_models: list[tuple[str, str]], ma
 
     for leg in LEGACY_V5_PLUGINS:
         if f"{leg}@{MARKETPLACE}" in by_id or (receipts_dir / f"{leg}.json").exists():
-            raise InstallError(f"检测到旧版 v5 Claude Code 插件 {leg}@{MARKETPLACE}，请先用旧版卸载后再安装 v6")
+            raise InstallError(f"检测到旧版 v5 Claude Code 插件 {leg}@{MARKETPLACE}，请先用旧版卸载后再安装新版")
 
     plans = []
     for p in ALL_PLUGINS:
@@ -1654,11 +1520,9 @@ def claude_sync(repo_cfg: dict[str, Any], role_models: list[tuple[str, str]], ma
         "claude-code",
         str(installed_paths["pstack"].resolve(strict=False)),
         str(installed_paths["matt"].resolve(strict=False)),
-        role_models, matt_cfg, self_merge,
     )
     expected_j_files = scan_tree_files(j_sdir)
     expected_j_files["skills/route/here.md"] = _here_file_entry(here_bytes)
-    rule_sha = sync_model_rule("claude-code", role_models, j_receipt)
 
     j_disabled = claude_is_disabled(cfg_dir, j_pid)
     j_ep = Path(j_existing["installPath"]) if (j_existing and j_existing.get("installPath")) else None
@@ -1671,15 +1535,15 @@ def claude_sync(repo_cfg: dict[str, Any], role_models: list[tuple[str, str]], ma
         and j_single_ok and not diff_trees(scan_tree_files(j_ep), expected_j_files)
         and mp_here.is_file() and mp_here.read_bytes() == here_bytes
     ):
-        if j_receipt is None or j_receipt.get("version") != j_ver or j_receipt.get("files") != expected_j_files or j_receipt.get("model_rule_sha256") != rule_sha:
-            write_receipt(j_rpath, {"harness": "claude-code", "plugin": "jstack", "version": j_ver, "install_path": str(j_ep), "files": expected_j_files, "model_rule_sha256": rule_sha})
+        if j_receipt is None or j_receipt.get("version") != j_ver or j_receipt.get("files") != expected_j_files or "model_rule_sha256" in j_receipt:
+            write_receipt(j_rpath, {"harness": "claude-code", "plugin": "jstack", "version": j_ver, "install_path": str(j_ep), "files": expected_j_files})
         j_ip = j_ep
         print(f"✓ Claude Code jstack 已是当前版本 {j_ver}（无变化）")
     elif j_existing and j_existing.get("version") == j_ver and not j_disabled and j_single_ok and not diff_trees(scan_tree_files(j_ep, ignore_rel_paths={"skills/route/here.md"}), scan_tree_files(j_sdir)):
         atomic_write_bytes(j_ep / "skills/route/here.md", here_bytes, mode=0o644)
         if (mp_root / "jstack/skills/route").is_dir():
             atomic_write_bytes(mp_here, here_bytes, mode=0o644)
-        write_receipt(j_rpath, {"harness": "claude-code", "plugin": "jstack", "version": j_ver, "install_path": str(j_ep), "files": expected_j_files, "model_rule_sha256": rule_sha})
+        write_receipt(j_rpath, {"harness": "claude-code", "plugin": "jstack", "version": j_ver, "install_path": str(j_ep), "files": expected_j_files})
         j_ip = j_ep
         print(f"✓ Claude Code jstack 已更新（{j_ver}）")
     else:
@@ -1705,12 +1569,13 @@ def claude_sync(repo_cfg: dict[str, Any], role_models: list[tuple[str, str]], ma
         j_ip = Path(j_after["installPath"])
         atomic_write_bytes(j_ip / "skills/route/here.md", here_bytes, mode=0o644)
         files = scan_tree_files(j_ip)
-        write_receipt(j_rpath, {"harness": "claude-code", "plugin": "jstack", "version": j_ver, "install_path": str(j_ip), "files": files, "model_rule_sha256": rule_sha})
+        write_receipt(j_rpath, {"harness": "claude-code", "plugin": "jstack", "version": j_ver, "install_path": str(j_ip), "files": files})
         action = "已更新" if j_receipt is not None else "已安装"
         fresh_any = fresh_any or (j_receipt is None)
         print(f"✓ Claude Code jstack {action}（{j_ver}）")
 
     verify_here_paths_exist(j_ip / "skills/route", "claude-code", installed_paths["pstack"], installed_paths["matt"])
+    remove_legacy_rule(cfg_dir / "rules/pstack-models.md", "claude-code", j_receipt)
     return fresh_any
 
 
@@ -1770,7 +1635,7 @@ def claude_uninstall() -> None:
         run_cli(["claude", "plugin", "marketplace", "remove", MARKETPLACE], env_extra=env_extra, check_ok=False)
         if mp_stage.is_dir() and not mp_stage.is_symlink():
             shutil.rmtree(mp_stage, ignore_errors=True)
-    remove_model_rule_if_owned("claude-code", j_receipt)
+    remove_legacy_rule(cfg_dir / "rules/pstack-models.md", "claude-code", j_receipt)
     remove_if_empty(receipts_dir)
 
 
@@ -1843,7 +1708,7 @@ def _omp_runtime_link_ok(pdir: Path, plugin: str, expected_ip: Path) -> bool:
     return True
 
 
-def omp_sync(repo_cfg: dict[str, Any], role_models: list[tuple[str, str]], matt_cfg: dict[str, Any], self_merge: list[str]) -> bool:
+def omp_sync(repo_cfg: dict[str, Any]) -> bool:
     if not shutil.which("omp"):
         raise InstallError("需要 OMP CLI（omp）")
     pdir = omp_plugins_dir()
@@ -1855,7 +1720,7 @@ def omp_sync(repo_cfg: dict[str, Any], role_models: list[tuple[str, str]], matt_
 
     for leg in LEGACY_V5_PLUGINS:
         if f"{leg}@{MARKETPLACE}" in by_id or (receipts_dir / f"{leg}.json").exists():
-            raise InstallError(f"检测到旧版 v5 OMP 插件 {leg}@{MARKETPLACE}，请先用旧版卸载后再安装 v6")
+            raise InstallError(f"检测到旧版 v5 OMP 插件 {leg}@{MARKETPLACE}，请先用旧版卸载后再安装新版")
 
     plans = []
     for p in ALL_PLUGINS:
@@ -1947,7 +1812,6 @@ def omp_sync(repo_cfg: dict[str, Any], role_models: list[tuple[str, str]], matt_
         "omp",
         str(installed_paths["pstack"].resolve(strict=False)),
         str(installed_paths["matt"].resolve(strict=False)),
-        role_models, matt_cfg, self_merge,
     )
     expected_j_files = scan_tree_files(j_sdir)
     expected_j_files["skills/route/here.md"] = _here_file_entry(here_bytes)
@@ -2214,7 +2078,7 @@ def codex_cache_dirs(codex_home: Path, plugin: str) -> list[Path]:
     return sorted(p for p in base.iterdir() if p.exists() or p.is_symlink())
 
 
-def codex_sync(repo_cfg: dict[str, Any], role_models: list[tuple[str, str]], matt_cfg: dict[str, Any], self_merge: list[str]) -> bool:
+def codex_sync(repo_cfg: dict[str, Any]) -> bool:
     if not shutil.which("codex"):
         raise InstallError("需要 Codex CLI（codex）")
     codex_home = codex_home_dir()
@@ -2227,7 +2091,7 @@ def codex_sync(repo_cfg: dict[str, Any], role_models: list[tuple[str, str]], mat
 
     for leg in LEGACY_V5_PLUGINS:
         if f"{leg}@{MARKETPLACE}" in installed or (receipts_dir / f"{leg}.json").exists():
-            raise InstallError(f"检测到旧版 v5 Codex 插件 {leg}@{MARKETPLACE}，请先用旧版卸载后再安装 v6")
+            raise InstallError(f"检测到旧版 v5 Codex 插件 {leg}@{MARKETPLACE}，请先用旧版卸载后再安装新版")
 
     plans = []
     for p in ALL_PLUGINS:
@@ -2315,7 +2179,6 @@ def codex_sync(repo_cfg: dict[str, Any], role_models: list[tuple[str, str]], mat
         "codex",
         str(installed_paths["pstack"].resolve(strict=False)),
         str(installed_paths["matt"].resolve(strict=False)),
-        role_models, matt_cfg, self_merge,
     )
     expected_j_files = scan_tree_files(j_sdir)
     expected_j_files["skills/route/here.md"] = _here_file_entry(here_bytes)
@@ -2452,13 +2315,12 @@ def codex_uninstall() -> None:
 
 
 # ---- Multi-Harness Update Preflight & Transactional Rollback ----
-def preflight_harness_for_update(harness: str, repo_cfg: dict[str, Any], user_cfg: dict[str, Any]) -> None:
+def preflight_harness_for_update(harness: str, user_cfg: dict[str, Any]) -> None:
     if harness not in SUPPORTED_HARNESSES:
         raise InstallError(f"config.json 中包含未知宿主：{harness}")
     h_cfg = (user_cfg.get("harnesses") or {}).get(harness)
     if not isinstance(h_cfg, dict):
         raise InstallError(f"config.json 中 harnesses.{harness} 必须是 JSON 对象")
-    compute_role_models(repo_cfg, h_cfg)
 
     def _opt_sdir(h_name: str, p_name: str) -> Path | None:
         sd = dist_plugin_dir(h_name, p_name)
@@ -2469,7 +2331,7 @@ def preflight_harness_for_update(harness: str, repo_cfg: dict[str, Any], user_cf
         rdir = pdir / ".jstack-receipts"
         for leg in LEGACY_V5_PLUGINS:
             if (pdir / "local" / leg).exists() or (rdir / f"{leg}.json").exists():
-                raise InstallError(f"检测到旧版 v5 Cursor 插件 {leg}，请先用旧版卸载后再安装 v6：{pdir / 'local' / leg}")
+                raise InstallError(f"检测到旧版 v5 Cursor 插件 {leg}，请先用旧版卸载后再安装新版：{pdir / 'local' / leg}")
         for p in ALL_PLUGINS:
             ok, errs = check_target_ownership(
                 pdir / "local" / p, load_receipt(rdir / f"{p}.json"),
@@ -2532,7 +2394,7 @@ def preflight_harness_for_update(harness: str, repo_cfg: dict[str, Any], user_cf
         rdir = agent_dir / "jstack/.receipts"
         for leg in LEGACY_V5_PLUGINS:
             if (agent_dir / "jstack" / leg).exists() or (rdir / f"{leg}.json").exists():
-                raise InstallError(f"检测到旧版 v5 Pi 插件 {leg}，请先用旧版卸载后再安装 v6：{agent_dir / 'jstack' / leg}")
+                raise InstallError(f"检测到旧版 v5 Pi 插件 {leg}，请先用旧版卸载后再安装新版：{agent_dir / 'jstack' / leg}")
         pi_settings_packages(agent_dir)
         for p in ALL_PLUGINS:
             rec = load_receipt(rdir / f"{p}.json")
@@ -2561,7 +2423,7 @@ def preflight_harness_for_update(harness: str, repo_cfg: dict[str, Any], user_cf
         by_id = {e["id"]: e for e in entries}
         for leg in LEGACY_V5_PLUGINS:
             if f"{leg}@{MARKETPLACE}" in by_id or (rdir / f"{leg}.json").exists():
-                raise InstallError(f"检测到旧版 v5 Claude Code 插件 {leg}@{MARKETPLACE}，请先用旧版卸载后再安装 v6")
+                raise InstallError(f"检测到旧版 v5 Claude Code 插件 {leg}@{MARKETPLACE}，请先用旧版卸载后再安装新版")
         for p in ALL_PLUGINS:
             pid = f"{p}@{MARKETPLACE}"
             conflicts = [
@@ -2590,7 +2452,7 @@ def preflight_harness_for_update(harness: str, repo_cfg: dict[str, Any], user_cf
         by_id = omp_user_entries({"OMP_PLUGINS_DIR": str(pdir)})
         for leg in LEGACY_V5_PLUGINS:
             if f"{leg}@{MARKETPLACE}" in by_id or (rdir / f"{leg}.json").exists():
-                raise InstallError(f"检测到旧版 v5 OMP 插件 {leg}@{MARKETPLACE}，请先用旧版卸载后再安装 v6")
+                raise InstallError(f"检测到旧版 v5 OMP 插件 {leg}@{MARKETPLACE}，请先用旧版卸载后再安装新版")
         for p in ALL_PLUGINS:
             _omp_is_disabled(pdir, p)
             ex = by_id.get(f"{p}@{MARKETPLACE}")
@@ -2622,7 +2484,7 @@ def preflight_harness_for_update(harness: str, repo_cfg: dict[str, Any], user_cf
             installed = {}
         for leg in LEGACY_V5_PLUGINS:
             if f"{leg}@{MARKETPLACE}" in installed or (rdir / f"{leg}.json").exists():
-                raise InstallError(f"检测到旧版 v5 Codex 插件 {leg}@{MARKETPLACE}，请先用旧版卸载后再安装 v6")
+                raise InstallError(f"检测到旧版 v5 Codex 插件 {leg}@{MARKETPLACE}，请先用旧版卸载后再安装新版")
         for p in ALL_PLUGINS:
             rec = load_receipt(rdir / f"{p}.json")
             fb_here = ("codex", "skills/route/here.md") if p == "jstack" else None
@@ -2699,12 +2561,17 @@ def _snapshot_harness_for_tx(harness: str, user_cfg: dict[str, Any], h_slot: Pat
         info["slot"] = f"item-{idx}"
         items.append(info)
 
+    def snapshot_legacy_rule(target: Path, receipt_path: Path) -> None:
+        # A downgrade to an older release can also create a previously absent rule.
+        if (not target.exists() and not target.is_symlink()) or legacy_rule_owned(target, harness, load_receipt(receipt_path)):
+            add(target)
+
     if harness == "cursor":
         pdir = cursor_plugins_dir()
         for p in ALL_PLUGINS:
             add(pdir / "local" / p)
         add(pdir / ".jstack-receipts")
-        add(cursor_home_dir() / "rules/pstack-models.mdc")
+        snapshot_legacy_rule(cursor_home_dir() / "rules/pstack-models.mdc", pdir / ".jstack-receipts/jstack.json")
     elif harness == "opencode":
         oc_cfg = opencode_config_dir()
         add(oc_cfg / "jstack")
@@ -2739,7 +2606,7 @@ def _snapshot_harness_for_tx(harness: str, user_cfg: dict[str, Any], h_slot: Pat
         add(cfg_dir / "plugins/.jstack-marketplace")
         add(cfg_dir / "plugins/.jstack-receipts")
         add(cfg_dir / "settings.json")
-        add(cfg_dir / "rules/pstack-models.md")
+        snapshot_legacy_rule(cfg_dir / "rules/pstack-models.md", cfg_dir / "plugins" / ".jstack-receipts/jstack.json")
     elif harness == "omp":
         pdir = omp_plugins_dir()
         extra["omp_pdir"] = str(pdir)
@@ -2846,13 +2713,12 @@ def prepare_update_transaction(tx_dir: Path) -> list[str]:
     had_dist = (ROOT / "dist").exists()
     if harnesses:
         try:
-            repo_cfg = load_jstack_json(ROOT)
             if not is_dist_fresh_and_intact(ROOT):
                 build_dist(ROOT)
         except CoreError as exc:
             raise InstallError(str(exc)) from exc
         for h in harnesses:
-            preflight_harness_for_update(h, repo_cfg, user_cfg)
+            preflight_harness_for_update(h, user_cfg)
 
     tx_dir.mkdir(parents=True, exist_ok=True)
     manifest: dict[str, Any] = {"harnesses": harnesses, "had_dist": had_dist, "snapshots": {}}
@@ -2919,25 +2785,22 @@ def sync_harness(harness: str, repo_cfg: dict[str, Any], user_cfg: dict[str, Any
     h_cfg = (user_cfg.get("harnesses") or {}).get(harness)
     if not isinstance(h_cfg, dict):
         raise InstallError(f"config.json 中 harnesses.{harness} 必须是 JSON 对象")
-    role_models = compute_role_models(repo_cfg, h_cfg)
-    matt_cfg = user_cfg.get("matt") or {"tracker": "github", "domain_docs": "single"}
-    self_merge = list(user_cfg.get("self_merge") or [])
 
     if harness == "cursor":
-        return cursor_sync(repo_cfg, role_models, matt_cfg, self_merge)
+        return cursor_sync(repo_cfg)
     if harness == "pi":
-        return pi_sync(repo_cfg, role_models, matt_cfg, self_merge)
+        return pi_sync(repo_cfg)
     if harness == "claude-code":
-        return claude_sync(repo_cfg, role_models, matt_cfg, self_merge)
+        return claude_sync(repo_cfg)
     if harness == "omp":
-        return omp_sync(repo_cfg, role_models, matt_cfg, self_merge)
+        return omp_sync(repo_cfg)
     if harness == "codex":
-        return codex_sync(repo_cfg, role_models, matt_cfg, self_merge)
+        return codex_sync(repo_cfg)
     if harness == "opencode":
-        return opencode_sync(repo_cfg, role_models, matt_cfg, self_merge)
+        return opencode_sync(repo_cfg)
     if harness == "generic":
         ddir = resolve_generic_dest(dest_override, user_cfg)
-        return generic_sync(ddir, repo_cfg, role_models, matt_cfg, self_merge)
+        return generic_sync(ddir, repo_cfg)
     raise InstallError(f"不支持的宿主：{harness}")
 
 
@@ -3061,7 +2924,7 @@ def main(argv: list[str] | None = None) -> int:
                 repo_cfg = ensure_dist_ready()
                 harnesses = list(harnesses_map.keys())
                 for h in harnesses:
-                    preflight_harness_for_update(h, repo_cfg, user_cfg)
+                    preflight_harness_for_update(h, user_cfg)
                 touched: list[str] = []
                 for h in harnesses:
                     touched.append(h)

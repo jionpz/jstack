@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# JStack v6 — 把 pstack 和 matt 串成一套工作流，统一配置、多宿主安装与效果统计工具。
+# JStack v7 — pstack 与 matt 的技能索引和多宿主安装工具。
 #   ./jstack install --harness <claude-code|codex|pi|omp|cursor|opencode|generic> [--dest <目录>]
 #   ./jstack update [版本]
 #   ./jstack uninstall --harness <claude-code|codex|pi|omp|cursor|opencode|generic> [--dest <目录>]
@@ -8,7 +8,6 @@
 #   ./jstack check [--smoke]
 #   ./jstack smoke [claude-code|codex|pi|omp|cursor|opencode|generic|all]
 #   ./jstack doctor [--harness <名>] [--dest <目录>] [--json]
-#   ./jstack stats [--weeks N]
 set -euo pipefail
 export PYTHONDONTWRITEBYTECODE=1
 
@@ -209,7 +208,6 @@ install) shift; exec python3 -sEB "${ROOT}/scripts/personal-install.py" install 
 update) shift; cmd_update "$@" ;;
 uninstall) shift; exec python3 -sEB "${ROOT}/scripts/personal-install.py" uninstall "$@" ;;
 doctor) shift; exec python3 -sEB "${ROOT}/scripts/doctor.py" "$@" ;;
-stats) shift; exec python3 -sEB "${ROOT}/scripts/stats.py" "$@" ;;
 upgrade) shift; exec python3 -sEB "${ROOT}/scripts/jstack_core.py" upgrade "$@" ;;
 build) shift; exec python3 -sEB "${ROOT}/scripts/jstack_core.py" build "$@" ;;
 check) shift; cmd_check "$@" ;;

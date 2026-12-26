@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# macOS 系统 /bin/bash (Bash 3.2) 兼容性回归：覆盖 jstack v6 入口、安装/更新/卸载、stats 与 doctor。
+# macOS 系统 /bin/bash (Bash 3.2) 兼容性回归：覆盖 jstack v7 入口、安装/更新/卸载 与 doctor。
 set -eu
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd -P)
@@ -44,16 +44,8 @@ export PATH="${T}/bin:${PATH}"
 "${ROOT}/jstack" install --harness generic --dest "${T}/exported" >/dev/null
 "${ROOT}/jstack" update >/dev/null
 "${ROOT}/jstack" doctor >/dev/null
-mkdir -p "${T}/sample-repo"
-git -C "${T}/sample-repo" -c init.defaultBranch=main init -q
-git -C "${T}/sample-repo" config user.name Compat
-git -C "${T}/sample-repo" config user.email compat@example.com
-printf 'x = 1\n' >"${T}/sample-repo/app.py"
-git -C "${T}/sample-repo" add app.py
-git -C "${T}/sample-repo" commit -qm "feat: init sample"
-(cd "${T}/sample-repo" && PATH="/usr/bin:/bin" "${ROOT}/jstack" stats --weeks 2) | grep -q '返工率'
 "${ROOT}/jstack" uninstall --harness cursor >/dev/null
 "${ROOT}/jstack" uninstall --harness opencode >/dev/null
 "${ROOT}/jstack" uninstall --harness generic >/dev/null
 "${ROOT}/jstack" doctor --harness cursor | grep -q '未安装'
-printf '✓ bash32-compat: jstack v6 CLI, doctor, stats, update, and cursor/opencode/generic lifecycle pass on %s\n' "${BASH_VERSION:-bash}"
+printf '✓ bash32-compat: jstack v7 CLI, doctor, update, and cursor/opencode/generic lifecycle pass on %s\n' "${BASH_VERSION:-bash}"

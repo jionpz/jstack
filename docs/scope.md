@@ -1,0 +1,57 @@
+# jstack v7 的职责边界与 v6 迁移
+
+## 为什么复核会叠加
+
+核对基线为 jstack v6.0.3（`f046bce`），锁定 pstack 0.15.51 和 matt 1.3.2。
+
+[旧版 route 第 4 节](https://github.com/jionpz/jstack/blob/v6.0.3/skills/route/SKILL.md#L84-L129) 在项目未指定规则时，要求一般改动由一个新会话复核，特定高风险改动由两个独立会话复核。即使上游已完成验证，jstack 还会在交付前另派复核会话。修复复核发现的问题后，它又要求新会话重新验证。
+
+[pstack 的 poteto-mode](../upstream/pstack/skills/poteto-mode/SKILL.md) 自己有执行代理、重试和验证规则。[interrogate](../upstream/pstack/skills/interrogate/SKILL.md) 也可以派多名评审。执行任务的代理、上游评审和旧版 jstack 强加的复核是三种不同来源。本次只消除第三种。仅靠规则无法推算每个 PR 的调用次数或节省比例。
+
+## 除复核外，哪些地方改变了上游行为
+
+| v6.0.3 的位置 | 原来的影响 | 清理结果 |
+|---|---|---|
+| [route 第 2 节](https://github.com/jionpz/jstack/blob/v6.0.3/skills/route/SKILL.md#L18-L61) | 定义阶段和完成条件，直接选剧本，冲突时要求本地规则优先，还改写了原则汇报、注释处理和 matt 初始化流程 | 路由只从当前需求定位到上游技能，不自动进入下一阶段 |
+| [安装器](https://github.com/jionpz/jstack/blob/v6.0.3/scripts/personal-install.py#L257-L387) | 将 9 个角色映射到本地档位，未填也会生成默认值，改变上游模型和评审面板人数 | 新安装不写全局模型规则，`here.md` 只记录宿主和路径 |
+| [OpenCode 对照表](https://github.com/jionpz/jstack/blob/v6.0.3/skills/route/harness/opencode.md#L35-L49) | 将生成的配置文字视作用户指定模型，重定向上游配置步骤 | 移除代替用户作出的选择，保留工具支持的参数格式 |
+| [route 第 3 节](https://github.com/jionpz/jstack/blob/v6.0.3/skills/route/SKILL.md#L63-L83) 和[第 5、6 节](https://github.com/jionpz/jstack/blob/v6.0.3/skills/route/SKILL.md#L130-L159) | 强制提问模板、打标签和归档，定义合并名单、关单及工作树清理 | 索引不发起这些操作，不给予合并权限 |
+| [stats](https://github.com/jionpz/jstack/blob/v6.0.3/scripts/stats.py) | 统计业务仓返工、PR 复核和工单响应，部分指标依赖旧模板 | 移除独立统计命令与对应的维护要求 |
+
+## 谁决定什么
+
+| 环节 | jstack 的工作 | 决策归属 |
+|---|---|---|
+| 分发 | 锁定版本和选集，构建、安装、诊断、更新、回滚、卸载 | 上游维护技能正文，用户选择宿主 |
+| 入口 | 按需求找到一个技能，提供真实路径和宿主工具映射 | 用户选择任务，技能选择剧本、步骤和完成条件 |
+| 模型 | 适配宿主支持的参数和代理文件头 | [setup-pstack](../upstream/pstack/skills/setup-pstack/SKILL.md)、用户和宿主决定模型与预算。面板人数随上游设置变化 |
+| 项目初始化 | 提供 [matt setup](../upstream/matt/skills/engineering/setup-matt-pocock-skills/SKILL.md) 入口 | matt 按项目现状和用户选择配置任务系统、术语和文档位置 |
+| 验证与交付 | 提供相关技能入口，不增加评审轮次或 PR 字段 | 上游提供方法，项目和 CI 定门禁，用户与宿主决定权限 |
+
+团队需要的验收或交付流程应在项目内维护。例如，只需本地修改时，可以在任务中明确这一范围。上游的[开 PR 剧本](../upstream/pstack/skills/poteto-mode/playbooks/opening-a-pr.md) 包含对外操作，索引本身不授权这些动作。
+
+## 已安装用户迁移
+
+1. 在 v6 的 jstack 仓库中运行 `./jstack update v7.0.0` 更新已登记的宿主。用 `./jstack doctor` 检查安装。需要回退时运行 `./jstack update v6.0.3`。旧 `config.json` 中的 `self_merge`、`matt` 和模型档位会保留，但不再参与安装、诊断或授权。回退到旧版会恢复旧版对这些字段的解释。
+2. 更新或卸载时，只有安装回执、管理标记和 SHA-256 均匹配的旧版 Claude Code、Cursor 模型规则才会被清理。用户自建、手改、符号链接和无法确认归属的文件会保留。需要指定模型时，使用上游和宿主支持的配置方式。没有自定义规则时，上游可能采用不同的模型和面板人数。
+3. 如曾手动添加“所有任务先读 route”或“按 route 第 4 节复核”等全局或项目指令，请移除过期引用，将需要保留的团队规定写回项目。安装器不会编辑这些文件。新开会话以免继续使用已加载的旧指令。
+4. 如有调用 `jstack stats` 的脚本，需要同步调整。历史 PR、工单和标签不受影响。
+
+## 如何核对
+
+在 jstack 根目录执行以下命令。它使用临时配置和导出目录，不会登记到个人配置。
+
+```bash
+(
+set -e
+dest=$(mktemp -d)
+export JSTACK_CONFIG="$dest/config.json"
+./jstack install --harness generic --dest "$dest/export"
+./jstack doctor --harness generic
+cat "$dest/export/route/here.md"
+cat "$dest/export/route/SKILL.md"
+./jstack uninstall --harness generic
+)
+```
+
+`here.md` 应只有宿主、对照表和两个路径。修 bug 的入口应为 `poteto-mode/SKILL.md`。如果需要核对安装和迁移的实测范围，见[宿主说明](harness.md)。

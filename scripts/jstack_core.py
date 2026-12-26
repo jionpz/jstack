@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""JStack v6 core: build (route table + dist/), upgrade (with script/external-op audit), and 9 check gates."""
+"""JStack v7 core: build (route table + dist/), upgrade (with script/external-op audit), and 9 check gates."""
 from __future__ import annotations
 
 import difflib
@@ -17,7 +17,7 @@ from typing import Any
 from urllib.parse import unquote
 
 ROOT = Path(os.environ["JSTACK_ROOT"]).resolve() if os.environ.get("JSTACK_ROOT") else Path(__file__).resolve().parent.parent
-JSTACK_VERSION = "6.0.3"
+JSTACK_VERSION = "7.0.0"
 DIST_HARNESSES = ("claude-code", "codex", "omp", "pi", "cursor", "opencode")
 ADAPTER_HARNESSES = ("claude-code", "codex", "pi", "omp", "cursor", "opencode", "generic")
 ADAPTER_CHECK_EXEMPT = {"claude-code.md", "cursor.md", "generic.md"}
@@ -101,24 +101,30 @@ def tree_hash(dir_path: Path) -> str:
     return hashlib.sha256(b"".join(lines)).hexdigest()
 
 
-def render_workflow_table(workflow: list[dict[str, Any]]) -> str:
-    rows = [
-        "| 阶段 | 什么时候 | 读这个，照着做 | 做完的标志 |",
-        "|---|---|---|---|",
-    ]
-    for item in workflow:
-        uses = item.get("use") or []
-        if not uses:
-            use_cell = "不用读，直接做"
-        else:
-            parts = []
-            for u in uses:
-                if ":" not in u:
-                    raise CoreError(f"workflow.use 格式错误（应为 <source>:<path>）：{u}")
-                src, rel = u.split(":", 1)
-                parts.append(f"`<{src}>/{rel}`")
-            use_cell = "、".join(parts)
-        rows.append(f"| {item['stage']} | {item['when']} | {use_cell} | {item['done']} |")
+def workflow_entries(cfg: dict[str, Any]) -> list[tuple[str, str, str]]:
+    """One task points to one upstream skill. Its internal steps belong to that skill."""
+    workflow = cfg.get("workflow")
+    if not isinstance(workflow, list) or not workflow:
+        raise CoreError("workflow 必须是非空数组")
+    entries = []
+    for idx, row in enumerate(workflow, 1):
+        if not isinstance(row, dict) or set(row) != {"when", "use"}:
+            raise CoreError(f"workflow 第 {idx} 行只能包含 when 和 use")
+        task, uses = row["when"], row["use"]
+        if not isinstance(task, str) or not task.strip() or "|" in task or task.splitlines() != [task]:
+            raise CoreError(f"workflow 第 {idx} 行的 when 应为单行任务描述")
+        if not isinstance(uses, list) or len(uses) != 1 or not isinstance(uses[0], str):
+            raise CoreError(f"workflow 第 {idx} 行需要一个技能入口")
+        source, _, path = uses[0].partition(":")
+        if source not in ("pstack", "matt") or not re.fullmatch(r"skills/(?:[\w-]+/)+SKILL\.md", path):
+            raise CoreError(f"workflow 第 {idx} 行应指向上游 SKILL.md：{uses[0]}")
+        entries.append((task, source, path))
+    return entries
+
+
+def render_workflow_table(entries: list[tuple[str, str, str]]) -> str:
+    rows = ["| 需要什么 | 上游入口 |", "|---|---|"]
+    rows.extend(f"| {task} | `<{source}>/{path}` |" for task, source, path in entries)
     return "\n".join(rows)
 
 
@@ -137,7 +143,7 @@ def sync_route_workflow_table(root: Path = ROOT) -> bool:
     current = extract_route_workflow_table(raw)
     if current is None:
         raise CoreError(f"{route_path} 缺少 workflow 标记块")
-    wanted = render_workflow_table(cfg.get("workflow") or [])
+    wanted = render_workflow_table(workflow_entries(cfg))
     if current == wanted:
         return False
     replacement = f"{WORKFLOW_START}\n{wanted}\n{WORKFLOW_END}"
@@ -290,7 +296,7 @@ def _claude_manifest_jstack(version: str) -> dict[str, Any]:
     return {
         "name": "jstack",
         "version": version,
-        "description": "把 pstack 和 matt 串成一套工作流：明确何时调用哪个技能、何时先问人、如何复核以及止步于 PR-ready。",
+        "description": "按任务查找 pstack 和 matt 的技能入口与宿主对照表。",
         "author": {"name": "jionpz"},
         "license": "MIT",
         "keywords": ["jstack", "route", "workflow", "pstack", "matt"],
@@ -325,7 +331,7 @@ def _marketplace_manifest() -> dict[str, Any]:
         "name": "jstack",
         "owner": {"name": "jionpz"},
         "metadata": {
-            "description": "pstack、matt 与 jstack 工作流入口（route）本地插件集。"
+            "description": "pstack、matt 与 jstack 技能索引（route）本地插件集。"
         },
         "plugins": [
             {
@@ -349,7 +355,7 @@ def _marketplace_manifest() -> dict[str, Any]:
             {
                 "name": "jstack",
                 "source": "./jstack",
-                "description": "把 pstack 和 matt 串成一套工作流的 route 入口技能与交付规则。",
+                "description": "pstack 和 matt 的技能索引与宿主对照表。",
                 "author": {"name": "jionpz"},
                 "license": "MIT",
                 "keywords": ["jstack", "route", "workflow"],
@@ -584,38 +590,12 @@ def build_dist(root: Path = ROOT, dist_root: Path | None = None) -> Path:
 def cmd_build(root: Path = ROOT) -> int:
     changed = sync_route_workflow_table(root)
     dist_dir = build_dist(root)
-    note = "（已更新 skills/route/SKILL.md 工作流表）" if changed else "（skills/route/SKILL.md 工作流表已是最新）"
+    note = "（已更新 skills/route/SKILL.md 技能索引）" if changed else "（skills/route/SKILL.md 技能索引已是最新）"
     print(f"✓ 已生成 {dist_dir.relative_to(root)} {note}")
     return 0
 
 
 # ---- Parsing helpers for check & upgrade ----
-def extract_setup_pstack_roles(setup_skill_md: str) -> list[str]:
-    blocks = re.findall(r"```[^\n]*\n(.*?)\n```", setup_skill_md, re.S)
-    if not blocks:
-        return []
-    shape = blocks[-1]
-    fm_skipped = False
-    lines = shape.splitlines()
-    start = 0
-    if lines and lines[0].strip() == "---":
-        for idx in range(1, len(lines)):
-            if lines[idx].strip() == "---":
-                start = idx + 1
-                fm_skipped = True
-                break
-    roles: list[str] = []
-    for ln in lines[start if fm_skipped else 0:]:
-        s = ln.strip()
-        if not s or s.startswith("#") or ":" not in s:
-            continue
-        role = s.split(":", 1)[0].strip()
-        if role in ("description", "alwaysApply"):
-            continue
-        roles.append(role)
-    return roles
-
-
 def _toggle_fence(line: str, in_fence: tuple[str, int] | None) -> tuple[tuple[str, int] | None, bool]:
     mf = FENCE_RE.match(line)
     if not mf:
@@ -779,7 +759,7 @@ def cmd_check(root: Path = ROOT) -> int:
         if not want_tree or actual_tree != want_tree:
             tree_errs.append(f"upstream/{name} 内容与 jstack.json 的 tree 不一致（期望 {want_tree[:12] or '空'}，实际 {actual_tree[:12]}）：可能被手改过")
     if (root / "patches").exists():
-        tree_errs.append("仓库内仍存在 patches/ 目录（v6 禁止补丁）")
+        tree_errs.append("仓库内仍存在 patches/ 目录（禁止补丁）")
     if tree_errs:
         fail("检查 1（upstream 完整性与零补丁）未通过：", tree_errs)
     else:
@@ -828,34 +808,32 @@ def cmd_check(root: Path = ROOT) -> int:
 
     # 3. workflow referenced files exist
     wf_errs: list[str] = []
-    workflow = cfg.get("workflow") or []
-    for idx, row in enumerate(workflow, 1):
-        for u in row.get("use") or []:
-            if ":" not in u:
-                wf_errs.append(f"workflow 第 {idx} 行格式无效：{u}")
-                continue
-            src, rel = u.split(":", 1)
-            target = root / "upstream" / src / rel
-            if src not in ("pstack", "matt") or not target.is_file():
-                wf_errs.append(f"workflow 第 {idx} 行（{row.get('when', '')}）指向的文件不存在：{u}")
+    try:
+        workflow = workflow_entries(cfg)
+    except CoreError as exc:
+        fail("检查 3（技能索引格式）未通过：", [str(exc)])
+        return rc
+    for idx, (task, src, rel) in enumerate(workflow, 1):
+        if not (root / "upstream" / src / rel).is_file():
+            wf_errs.append(f"workflow 第 {idx} 行（{task}）指向的文件不存在：{src}:{rel}")
     if wf_errs:
         fail("检查 3（workflow 引用文件存在性）未通过：", wf_errs)
     else:
-        ok("检查 3：workflow 引用的全部上游方法文件均存在")
+        ok("检查 3：workflow 引用的全部上游技能入口均存在")
 
     # 4. route workflow table matches jstack.json
     route_path = root / "skills/route/SKILL.md"
     if not route_path.is_file():
-        fail("检查 4（route 工作流表同步）未通过：", ["缺少 skills/route/SKILL.md"])
+        fail("检查 4（route 技能索引同步）未通过：", ["缺少 skills/route/SKILL.md"])
         route_text = ""
     else:
         route_text = route_path.read_text(encoding="utf-8")
         actual_tbl = extract_route_workflow_table(route_text)
         expected_tbl = render_workflow_table(workflow)
         if actual_tbl is None:
-            fail("检查 4（route 工作流表同步）未通过：", ["skills/route/SKILL.md 缺少 <!-- workflow:start --> / <!-- workflow:end --> 标记"])
+            fail("检查 4（route 技能索引同步）未通过：", ["skills/route/SKILL.md 缺少 <!-- workflow:start --> / <!-- workflow:end --> 标记"])
         elif actual_tbl != expected_tbl:
-            diff_notes: list[str] = ["skills/route/SKILL.md 中的工作流表与 jstack.json 不一致（请勿手改，运行 ./jstack build）："]
+            diff_notes: list[str] = ["skills/route/SKILL.md 中的技能索引与 jstack.json 不一致（请勿手改，运行 ./jstack build）："]
             a_lines, e_lines = actual_tbl.splitlines(), expected_tbl.splitlines()
             for i in range(max(len(a_lines), len(e_lines))):
                 al = a_lines[i] if i < len(a_lines) else "<缺失>"
@@ -864,30 +842,16 @@ def cmd_check(root: Path = ROOT) -> int:
                     diff_notes.append(f"第 {i + 1} 行 实际: {al}")
                     diff_notes.append(f"第 {i + 1} 行 应为: {el}")
                     break
-            fail("检查 4（route 工作流表同步）未通过：", diff_notes)
+            fail("检查 4（route 技能索引同步）未通过：", diff_notes)
         else:
-            ok("检查 4：skills/route/SKILL.md 工作流表与 jstack.json 完全一致")
+            ok("检查 4：skills/route/SKILL.md 技能索引与 jstack.json 完全一致")
 
-    # 5. upstream setup-pstack roles match jstack.json pstack_roles
-    setup_path = root / "upstream/pstack/skills/setup-pstack/SKILL.md"
-    if not setup_path.is_file():
-        fail("检查 5（setup-pstack 角色对齐）未通过：", ["缺少 upstream/pstack/skills/setup-pstack/SKILL.md"])
+    # 5. The repository owns source selection and the index only.
+    extra_keys = sorted(set(cfg) - {"sources", "workflow"})
+    if extra_keys:
+        fail("检查 5（配置范围）未通过：", [f"jstack.json 只管理来源和技能索引，多出：{', '.join(extra_keys)}"])
     else:
-        up_roles = extract_setup_pstack_roles(setup_path.read_text(encoding="utf-8"))
-        cfg_roles = list((cfg.get("pstack_roles") or {}).keys())
-        missing_in_cfg = [r for r in up_roles if r not in cfg_roles]
-        extra_in_cfg = [r for r in cfg_roles if r not in up_roles]
-        role_errs: list[str] = []
-        if not up_roles:
-            role_errs.append("未能从 setup-pstack/SKILL.md 解析出任何角色列表")
-        if missing_in_cfg:
-            role_errs.append(f"上游 setup-pstack 新增了角色（pstack_roles 缺少）：{', '.join(missing_in_cfg)}")
-        if extra_in_cfg:
-            role_errs.append(f"上游 setup-pstack 已移除角色（pstack_roles 多出）：{', '.join(extra_in_cfg)}")
-        if role_errs:
-            fail("检查 5（setup-pstack 角色对齐）未通过：", role_errs)
-        else:
-            ok(f"检查 5：pstack_roles 与上游 setup-pstack 的 {len(up_roles)} 个角色完全对齐")
+        ok("检查 5：jstack.json 仅包含 sources 与 workflow")
 
     # 6. No broken relative links in collected skills & route
     link_errs: list[str] = []
