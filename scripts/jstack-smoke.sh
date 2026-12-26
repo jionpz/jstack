@@ -314,6 +314,194 @@ smoke_generic() {
 	_smoke_check_clean_repo "Generic" "${repo}" || return 1
 }
 
+smoke_project() {
+	local dir="${WORK}/smoke/project"
+	local src="${dir}/src"
+	local clone="${dir}/clone"
+	local -x HOME="${dir}/home"
+	local -x XDG_CONFIG_HOME="${HOME}/.config"
+	local -x JSTACK_CONFIG="${XDG_CONFIG_HOME}/jstack/config.json"
+	mkdir -p "${dir}" "${HOME}"
+
+	_smoke_make_clean_repo "${src}" || return 1
+	"${ROOT}/jstack" install --project "${src}" >"${dir}/install.log" 2>&1 || {
+		say "✗ Project: 安装失败"
+		sed 's/^/  /' "${dir}/install.log"
+		return 1
+	}
+	git -C "${src}" add -A || return 1
+	git -C "${src}" commit -qm "add jstack project" || return 1
+	git clone -q "${src}" "${clone}" || { say "✗ Project: 冷克隆失败"; return 1; }
+
+	local symlinks
+	symlinks=$(find "${clone}" -path "${clone}/.git" -prune -o -type l -print)
+	if [ -n "${symlinks}" ]; then
+		say "✗ Project: 冷克隆包含符号链接：${symlinks}"
+		return 1
+	fi
+	"${ROOT}/jstack" doctor --project "${clone}" >"${dir}/doctor.log" 2>&1 || {
+		say "✗ Project: 冷克隆 doctor 失败"
+		sed 's/^/  /' "${dir}/doctor.log"
+		return 1
+	}
+
+	local expected_n
+	expected_n=$(python3 -c 'import pathlib,sys; print(len([d for d in (pathlib.Path(sys.argv[1]) / ".claude/skills").iterdir() if (d / "SKILL.md").is_file()]))' "${clone}")
+	[ "${expected_n}" -gt 0 ] || { say "✗ Project: 技能数为 0"; return 1; }
+
+	# OMP probe
+	if command -v omp >/dev/null 2>&1; then
+		local h_omp="${dir}/home-omp"
+		mkdir -p "${h_omp}"
+		(cd "${clone}" && (printf '{"type":"get_available_commands","id":"1"}\n'; sleep 9) | HOME="${h_omp}" ANTHROPIC_API_KEY=dummy omp --mode rpc >"${dir}/omp-rpc.txt" 2>&1)
+		python3 - "${dir}/omp-rpc.txt" "${expected_n}" <<'PY' || { say "✗ Project: OMP 技能探测失败"; return 1; }
+import json, sys, collections
+want = int(sys.argv[2])
+for line in open(sys.argv[1], encoding="utf-8", errors="replace"):
+    try:
+        o = json.loads(line)
+    except Exception:
+        continue
+    if o.get("type") == "response" and o.get("id") == "1":
+        if not o.get("success"):
+            print("OMP error:", o.get("error"))
+            sys.exit(1)
+        d = o["data"]
+        cmds = d.get("commands", d) if isinstance(d, dict) else d
+        sk = [x["name"] for x in cmds if x.get("source") == "skill"]
+        dups = [k for k, v in collections.Counter(sk).items() if v > 1]
+        if len(sk) != want or dups:
+            print(f"OMP got {len(sk)} want {want} dups={dups}")
+            sys.exit(1)
+        print(f"✓ Project/OMP: {len(sk)} 个技能，无重复")
+        sys.exit(0)
+print("OMP: no RPC response")
+sys.exit(1)
+PY
+	else
+		say "- Project/OMP: 未安装 omp，跳过"
+	fi
+
+	# Pi probe
+	if command -v pi >/dev/null 2>&1; then
+		local h_pi="${dir}/home-pi/agent"
+		mkdir -p "${h_pi}"
+		(cd "${clone}" && (printf '{"type":"get_commands","id":"1"}\n'; sleep 8) | PI_CODING_AGENT_DIR="${h_pi}" pi --mode rpc --approve --no-session >"${dir}/pi-rpc.txt" 2>&1)
+		python3 - "${dir}/pi-rpc.txt" "${clone}" "${expected_n}" <<'PY' || { say "✗ Project: Pi 技能探测失败"; return 1; }
+import json, sys, collections
+clone_path = sys.argv[2]
+want = int(sys.argv[3])
+for line in open(sys.argv[1], encoding="utf-8", errors="replace"):
+    try:
+        o = json.loads(line)
+    except Exception:
+        continue
+    if o.get("type") == "response" and o.get("id") == "1":
+        cmds = (o.get("data") or {}).get("commands") or []
+        sk = [c for c in cmds if c.get("source") == "skill" and clone_path in json.dumps(c, ensure_ascii=False)]
+        names = [c["name"] for c in sk]
+        dups = [k for k, v in collections.Counter(names).items() if v > 1]
+        if len(names) != want or dups:
+            print(f"Pi got {len(names)} want {want} dups={dups}")
+            sys.exit(1)
+        print(f"✓ Project/Pi: {len(names)} 个技能，无重复")
+        sys.exit(0)
+print("Pi: no RPC response")
+sys.exit(1)
+PY
+	else
+		say "- Project/Pi: 未安装 pi，跳过"
+	fi
+
+	# OpenCode probe (isolated HOME + XDG, ephemeral free port, kill only own PID)
+	if command -v opencode >/dev/null 2>&1; then
+		local h_oc="${dir}/home-oc"
+		local oc_port
+		local pw=""
+		local i
+		mkdir -p "${h_oc}"
+		oc_port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
+		(
+			oc_pid=""
+			trap '[ -n "${oc_pid}" ] && kill "${oc_pid}" 2>/dev/null || true; [ -n "${oc_pid}" ] && wait "${oc_pid}" 2>/dev/null || true' EXIT
+			cd "${clone}"
+			HOME="${h_oc}" XDG_CONFIG_HOME="${h_oc}/.config" XDG_DATA_HOME="${h_oc}/.local/share" XDG_STATE_HOME="${h_oc}/.local/state" XDG_CACHE_HOME="${h_oc}/.cache" \
+				opencode serve --hostname 127.0.0.1 --port "${oc_port}" >"${dir}/oc-serve.log" 2>&1 &
+			oc_pid=$!
+			for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30; do
+				if [ -f "${dir}/oc-serve.log" ]; then
+					pw=$(grep 'server password' "${dir}/oc-serve.log" | awk '{print $3}' | head -1 || true)
+					[ -n "${pw}" ] && break
+				fi
+				sleep 0.5
+			done
+			[ -n "${pw}" ] || { echo "OpenCode server failed to start"; exit 1; }
+			for i in 1 2 3 4 5 6 7 8 9 10; do
+				curl -s -u "opencode:${pw}" -G "http://127.0.0.1:${oc_port}/api/skill" --data-urlencode "location[directory]=${clone}" -o "${dir}/oc-skills.json" || true
+				if python3 -c 'import json,sys; d=json.load(open(sys.argv[1])).get("data",[]); sys.exit(0 if len(d)>0 else 1)' "${dir}/oc-skills.json" 2>/dev/null; then
+					break
+				fi
+				sleep 1
+			done
+			curl -s -u "opencode:${pw}" -G "http://127.0.0.1:${oc_port}/api/agent" --data-urlencode "location[directory]=${clone}" -o "${dir}/oc-agents.json" || true
+			python3 - "${dir}/oc-skills.json" "${dir}/oc-agents.json" "${clone}" "${expected_n}" <<'PY'
+import json, sys, collections
+clone_path = sys.argv[3]
+want = int(sys.argv[4])
+d = json.load(open(sys.argv[1], encoding="utf-8")).get("data") or []
+mine = [x for x in d if clone_path in json.dumps(x, ensure_ascii=False)]
+names = [x.get("name") for x in mine]
+dups = [k for k, v in collections.Counter(names).items() if v > 1]
+bad_dirs = [x.get("path") for x in mine if "/.claude/skills/" not in str(x.get("path", ""))]
+if len(names) != want or dups or bad_dirs:
+    print(f"OpenCode got {len(names)} want {want} dups={dups} bad_dirs={bad_dirs[:5]}")
+    sys.exit(1)
+agents_raw = json.load(open(sys.argv[2], encoding="utf-8"))
+agents = agents_raw.get("data") if isinstance(agents_raw, dict) else agents_raw
+agents = agents or []
+pa_hits = [a for a in agents if isinstance(a, dict) and (a.get("name") == "poteto-agent" or a.get("id") == "poteto-agent")]
+if len(pa_hits) != 1:
+    print(f"OpenCode poteto-agent count={len(pa_hits)} (expected 1): {pa_hits}")
+    sys.exit(1)
+print(f"✓ Project/OpenCode: {len(names)} 个技能，无重复，均来自 .claude/skills；poteto-agent 唯一")
+PY
+		) || { say "✗ Project: OpenCode 技能探测失败"; return 1; }
+	else
+		say "- Project/OpenCode: 未安装 opencode，跳过"
+	fi
+
+	# Claude plugin validate
+	if command -v claude >/dev/null 2>&1; then
+		local h_claude="${dir}/home-claude"
+		mkdir -p "${h_claude}"
+		if (cd "${clone}" && CLAUDE_CONFIG_DIR="${h_claude}" claude plugin validate .claude >"${dir}/claude-validate.log" 2>&1); then
+			say "✓ Project/Claude: plugin validate 通过"
+		else
+			say "✗ Project/Claude: plugin validate 失败"
+			sed 's/^/  /' "${dir}/claude-validate.log"
+			return 1
+		fi
+	else
+		say "- Project/Claude: 未安装 claude，跳过"
+	fi
+
+	# Uninstall and verify restored to pre-install commit tree
+	"${ROOT}/jstack" uninstall --project "${clone}" >"${dir}/uninstall.log" 2>&1 || {
+		say "✗ Project: 卸载失败"
+		sed 's/^/  /' "${dir}/uninstall.log"
+		return 1
+	}
+	if [ -n "$(git -C "${clone}" ls-files --others --exclude-standard)" ]; then
+		say "✗ Project: 卸载后仍有未跟踪残留文件"
+		return 1
+	fi
+	if [ -n "$(git -C "${clone}" diff --name-only HEAD~1)" ]; then
+		say "✗ Project: 卸载后未恢复到安装前提交状态"
+		return 1
+	fi
+	say "✓ Project: 卸载后恢复干净"
+}
+
 cmd_smoke() {
 	local which=${1:-all}
 	local harness
@@ -322,12 +510,12 @@ cmd_smoke() {
 	command -v jq >/dev/null 2>&1 || die "smoke 需要 jq"
 	mkdir -p "${WORK}/smoke"
 	case ${which} in
-	all) harnesses="claude-code codex pi omp cursor opencode generic" ;;
-	claude-code | codex | pi | omp | cursor | opencode | generic) harnesses=${which} ;;
-	*) die "用法：./jstack smoke [claude-code|codex|pi|omp|cursor|opencode|generic|all]" ;;
+	all) harnesses="claude-code codex pi omp cursor opencode generic project" ;;
+	claude-code | codex | pi | omp | cursor | opencode | generic | project) harnesses=${which} ;;
+	*) die "用法：./jstack smoke [claude-code|codex|pi|omp|cursor|opencode|generic|project|all]" ;;
 	esac
 	for harness in ${harnesses}; do
-		if [ "${harness}" != cursor ] && [ "${harness}" != generic ] && ! harness_present "${harness}"; then
+		if [ "${harness}" != cursor ] && [ "${harness}" != generic ] && [ "${harness}" != project ] && ! harness_present "${harness}"; then
 			case ${which}:${harness} in
 			all:omp | all:codex | all:opencode | all:pi)
 				say "- ${harness} 未安装，跳过 smoke"

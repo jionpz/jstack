@@ -147,6 +147,7 @@ def make_mini_workspace(dst: Path, *, include_scripts: bool = False, include_dis
                 shutil.copy2(src_item, dst_p / rel_item)
         for sk in ("poteto-help", "setup-pstack", "poteto-mode", "architect", "blast-radius", "interrogate"):
             shutil.copytree(up_p / "skills" / sk, dst_p / "skills" / sk, ignore=base_ignore)
+        (dst_p / "README.md").write_text("# pstack\n", encoding="utf-8")
         (dst_p / "skills/poteto-help/SKILL.md").write_text(
             "---\nname: poteto-help\ndescription: help\n---\n# poteto-help\n",
             encoding="utf-8",
