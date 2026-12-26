@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""JStack v6 read-only harness doctor: reports install status, versions, and here.md path integrity."""
+"""JStack v7 read-only harness doctor: reports install status, versions, and here.md path integrity."""
 from __future__ import annotations
 
 import json
@@ -11,13 +11,12 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from jstack_core import CoreError, JSTACK_VERSION, load_jstack_json, parse_source_picks
+from jstack_core import CoreError, JSTACK_VERSION, load_jstack_json, parse_source_picks, workflow_entries
 
 ROOT = Path(__file__).resolve().parent.parent
 PLUGINS = ("pstack", "matt", "jstack")
 STANDARD_HARNESSES = ("claude-code", "codex", "pi", "omp", "cursor", "opencode")
 SUPPORTED_HARNESSES = (*STANDARD_HARNESSES, "generic")
-MODEL_TIERS = ("deep", "main", "light", "other")
 
 
 def _expected_plugin_skills(plugin: str) -> tuple[str, ...]:
@@ -214,41 +213,27 @@ def _codex_toml_plugin_states(codex_home: Path) -> dict[str, bool]:
 
 
 def _inspect_workflow_methods(harness: str, entries: dict[str, dict[str, Any]]) -> list[dict[str, str]]:
-    try:
-        cfg = load_jstack_json(ROOT)
-    except CoreError:
-        return []
-    workflow = cfg.get("workflow") or []
-    bases: dict[str, Path] = {}
-    for key in ("pstack", "matt"):
-        ent = entries.get(key)
-        if isinstance(ent, dict) and ent.get("exists") and isinstance(ent.get("path"), str):
-            bases[key] = Path(ent["path"])
+    workflow = workflow_entries(load_jstack_json(ROOT))
     missing: list[dict[str, str]] = []
-    seen: set[tuple[str, str]] = set()
-    for row in workflow:
-        if not isinstance(row, dict):
+    for task, src, rel in workflow:
+        base = entries.get(src, {}).get("path")
+        if not base:
             continue
-        task = str(row.get("when") or "").strip() or str(row.get("stage") or "").strip()
-        for u in row.get("use") or []:
-            if not isinstance(u, str) or ":" not in u:
-                continue
-            src, rel = u.split(":", 1)
-            base = bases.get(src)
-            if base is None:
-                continue
-            target = base / rel
+        # Check bundled instructions without routing to individual playbooks.
+        upstream = ROOT / "upstream" / src
+        skill_dir = (upstream / rel).parent
+        files = {rel}
+        files.update(f.relative_to(upstream).as_posix() for f in skill_dir.rglob("*.md") if f.is_file())
+        for path in sorted(files):
+            target = Path(base) / path
             if not (target.is_file() and os.access(target, os.R_OK)):
-                dedup_key = (task, str(target))
-                if dedup_key not in seen:
-                    seen.add(dedup_key)
-                    missing.append({
-                        "harness": harness,
-                        "task": task,
-                        "plugin": src,
-                        "use": u,
-                        "path": str(target),
-                    })
+                missing.append({
+                    "harness": harness,
+                    "task": task,
+                    "plugin": src,
+                    "use": f"{src}:{path}",
+                    "path": str(target),
+                })
     return missing
 
 
@@ -871,18 +856,8 @@ def _validate_user_config_file(cfg_path: Path) -> tuple[dict[str, Any] | None, s
                 return None, f"{cfg_path} 中包含未知宿主：{h_name}"
             if not isinstance(h_val, dict):
                 return None, f"{cfg_path} 中 harnesses.{h_name} 必须是 JSON 对象"
-            for tier in MODEL_TIERS:
-                tv = h_val.get(tier)
-                if tv is not None and not isinstance(tv, str):
-                    return None, f"{cfg_path} 中 harnesses.{h_name}.{tier} 必须是字符串"
             if h_name == "generic" and h_val.get("dest") is not None and not isinstance(h_val.get("dest"), str):
                 return None, f"{cfg_path} 中 harnesses.generic.dest 必须是字符串"
-    matt = data.get("matt")
-    if matt is not None and not isinstance(matt, dict):
-        return None, f"{cfg_path} 中 matt 必须是 JSON 对象"
-    sm = data.get("self_merge")
-    if sm is not None and (not isinstance(sm, list) or any(not isinstance(x, str) for x in sm)):
-        return None, f"{cfg_path} 中 self_merge 必须是字符串数组"
     return data, None
 
 
@@ -1006,7 +981,7 @@ def check_one_harness(harness: str, *, dest_override: str | None = None) -> tupl
                 "harness": wm["harness"],
                 "task": wm["task"],
                 "path": wm["path"],
-                "message": f"{harness} 工作流任务「{wm['task']}」引用的方法文件缺失：{wm['path']}",
+                "message": f"{harness} 技能索引中「{wm['task']}」所需文件缺失：{wm['path']}",
             })
 
     overall = (
@@ -1046,7 +1021,7 @@ def _render_one_human(rep: dict[str, Any]) -> str:
     elif here.get("missing_paths"):
         here_tag = f"here.md 路径缺失 ✗ ({', '.join(here['missing_paths'])})"
     else:
-        here_tag = "工作流方法文件缺失 ✗"
+        here_tag = "技能文件缺失 ✗"
 
     lines = [f"- {h}（{cli_tag}）：{'，'.join(p_parts)} | {here_tag}"]
     for d in rep.get("diagnostics", []):
@@ -1137,11 +1112,11 @@ def main(argv: list[str] | None = None) -> int:
         return overall_rc
     except BrokenPipeError:
         return 141
-    except OSError as exc:
+    except (OSError, CoreError) as exc:
         if as_json:
-            print(json.dumps({"ok": False, "error": f"文件系统操作失败：{exc}", "harnesses": {}}, ensure_ascii=False, indent=2))
+            print(json.dumps({"ok": False, "error": f"检查失败：{exc}", "harnesses": {}}, ensure_ascii=False, indent=2))
         else:
-            print(f"jstack: 文件系统操作失败：{exc}", file=sys.stderr)
+            print(f"jstack: 检查失败：{exc}", file=sys.stderr)
         return 1
 
 

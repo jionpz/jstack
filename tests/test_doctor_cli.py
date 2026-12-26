@@ -1,4 +1,4 @@
-"""Tests for JStack v6 read-only doctor CLI."""
+"""Tests for JStack v7 read-only doctor CLI."""
 from __future__ import annotations
 
 import json
@@ -88,13 +88,9 @@ class DoctorV6Tests(unittest.TestCase):
             '{"harnesses": ["cursor"]}',
             '{"harnesses": {"cursor": "not-an-object"}}',
             '{"harnesses": {"claude": {"main": "sonnet"}}}',
-            '{"harnesses": {"cursor": {"main": 123}}}',
-            '{"harnesses": {"cursor": {"light": 123}}}',
             '{"harnesses": {"generic": "not-an-object"}}',
             '{"harnesses": {"generic": {"dest": 123}}}',
             '{"harnesses": {"generic": {"dest": "   "}}}',
-            '{"harnesses": {}, "matt": "bad"}',
-            '{"harnesses": {}, "self_merge": "bad"}',
         ]
         for raw in bad_payloads:
             cfg_path.write_text(raw + "\n", encoding="utf-8")
@@ -123,9 +119,18 @@ class DoctorV6Tests(unittest.TestCase):
         r_gen = run_cmd([str(JSTACK), "install", "--harness", "generic", "--dest", str(exp_dir)], env=self.env)
         self.assertEqual(r_gen.returncode, 0, r_gen.stderr)
 
-        bugfix_md = exp_dir / "route/upstream/pstack/skills/poteto-mode/playbooks/bug-fix.md"
-        self.assertTrue(bugfix_md.is_file())
-        bugfix_md.unlink()
+        entry_md = exp_dir / "route/upstream/pstack/skills/poteto-mode/SKILL.md"
+        self.assertTrue(entry_md.is_file())
+        # A playbook is still checked for installation integrity even though only
+        # its parent skill owns playbook selection.
+        playbook = entry_md.parent / "playbooks/bug-fix.md"
+        original = playbook.read_bytes()
+        playbook.unlink()
+        broken = run_cmd([str(JSTACK), "doctor", "--harness", "generic", "--json"], env=self.env)
+        self.assertEqual(broken.returncode, 1)
+        self.assertEqual(json.loads(broken.stdout)["here"]["missing_workflow_files"][0]["path"], str(playbook))
+        playbook.write_bytes(original)
+        entry_md.unlink()
 
         d_json = run_cmd([str(JSTACK), "doctor", "--harness", "generic", "--dest", str(exp_dir), "--json"], env=self.env)
         self.assertEqual(d_json.returncode, 1, d_json.stdout + d_json.stderr)
@@ -135,14 +140,14 @@ class DoctorV6Tests(unittest.TestCase):
         wf_diags = [d for d in rep["diagnostics"] if d["code"] == "WORKFLOW_FILE_MISSING"]
         self.assertEqual(len(wf_diags), 1, rep["diagnostics"])
         self.assertEqual(wf_diags[0]["harness"], "generic")
-        self.assertEqual(wf_diags[0]["task"], "修 bug")
-        self.assertEqual(wf_diags[0]["path"], str(bugfix_md))
+        self.assertIn("修 bug", wf_diags[0]["task"])
+        self.assertEqual(wf_diags[0]["path"], str(entry_md))
 
         d_txt = run_cmd([str(JSTACK), "doctor", "--harness", "generic", "--dest", str(exp_dir)], env=self.env)
         self.assertEqual(d_txt.returncode, 1)
         self.assertIn("generic", d_txt.stdout)
         self.assertIn("修 bug", d_txt.stdout)
-        self.assertIn("playbooks/bug-fix.md", d_txt.stdout)
+        self.assertIn("poteto-mode/SKILL.md", d_txt.stdout)
 
     def test_doctor_codex_query_failure_and_unregistered_cache_fail_loudly(self) -> None:
         import sys as _sys

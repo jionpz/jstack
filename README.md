@@ -1,67 +1,43 @@
 # jstack
 
-jstack 把选定的 `pstack` 和 `matt`（`mattpocock/skills`）技能串成一套工作流：明确什么时候调用哪个技能、做到什么程度进下一步，上游文件一个字不改，只在两个配置文件里统一管理并装到多个宿主。
+jstack 把锁定版本的 [pstack](upstream/pstack/README.md) 和 [Matt Pocock 技能选集](https://github.com/mattpocock/skills) 装到多个宿主。需要选技能时，查 [`route` 索引](skills/route/SKILL.md)。已经知道用哪个技能，可以直接调用。
+
+例如，想了解 pstack 有哪些剧本时查 `poteto-help`。要用 pstack 修 bug 时进入 `poteto-mode`，由它选择剧本。想把讨论整理成规格时查 matt 的 `to-spec`。这些入口可以独立使用。
 
 ## 安装
 
-```bash
-./jstack install --harness <claude-code|codex|pi|omp|cursor|opencode>
-./jstack install --harness generic --dest /path/to/skills   # 自包含导出到任意目录
-./jstack doctor                                              # 查看各宿主状态、版本与 here.md 路径
-```
-
-安装器只打印提示，不修改业务仓与用户的全局说明文件。请在宿主的全局说明里手动加一句：
-> 改代码、写需求、评审、开 PR 之前，先读 `route` 技能。
-
-从 v5 升级前，先在旧版对每个用过的宿主运行 `./jstack uninstall --harness <名> --plugins flow,spec,pstack`，再拉 v6 安装。
-
-## 更新和退回
+在 jstack 仓库中运行以下命令。宿主名和导出目录按需替换。
 
 ```bash
-./jstack update                 # 更新到最新 main，并按 config.json 重装已列出的宿主
-./jstack update <版本或提交>    # 退回到指定版本并重装宿主
-./jstack uninstall --harness <宿主名>
+./jstack install --harness codex
+./jstack install --harness generic --dest /path/to/skills
+./jstack doctor
 ```
 
-## 工作流一览
+支持 `claude-code`、`codex`、`pi`、`omp`、`cursor`、`opencode`（2.x）和 `generic`。安装路径与实测情况见 [宿主说明](docs/harness.md)。
 
-小改动直接从「4 动手」开始；其余从符合情况的阶段进入，详见 [skills/route/SKILL.md](skills/route/SKILL.md)：
+安装器在 `route/` 中生成 `here.md`，列出宿主、工具对照表和两个上游目录。通用导出使用相对路径，可以整个搬走。安装无需修改全局说明或业务仓库。
 
-| 阶段 | 主要用谁 | 做完的标志 |
-|---|---|---|
-| 1 想清楚 → 2 写下来 | `matt`（`grill-with-docs`、`grilling`、`wayfinder`、`to-spec`、`to-tickets`） | 会改做法的问题有答案，术语、决定、规格与拆单落定 |
-| 3 定方案 → 4 动手 | `matt`（`prototype`）+ `pstack`（`architect`、`blast-radius`、`interrogate`、`poteto-mode` 剧本） | 方案选定，真实入口能用，复现步骤不再出错 |
-| 5 验证、交付 → 6 收尾 | `route` 复核、交付边界与业务知识归档规则 + `pstack` 开 PR 剧本 | 代码答不出的业务知识入库（代码逻辑一律不写），默认止步于 `PR-ready` |
+## 更新和卸载
 
-## 怎么配置（两个文件）
+```bash
+./jstack update                  # 更新到最新 main，重装已登记的宿主
+./jstack update <版本或提交>     # 切换到指定版本，重装已登记的宿主
+./jstack uninstall --harness codex
+```
 
-1. **仓库里的 [jstack.json](jstack.json)**：`sources` 锁定两家上游提交与收录技能；`workflow` 生成 `route` 的阶段表；`pstack_roles` 规定每个角色用哪档模型。
-2. **机器上的 `~/.config/jstack/config.json`**：首次安装生成，不填也能用（默认 `inherit-parent`）。`harnesses` 列了谁就只装谁，每宿主可填 `deep`、`main`、`light`、`other` 四档；`matt` 填新仓默认答案；`self_merge` 填允许低风险自动合并的 `<owner>/<repo>`（默认空）。改完跑 `./jstack update` 生效。
+本机的 `~/.config/jstack/config.json` 由安装器维护。`harnesses` 登记宿主，`harnesses.generic.dest` 记录导出目录。模型选择、验证和交付流程由上游技能、宿主、用户和项目规则决定。安装或使用索引本身不授权对外操作。
 
-## 支持的宿主和实测情况
+从 v6 升级到 v7 时，运行 `./jstack update v7.0.0`。v7 移除了 `jstack stats`，停止写入模型规则，也不再使用自动合并名单和 matt 初始化默认值。请查看[职责边界与迁移说明](docs/scope.md)。从 v5 迁移前，先在旧版对每个用过的宿主运行 `./jstack uninstall --harness <名> --plugins flow,spec,pstack`，再安装新版。
 
-支持 Claude Code、Codex、Pi、OMP、Cursor、OpenCode 2 与 `generic` 通用导出。各宿主安装位置与实测结果见 [docs/harness.md](docs/harness.md)。
+## 维护索引与上游
 
-## 怎么加减技能
+[jstack.json](jstack.json) 的 `sources` 锁定来源、提交和收录路径。`workflow` 的每一行用 `when` 描述需求，`use` 列出一个上游 `SKILL.md`。修改后运行 `./jstack build` 生成索引和各宿主安装包，再运行 `./jstack check`。改安装或适配时再跑 `./jstack smoke`。
 
-先明确“什么时候用它、和已有的重不重、做完的标志是什么”，写进 `jstack.json` 的 `pick` 和 `workflow`，若改动了 `pick` 范围先跑 `./jstack upgrade <pstack|matt> <当前锁定提交>` 同步 `upstream/`，再跑 `./jstack build` 与 `./jstack check`。维护者升级上游最新提交用 `./jstack upgrade [pstack|matt]`，每周一由 `upgrade.yml` 自动检查并开 PR（只开 PR，不自动合并）。
-
-## 怎么看效果
-
-在业务仓库里跑 `./jstack stats [--weeks N]`（只读现算，默认 8 周）：按周统计合入数、7 天内返工率（按 PR 有无 `复核` 行分组对照）、一次过比例、平均复核轮数与 `needs-human` 问人次数及中位耗时；未装或未登录 `gh` 时输出前两列。
-
-## 团队仓库要自己写的五条
-
-jstack 装在个人机器上，不往业务仓写文件。要所有人（含未装 jstack 的人和工具）都守的规则必须写进业务仓的 `AGENTS.md`，能用 CI 拦的就用 CI 拦：
-
-1. **哪几类改动要先问人**：写明权限、口径、持久化结构、对外接口等未决时必须停手提问的边界。
-2. **合并前谁来验**：写明哪些改动必须由未参与编写的独立会话或双路盲审复核，不能只靠作者自测。
-3. **怎样算不过**：区分必拦错误（用户可见缺陷、检查不过、文档规则冲突）与不挡交付的建议。
-4. **验完又改了，重验多少；连着不过怎么办**：按改动范围定重验粒度；连续两轮不过先停手验证共同假设。
-5. **谁能合，什么时候能合**：写明合并权限、必过 CI 与核对 `验证版本` / `复核` 行的门禁。
+调整 `pick` 后先用 `./jstack upgrade <pstack|matt> <当前锁定提交>` 同步上游目录。升级到上游最新版本用 `./jstack upgrade [pstack|matt]`。每周一的 `upgrade.yml` 只开升级 PR，留给维护者审阅。
 
 ## 来源和许可证
 
-- `pstack`：来自 [cursor/plugins](https://github.com/cursor/plugins/tree/main/pstack)（Lauren Tan），MIT。
-- `matt`：来自 [mattpocock/skills](https://github.com/mattpocock/skills)（Matt Pocock），MIT。
-- `jstack`（`route`、对照表与脚本）：MIT。
+- [pstack](https://github.com/cursor/plugins/tree/main/pstack)，Lauren Tan，MIT
+- [matt](https://github.com/mattpocock/skills)，Matt Pocock，MIT
+- jstack 索引、对照表与脚本，MIT

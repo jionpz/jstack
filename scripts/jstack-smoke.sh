@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# jstack v6 各宿主在临时 HOME 中的安装、幂等、更新、不侵入校验与卸载 smoke。
+# jstack v7 各宿主在临时 HOME 中的安装、幂等、更新、不侵入校验与卸载 smoke。
 
 harness_present() {
 	case $1 in
@@ -110,21 +110,19 @@ _smoke_lifecycle() {
 	}
 	_smoke_verify_upstream_zero_diff "${label}" "${log}.doctor" || return 1
 
-	# 修改一档模型并跑 update，验证 here.md 更新且其它插件无变化
-	jq --arg h "${harness}" '.harnesses[$h].main = "smoke-model high"' "${cfg_file}" >"${cfg_file}.tmp" && mv "${cfg_file}.tmp" "${cfg_file}"
+	# Simulate an existing user config. Retired settings must not leak into the index.
+	local here_p
+	here_p=$(jq -r '.here.path' "${log}.doctor")
+	[ "$(wc -l <"${here_p}")" -eq 4 ] || { say "✗ ${label}: here.md 应只含宿主与路径"; return 1; }
+	cp "${here_p}" "${log}.here" || return 1
+	jq --arg h "${harness}" '.harnesses[$h].main = "smoke-model high" | .self_merge = ["org/repo"]' "${cfg_file}" >"${cfg_file}.tmp" && mv "${cfg_file}.tmp" "${cfg_file}" || return 1
 	JSTACK_NO_PULL=1 "${ROOT}/jstack" update >"${log}.update" 2>&1 || {
 		say "✗ ${label}: update 失败"
 		sed 's/^/  /' "${log}.update"
 		return 1
 	}
-	local here_p
-	here_p=$(jq -r '.here.path' "${log}.doctor")
-	grep -q 'bug-fix: smoke-model high' "${here_p}" || {
-		say "✗ ${label}: update 后 here.md 模型未同步"
-		sed 's/^/  /' "${here_p}"
-		return 1
-	}
-	say "✓ ${label}: 安装、幂等重装、doctor、update 模型同步均通过"
+	diff -q "${log}.here" "${here_p}" >/dev/null || { say "✗ ${label}: 旧配置改变了 here.md"; return 1; }
+	say "✓ ${label}: 安装、幂等重装、doctor、update 和旧配置隔离均通过"
 }
 
 smoke_claude_code() {
@@ -139,7 +137,7 @@ smoke_claude_code() {
 	printf '{"model":"sonnet"}\n' >"${CLAUDE_CONFIG_DIR}/settings.json"
 	_smoke_make_clean_repo "${repo}" || return 1
 	(cd "${repo}" && _smoke_lifecycle "Claude Code" claude-code "${dir}/cc") || return 1
-	grep -q 'bug-fix: smoke-model high' "${CLAUDE_CONFIG_DIR}/rules/pstack-models.md" || { say "✗ Claude Code: pstack-models.md 未同步"; return 1; }
+	[ ! -e "${CLAUDE_CONFIG_DIR}/rules/pstack-models.md" ] || { say "✗ Claude Code: 不应生成 pstack-models.md"; return 1; }
 	"${ROOT}/jstack" uninstall --harness claude-code >"${dir}/uninstall.log" 2>&1 || { say "✗ Claude Code: 卸载失败"; return 1; }
 	[ ! -e "${CLAUDE_CONFIG_DIR}/plugins/cache/jstack" ] && [ ! -e "${CLAUDE_CONFIG_DIR}/plugins/.jstack-marketplace" ] || { say "✗ Claude Code: 卸载残留缓存或 marketplace"; return 1; }
 	_smoke_verify_uninstalled "Claude Code" claude-code "${dir}/post-uninstall.doctor" || return 1
@@ -228,7 +226,7 @@ smoke_cursor() {
 	mkdir -p "${dir}"
 	_smoke_make_clean_repo "${repo}" || return 1
 	(cd "${repo}" && _smoke_lifecycle "Cursor" cursor "${dir}/cursor") || return 1
-	grep -q 'bug-fix: smoke-model high' "${CURSOR_HOME}/rules/pstack-models.mdc" || { say "✗ Cursor: pstack-models.mdc 未同步"; return 1; }
+	[ ! -e "${CURSOR_HOME}/rules/pstack-models.mdc" ] || { say "✗ Cursor: 不应生成 pstack-models.mdc"; return 1; }
 	if [ -f "${loader}" ]; then
 		if command -v node >/dev/null 2>&1; then
 			node - "${HOME}" "${loader}" "${repo}" >"${dir}/loader.out" 2>"${dir}/loader.err" <<'JS' || { say "✗ Cursor 加载器校验失败"; cat "${dir}/loader.err"; return 1; }

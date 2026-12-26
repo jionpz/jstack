@@ -1,4 +1,4 @@
-"""Tests for JStack v6 build, upgrade (including script & external-op audit), and all 9 check gates."""
+"""Tests for JStack v7 build, upgrade (including script & external-op audit), and all 9 check gates."""
 from __future__ import annotations
 
 import contextlib
@@ -44,7 +44,7 @@ class UpgradeAndCheckGatesTests(unittest.TestCase):
         self.assertEqual(rc, 0, out)
 
         # Gate 1: tamper 1 character inside upstream/
-        bf = ws / "upstream/pstack/skills/poteto-mode/playbooks/bug-fix.md"
+        bf = ws / "upstream/pstack/skills/poteto-mode/SKILL.md"
         orig_bf = bf.read_text(encoding="utf-8")
         bf.write_text(orig_bf + "\n", encoding="utf-8")
         rc, out = self._run_check_capture(ws)
@@ -53,12 +53,12 @@ class UpgradeAndCheckGatesTests(unittest.TestCase):
         self.assertIn("upstream/pstack 内容与 jstack.json 的 tree 不一致", out)
         bf.write_text(orig_bf, encoding="utf-8")
 
-        # Gate 3 (& 1): delete playbooks/bug-fix.md
+        # Gate 3 (& 1): delete the poteto-mode entry
         bf.unlink()
         rc, out = self._run_check_capture(ws)
         self.assertEqual(rc, 1)
         self.assertIn("检查 3", out)
-        self.assertIn("pstack:skills/poteto-mode/playbooks/bug-fix.md", out)
+        self.assertIn("pstack:skills/poteto-mode/SKILL.md", out)
         bf.write_text(orig_bf, encoding="utf-8")
         core.build_dist(ws)
 
@@ -105,19 +105,15 @@ class UpgradeAndCheckGatesTests(unittest.TestCase):
         (ws / "jstack.json").write_text(orig_cfg_text, encoding="utf-8")
         (ws / "skills/route/SKILL.md").write_text(orig_route_text, encoding="utf-8")
 
-        # Gate 5: upstream setup-pstack adds a new role
-        sp = ws / "upstream/pstack/skills/setup-pstack/SKILL.md"
-        orig_sp = sp.read_text(encoding="utf-8")
-        sp.write_text(orig_sp.replace("swarm workers: claude-opus-5-5-high-fast", "swarm workers: claude-opus-5-5-high-fast\nbrand-new-role: claude-opus-5-5-high-fast"), encoding="utf-8")
+        # Gate 5: no local role table or other configuration beyond the index and sources.
         cfg = json.loads(orig_cfg_text)
-        cfg["sources"]["pstack"]["tree"] = core.tree_hash(ws / "upstream/pstack")
-        (ws / "jstack.json").write_text(json.dumps(cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        core.build_dist(ws)
+        cfg["pstack_roles"] = {"bug-fix": ["main"]}
+        (ws / "jstack.json").write_text(json.dumps(cfg), encoding="utf-8")
         rc, out = self._run_check_capture(ws)
         self.assertEqual(rc, 1)
         self.assertIn("检查 5", out)
-        self.assertIn("brand-new-role", out)
-        sp.write_text(orig_sp, encoding="utf-8")
+        self.assertIn("pstack_roles", out)
+        (ws / "jstack.json").write_text(orig_cfg_text, encoding="utf-8")
 
         # Gate 6: broken relative link inside a collected skill
         gr = ws / "upstream/matt/skills/productivity/grilling/SKILL.md"
@@ -161,11 +157,28 @@ class UpgradeAndCheckGatesTests(unittest.TestCase):
         core.build_dist(ws)
 
         # Gate 9: route > 165 lines
-        (ws / "skills/route/SKILL.md").write_text(orig_route_text + "\n" * 20 + "extra\n", encoding="utf-8")
+        (ws / "skills/route/SKILL.md").write_text(orig_route_text + "\n" * core.ROUTE_MAX_LINES + "extra\n", encoding="utf-8")
         rc, out = self._run_check_capture(ws)
         self.assertEqual(rc, 1)
         self.assertIn("检查 9", out)
         self.assertIn("超过上限 165 行", out)
+
+    def test_route_only_indexes_skill_entries(self) -> None:
+        skill = "pstack:skills/poteto-mode/SKILL.md"
+        for row in (
+            {"when": "修 bug", "use": []},
+            {"when": "修 bug", "use": [skill, "pstack:skills/interrogate/SKILL.md"]},
+            {"when": "修 bug", "use": [skill], "done": "PR-ready"},
+            {"when": "修 bug", "use": ["pstack:skills/poteto-mode/playbooks/bug-fix.md"]},
+            {"when": "修 bug", "use": ["pstack:skills/../agents/SKILL.md"]},
+        ):
+            with self.subTest(row=row), self.assertRaises(core.CoreError):
+                core.workflow_entries({"workflow": [row]})
+
+        route = (REPO / "skills/route/SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("`<pstack>/skills/poteto-mode/SKILL.md`", route)
+        for token in ("PR-ready", "复核提交", "PASS+NOTES", "needs-human", "验证版本", "以本文为准"):
+            self.assertNotIn(token, route)
 
     def test_upgrade_lists_scripts_and_external_ops_at_top_and_is_idempotent(self) -> None:
         ws = _clone_mini_workspace(self.iso.base / "ws-up")
