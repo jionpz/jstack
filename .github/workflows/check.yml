@@ -18,14 +18,13 @@ jobs:
   check:
     name: check (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    # Intel macOS 上完整安装及回滚测试可能超过 20 分钟。
-    timeout-minutes: ${{ matrix.os == 'macos-15-intel' && 30 || 20 }}
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: macos-15-intel
-            python: '3.9'
+          - os: macos-15
+            python: system
           - os: ubuntu-24.04
             python: '3.12'
     steps:
@@ -41,7 +40,16 @@ jobs:
             sudo apt-get update && sudo apt-get install -y jq
           fi
 
+      - name: 在 macOS 上使用系统 Python
+        if: matrix.python == 'system'
+        run: |
+          [ -x /usr/bin/python3 ] || { echo "::error::缺少 /usr/bin/python3"; exit 1; }
+          mkdir -p "$RUNNER_TEMP/sys-python"
+          ln -sf /usr/bin/python3 "$RUNNER_TEMP/sys-python/python3"
+          echo "$RUNNER_TEMP/sys-python" >>"$GITHUB_PATH"
+
       - uses: actions/setup-python@v7
+        if: matrix.python != 'system'
         with:
           python-version: ${{ matrix.python }}
 
@@ -50,7 +58,7 @@ jobs:
           node-version: '24'
 
       - name: 安装 Claude Code CLI
-        run: npm install -g @anthropic-ai/claude-code@2.1.327
+        run: npm install -g --no-fund --no-audit @anthropic-ai/claude-code@2.1.327
 
       - name: 在 macOS 上按 UTF-8 locale 运行
         if: runner.os == 'macOS'

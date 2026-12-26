@@ -2,6 +2,7 @@
 """JStack v7 core: build (route table + dist/), upgrade (with script/external-op audit), and 9 check gates."""
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import difflib
 import hashlib
 import json
@@ -12,6 +13,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import unittest
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote
@@ -428,14 +430,15 @@ def _unexpected_unpicked_paths(up_dir: Path, picks: list[str], source_name: str 
     return extras
 
 
-def compute_build_stamp(root: Path = ROOT) -> str:
+def compute_build_stamp(root: Path = ROOT, precomputed_trees: dict[str, str] | None = None) -> str:
     h = hashlib.sha256()
     h.update(JSTACK_VERSION.encode("utf-8") + b"\0")
     core_py = root / "scripts/jstack_core.py"
     h.update((core_py.read_bytes() if core_py.is_file() else Path(__file__).read_bytes()) + b"\0")
     h.update((root / "jstack.json").read_bytes() + b"\0")
     for sub in ("skills/route", "upstream/pstack", "upstream/matt"):
-        h.update(tree_hash(root / sub).encode("ascii") + b"\0")
+        digest = precomputed_trees[sub] if (precomputed_trees and sub in precomputed_trees) else tree_hash(root / sub)
+        h.update(digest.encode("ascii") + b"\0")
     return h.hexdigest()
 
 
@@ -748,6 +751,7 @@ def cmd_check(root: Path = ROOT) -> int:
 
     # 1. upstream/ tree matches jstack.json
     tree_errs: list[str] = []
+    computed_trees: dict[str, str] = {}
     for name in ("pstack", "matt"):
         scfg = sources.get(name) or {}
         vdir = root / "upstream" / name
@@ -756,6 +760,7 @@ def cmd_check(root: Path = ROOT) -> int:
             tree_errs.append(f"缺少目录 upstream/{name}")
             continue
         actual_tree = tree_hash(vdir)
+        computed_trees[f"upstream/{name}"] = actual_tree
         if not want_tree or actual_tree != want_tree:
             tree_errs.append(f"upstream/{name} 内容与 jstack.json 的 tree 不一致（期望 {want_tree[:12] or '空'}，实际 {actual_tree[:12]}）：可能被手改过")
     if (root / "patches").exists():
@@ -893,71 +898,84 @@ def cmd_check(root: Path = ROOT) -> int:
 
     # 8. dist/ skills & docs byte-identical to picked upstream/, route & manifests byte-identical to build, agents/ body byte-identical
     dist_dir = root / "dist"
-    in_stamp, _ = read_build_stamp(dist_dir)
-    if not dist_dir.is_dir() or (not pick_errs and in_stamp != compute_build_stamp(root)):
+    cur_in_stamp = compute_build_stamp(root, computed_trees)
+    in_stamp, out_stamp = read_build_stamp(dist_dir)
+    just_built = False
+    if not dist_dir.is_dir() or (not pick_errs and in_stamp != cur_in_stamp):
         try:
             build_dist(root, dist_dir)
+            just_built = True
+            in_stamp, out_stamp = read_build_stamp(dist_dir)
         except CoreError as exc:
             fail("检查 8（dist 构建）未通过：", [str(exc)])
             dist_dir = root / ".nonexistent-dist"
     dist_errs: list[str] = []
     if dist_dir.is_dir():
-        with tempfile.TemporaryDirectory(prefix="jstack-chk8-") as td8:
-            exp_root = Path(td8)
-            exp_p = exp_root / "pstack"
-            exp_m = exp_root / "matt"
-            exp_dist = exp_root / "exp-dist"
-            try:
-                copy_picked_source(root / "upstream/pstack", parse_source_picks(cfg, "pstack"), exp_p, "pstack")
-                copy_picked_source(root / "upstream/matt", parse_source_picks(cfg, "matt"), exp_m, "matt")
-                build_dist(root, exp_dist)
-            except CoreError as exc:
-                dist_errs.append(str(exc))
-            else:
-                up_agents: dict[str, str] = {}
-                up_agents_dir = exp_p / "agents"
-                if up_agents_dir.is_dir():
-                    for af in sorted(up_agents_dir.glob("*.md")):
-                        _, body = split_frontmatter(af.read_text(encoding="utf-8"))
-                        up_agents[af.name] = body
+        extra_top = sorted(
+            p.name for p in dist_dir.iterdir()
+            if p.name not in (*DIST_HARNESSES, ".build-stamp") and p.name not in IGNORED_NAMES
+        )
+        fast_ok = (
+            not pick_errs
+            and not extra_top
+            and all((dist_dir / h).is_dir() for h in DIST_HARNESSES)
+            and bool(in_stamp and out_stamp)
+            and in_stamp == cur_in_stamp
+            and (just_built or out_stamp == compute_dist_output_hash(dist_dir))
+        )
+        if not fast_ok:
+            with tempfile.TemporaryDirectory(prefix="jstack-chk8-") as td8:
+                exp_root = Path(td8)
+                exp_p = exp_root / "pstack"
+                exp_m = exp_root / "matt"
+                exp_dist = exp_root / "exp-dist"
+                try:
+                    copy_picked_source(root / "upstream/pstack", parse_source_picks(cfg, "pstack"), exp_p, "pstack")
+                    copy_picked_source(root / "upstream/matt", parse_source_picks(cfg, "matt"), exp_m, "matt")
+                    build_dist(root, exp_dist)
+                except CoreError as exc:
+                    dist_errs.append(str(exc))
+                else:
+                    up_agents: dict[str, str] = {}
+                    up_agents_dir = exp_p / "agents"
+                    if up_agents_dir.is_dir():
+                        for af in sorted(up_agents_dir.glob("*.md")):
+                            _, body = split_frontmatter(af.read_text(encoding="utf-8"))
+                            up_agents[af.name] = body
 
-                extra_top = sorted(
-                    p.name for p in dist_dir.iterdir()
-                    if p.name not in (*DIST_HARNESSES, ".build-stamp") and p.name not in IGNORED_NAMES
-                )
-                for et in extra_top:
-                    dist_errs.append(f"dist 存在多余顶层项：{et}")
+                    for et in extra_top:
+                        dist_errs.append(f"dist 存在多余顶层项：{et}")
 
-                for h in DIST_HARNESSES:
-                    hd = dist_dir / h
-                    if not hd.is_dir():
-                        dist_errs.append(f"dist 缺少宿主目录：dist/{h}")
-                        continue
-                    if (exp_p / "skills").is_dir():
-                        dist_errs.extend(compare_dirs_exact(exp_p / "skills", hd / "pstack/skills", f"dist/{h}/pstack/skills"))
-                    if (exp_p / "docs").is_dir():
-                        dist_errs.extend(compare_dirs_exact(exp_p / "docs", hd / "pstack/docs", f"dist/{h}/pstack/docs"))
-                    if (exp_m / "skills").is_dir():
-                        dist_errs.extend(compare_dirs_exact(exp_m / "skills", hd / "matt/skills", f"dist/{h}/matt/skills"))
-                    if (root / "skills/route").is_dir():
-                        dist_errs.extend(compare_dirs_exact(root / "skills/route", hd / "jstack/skills/route", f"dist/{h}/jstack/skills/route"))
-                    da_dir = hd / "pstack/agents"
-                    if up_agents:
-                        if not da_dir.is_dir():
-                            dist_errs.append(f"dist/{h}/pstack/agents 目录缺失")
-                        else:
-                            got_names = sorted(p.name for p in da_dir.glob("*.md"))
-                            if got_names != sorted(up_agents):
-                                dist_errs.append(f"dist/{h}/pstack/agents 文件列表与上游不一致：{got_names} != {sorted(up_agents)}")
-                            for aname, want_body in up_agents.items():
-                                ap = da_dir / aname
-                                if ap.is_file():
-                                    _, got_body = split_frontmatter(ap.read_text(encoding="utf-8"))
-                                    if got_body != want_body:
-                                        dist_errs.append(f"dist/{h}/pstack/agents/{aname} 正文与上游不一致")
-                    dist_errs.extend(compare_dirs_exact(exp_dist / h, hd, f"dist/{h}"))
-                # Deduplicate while preserving order
-                dist_errs = list(dict.fromkeys(dist_errs))
+                    for h in DIST_HARNESSES:
+                        hd = dist_dir / h
+                        if not hd.is_dir():
+                            dist_errs.append(f"dist 缺少宿主目录：dist/{h}")
+                            continue
+                        if (exp_p / "skills").is_dir():
+                            dist_errs.extend(compare_dirs_exact(exp_p / "skills", hd / "pstack/skills", f"dist/{h}/pstack/skills"))
+                        if (exp_p / "docs").is_dir():
+                            dist_errs.extend(compare_dirs_exact(exp_p / "docs", hd / "pstack/docs", f"dist/{h}/pstack/docs"))
+                        if (exp_m / "skills").is_dir():
+                            dist_errs.extend(compare_dirs_exact(exp_m / "skills", hd / "matt/skills", f"dist/{h}/matt/skills"))
+                        if (root / "skills/route").is_dir():
+                            dist_errs.extend(compare_dirs_exact(root / "skills/route", hd / "jstack/skills/route", f"dist/{h}/jstack/skills/route"))
+                        da_dir = hd / "pstack/agents"
+                        if up_agents:
+                            if not da_dir.is_dir():
+                                dist_errs.append(f"dist/{h}/pstack/agents 目录缺失")
+                            else:
+                                got_names = sorted(p.name for p in da_dir.glob("*.md"))
+                                if got_names != sorted(up_agents):
+                                    dist_errs.append(f"dist/{h}/pstack/agents 文件列表与上游不一致：{got_names} != {sorted(up_agents)}")
+                                for aname, want_body in up_agents.items():
+                                    ap = da_dir / aname
+                                    if ap.is_file():
+                                        _, got_body = split_frontmatter(ap.read_text(encoding="utf-8"))
+                                        if got_body != want_body:
+                                            dist_errs.append(f"dist/{h}/pstack/agents/{aname} 正文与上游不一致")
+                        dist_errs.extend(compare_dirs_exact(exp_dist / h, hd, f"dist/{h}"))
+                    # Deduplicate while preserving order
+                    dist_errs = list(dict.fromkeys(dist_errs))
     if dist_errs:
         fail("检查 8（dist 与上游/route 逐字节一致及构建完整性）未通过：", dist_errs)
     elif dist_dir.is_dir():
@@ -1274,10 +1292,112 @@ def cmd_upgrade(root: Path, argv: list[str]) -> int:
     return 0
 
 
+def _flatten_unittest_suite(suite: unittest.TestSuite) -> list[unittest.TestCase]:
+    leaves: list[unittest.TestCase] = []
+    for item in suite:
+        if isinstance(item, unittest.TestSuite):
+            leaves.extend(_flatten_unittest_suite(item))
+        else:
+            leaves.append(item)
+    return leaves
+
+
+def _unittest_priority(test_id: str) -> tuple[int, str]:
+    order = (
+        "test_all_seven_harnesses_",
+        "test_update_version_rollback_",
+        "test_multi_harness_update_",
+        "test_marketplace_staging_",
+        "test_smoke_",
+        "test_all_nine_check_gates_",
+        "test_pick_normalization_",
+        "test_personal_install.",
+        "test_upgrade_check.",
+    )
+    for idx, marker in enumerate(order):
+        if marker in test_id:
+            return (idx, test_id)
+    return (len(order), test_id)
+
+
+def cmd_unittest(root: Path, argv: list[str]) -> int:
+    tests_dir = root / "tests"
+    if not tests_dir.is_dir():
+        raise CoreError(f"缺少测试目录：{tests_dir}")
+    tests_str = str(tests_dir)
+    if tests_str not in sys.path:
+        sys.path.insert(0, tests_str)
+
+    if len(argv) == 2 and argv[0] == "--single":
+        test_id = argv[1]
+        suite = unittest.defaultTestLoader.loadTestsFromNames([test_id])
+        res = unittest.TextTestRunner(verbosity=0).run(suite)
+        return 0 if (res.wasSuccessful() and res.testsRun > 0) else 1
+    if argv:
+        raise CoreError(f"unittest 参数无效：{' '.join(argv)}")
+
+    suite = unittest.defaultTestLoader.discover(tests_str, pattern="test_*.py", top_level_dir=tests_str)
+    leaf_tests = _flatten_unittest_suite(suite)
+    if any(type(tc).__name__ == "_FailedTest" for tc in leaf_tests):
+        unittest.TextTestRunner(verbosity=2).run(suite)
+        return 1
+    if not leaf_tests:
+        raise CoreError(f"未在 {tests_dir} 发现任何测试")
+
+    raw_jobs_str = os.environ.get("JSTACK_TEST_JOBS")
+    raw_jobs = int(raw_jobs_str) if raw_jobs_str else min(os.cpu_count() or 4, 6)
+    jobs = max(1, min(len(leaf_tests), raw_jobs))
+    if jobs == 1:
+        res = unittest.TextTestRunner(verbosity=1).run(suite)
+        return 0 if res.wasSuccessful() else 1
+
+    if (
+        (root / "jstack.json").is_file()
+        and (root / "upstream/pstack").is_dir()
+        and (root / "upstream/matt").is_dir()
+        and not is_dist_fresh_and_intact(root)
+    ):
+        build_dist(root)
+
+    test_ids = sorted((tc.id() for tc in leaf_tests), key=_unittest_priority)
+    script_path = str(Path(__file__).resolve())
+    worker_env = {k: v for k, v in os.environ.items() if k != "JSTACK_ROOT"}
+    worker_env["PYTHONDONTWRITEBYTECODE"] = "1"
+    failures: list[tuple[str, int, str]] = []
+
+    def run_one(tid: str) -> tuple[str, int, str]:
+        proc = subprocess.run(
+            [sys.executable, "-I", "-B", script_path, "unittest", "--single", tid],
+            cwd=root,
+            env=worker_env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        return tid, proc.returncode, (proc.stdout or "") + (proc.stderr or "")
+
+    with ThreadPoolExecutor(max_workers=jobs) as pool:
+        futs = [pool.submit(run_one, tid) for tid in test_ids]
+        for fut in as_completed(futs):
+            tid, rc, out = fut.result()
+            if rc != 0:
+                failures.append((tid, rc, out))
+
+    if failures:
+        failures.sort(key=lambda item: item[0])
+        for tid, rc, out in failures:
+            print(f"=== FAILED {tid} (exit {rc}) ===")
+            print(out.rstrip())
+        return 1
+
+    print(f"Ran {len(test_ids)} tests across {jobs} workers\n\nOK")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     args = sys.argv[1:] if argv is None else argv
     if not args:
-        print("用法：jstack_core.py <build|check|upgrade> ...", file=sys.stderr)
+        print("用法：jstack_core.py <build|check|upgrade|unittest> ...", file=sys.stderr)
         return 2
     cmd, rest = args[0], args[1:]
     try:
@@ -1291,6 +1411,8 @@ def main(argv: list[str] | None = None) -> int:
             return cmd_check(ROOT)
         if cmd == "upgrade":
             return cmd_upgrade(ROOT, rest)
+        if cmd == "unittest":
+            return cmd_unittest(ROOT, rest)
         raise CoreError(f"未知子命令：{cmd}")
     except CoreError as exc:
         print(f"jstack: {exc}", file=sys.stderr)
