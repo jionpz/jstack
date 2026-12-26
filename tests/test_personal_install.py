@@ -325,6 +325,12 @@ class PersonalInstallV6Tests(unittest.TestCase):
         self.iso.write_shim("opencode", _fake_opencode_shim("2.6.7"))
         self.env = self.iso.env()
 
+    def _clone_release(self, origin: Path, dest: Path, *options: str) -> None:
+        # Use Git's transport instead of copying loose objects while a commit may be repacking them.
+        result = run_cmd(["git", "clone", "-q", *options, origin.as_uri(), str(dest)])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertTrue((dest / "jstack").is_file(), f"missing jstack in {dest}: {result.stderr}")
+
     def _assert_zero_upstream_diff(self, pstack_dir: Path, matt_dir: Path) -> None:
         for sub in ("skills", "docs"):
             up_base = REPO / "upstream/pstack" / sub
@@ -515,7 +521,7 @@ class PersonalInstallV6Tests(unittest.TestCase):
         run_cmd(["git", "tag", "v6.0.0-a"], cwd=origin)
 
         clone = self.iso.base / "jstack-clone"
-        run_cmd(["git", "clone", "-q", str(origin), str(clone)])
+        self._clone_release(origin, clone)
         live_env = {**self.env, "JSTACK_NO_PULL": "0"}
 
         # Install cursor, opencode, and pi at v6.0.0-a and snapshot installed trees (including shared agents/ dirs).
@@ -566,7 +572,7 @@ class PersonalInstallV6Tests(unittest.TestCase):
 
         # Tag-cloned checkout (`git clone -b v6.0.0-a`, no local `main` branch) also advances to latest `main` on `./jstack update`.
         tag_clone = self.iso.base / "jstack-tag-clone"
-        run_cmd(["git", "clone", "-q", "-b", "v6.0.0-a", str(origin), str(tag_clone)])
+        self._clone_release(origin, tag_clone, "-b", "v6.0.0-a")
         up_tag = run_cmd([str(tag_clone / "jstack"), "update"], env=live_env)
         self.assertEqual(up_tag.returncode, 0, up_tag.stdout + up_tag.stderr)
         self.assertEqual(run_cmd(["git", "describe", "--tags"], cwd=tag_clone).stdout.strip(), "v6.0.0-b")
@@ -622,7 +628,7 @@ class PersonalInstallV6Tests(unittest.TestCase):
 
         # Real shallow + single-branch clone (`file://`, `--depth 1 -b v6.0.0-a`) advances across multi-commit gap and rolls back by 40-char SHA cleanly.
         shallow_clone = self.iso.base / "jstack-shallow"
-        run_cmd(["git", "clone", "-q", "--depth", "1", "--single-branch", "-b", "v6.0.0-a", f"file://{origin}", str(shallow_clone)])
+        self._clone_release(origin, shallow_clone, "--depth", "1", "--single-branch", "-b", "v6.0.0-a")
         self.assertEqual(run_cmd(["git", "rev-parse", "--is-shallow-repository"], cwd=shallow_clone).stdout.strip(), "true")
 
         up_sh1 = run_cmd([str(shallow_clone / "jstack"), "update"], env=live_env)
@@ -939,7 +945,7 @@ sys.exit(2)
         sha_602 = run_cmd(["git", "rev-parse", "HEAD"], cwd=origin).stdout.strip()
 
         clone = self.iso.base / "upd-clone"
-        run_cmd(["git", "clone", "-q", str(origin), str(clone)])
+        self._clone_release(origin, clone)
         live_env = {**self.env, "JSTACK_NO_PULL": "0"}
         gen_dest = self.iso.base / "upd-generic"
 
@@ -1214,7 +1220,7 @@ sys.exit(2)
         run_cmd(["git", "tag", "v6.0.2"], cwd=origin)
 
         repo1 = self.iso.base / "repo1"
-        run_cmd(["git", "clone", "-q", str(origin), str(repo1)])
+        self._clone_release(origin, repo1)
 
         # 1. Unregistered user files inside Claude Code & OMP cache dirs must block install without deleting user files!
         cc_dir = Path(self.env["CLAUDE_CONFIG_DIR"])
@@ -1314,7 +1320,7 @@ sys.exit(2)
         # 3. Fresh clone WITHOUT `dist/`:
         # 3a. Receiptless clean Cursor install (keeping generated `here.md`!) succeeds on `update`; tampered `here.md` without receipt is rejected!
         fresh_a = self.iso.base / "fresh-a"
-        run_cmd(["git", "clone", "-q", str(origin), str(fresh_a)])
+        self._clone_release(origin, fresh_a)
         self.assertEqual(run_cmd([str(repo_moved / "jstack"), "install", "--harness", "cursor"], env=self.env).returncode, 0)
         cur_pdir = self.iso.home / ".cursor/plugins"
         shutil.rmtree(cur_pdir / ".jstack-receipts")
@@ -1330,7 +1336,7 @@ sys.exit(2)
 
         # 3b. Fresh clone WITHOUT `dist/` + OpenCode user custom `agents/poteto-agent.md` conflict -> blocked in `--prepare-update` BEFORE git checkout or generic write!
         fresh_b = self.iso.base / "fresh-b"
-        run_cmd(["git", "clone", "-q", str(origin), str(fresh_b)])
+        self._clone_release(origin, fresh_b)
         gen_b = self.iso.base / "gen-b"
         cfg_p = Path(self.env["JSTACK_CONFIG"])
         cfg_p.write_text('{"harnesses":{},"matt":{"tracker":"github","domain_docs":"single"},"self_merge":[]}\n', encoding="utf-8")
