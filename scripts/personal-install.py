@@ -19,12 +19,16 @@ from jstack_core import (
     DIST_HARNESSES,
     JSTACK_VERSION,
     build_dist,
+    compute_build_stamp,
     is_dist_fresh_and_intact,
     load_jstack_json,
+    read_build_stamp,
     sync_route_workflow_table,
 )
 
 ROOT = Path(os.environ["JSTACK_ROOT"]).resolve() if os.environ.get("JSTACK_ROOT") else Path(__file__).resolve().parent.parent
+_DIST_SCAN_READY = False
+_DIST_SCAN_CACHE: dict[tuple[str, bool, tuple[str, ...]], dict[str, dict[str, Any]]] = {}
 MARKETPLACE = "jstack"
 ALL_PLUGINS = ("pstack", "matt", "jstack")
 LEGACY_V5_PLUGINS = ("flow", "spec")
@@ -293,6 +297,17 @@ def scan_tree_files(
     ignore_rel_paths: set[str] | None = None,
 ) -> dict[str, dict[str, Any]]:
     skip_rels = {p.strip("/") for p in (ignore_rel_paths or set()) if p.strip("/")}
+    cache_key: tuple[str, bool, tuple[str, ...]] | None = None
+    if _DIST_SCAN_READY:
+        try:
+            dir_path.relative_to(ROOT / "dist")
+        except ValueError:
+            pass
+        else:
+            cache_key = (str(dir_path), ignore_node_modules, tuple(sorted(skip_rels)))
+            cached = _DIST_SCAN_CACHE.get(cache_key)
+            if cached is not None:
+                return dict(cached)
     result: dict[str, dict[str, Any]] = {}
     for dp, dirs, files in os.walk(dir_path, followlinks=False):
         cur = Path(dp)
@@ -337,6 +352,9 @@ def scan_tree_files(
                 }
             else:
                 result[rel] = {"kind": "other"}
+    if cache_key is not None:
+        _DIST_SCAN_CACHE[cache_key] = result
+        return dict(result)
     return result
 
 
@@ -484,11 +502,15 @@ def dist_harness_name(harness: str) -> str:
 
 
 def ensure_dist_ready() -> dict[str, Any]:
+    global _DIST_SCAN_READY
+    _DIST_SCAN_READY = False
+    _DIST_SCAN_CACHE.clear()
     try:
         repo_cfg = load_jstack_json(ROOT)
         sync_route_workflow_table(ROOT)
         if not is_dist_fresh_and_intact(ROOT):
             build_dist(ROOT)
+        _DIST_SCAN_READY = True
         return repo_cfg
     except CoreError as exc:
         raise InstallError(str(exc)) from exc
@@ -2707,21 +2729,34 @@ def _restore_harness_from_tx(h_meta: dict[str, Any], h_slot: Path) -> None:
 
 
 def prepare_update_transaction(tx_dir: Path) -> list[str]:
+    global _DIST_SCAN_READY
     user_cfg = load_or_init_user_config(create_if_missing=False)
     harnesses_map = user_cfg.get("harnesses") or {}
     harnesses = list(harnesses_map.keys())
     had_dist = (ROOT / "dist").exists()
+    prep_in = ""
+    prep_out = ""
     if harnesses:
+        _DIST_SCAN_READY = False
+        _DIST_SCAN_CACHE.clear()
         try:
             if not is_dist_fresh_and_intact(ROOT):
                 build_dist(ROOT)
         except CoreError as exc:
             raise InstallError(str(exc)) from exc
+        _DIST_SCAN_READY = True
+        prep_in, prep_out = read_build_stamp(ROOT / "dist")
         for h in harnesses:
             preflight_harness_for_update(h, user_cfg)
 
     tx_dir.mkdir(parents=True, exist_ok=True)
-    manifest: dict[str, Any] = {"harnesses": harnesses, "had_dist": had_dist, "snapshots": {}}
+    manifest: dict[str, Any] = {
+        "harnesses": harnesses,
+        "had_dist": had_dist,
+        "prepared_in_stamp": prep_in,
+        "prepared_out_stamp": prep_out,
+        "snapshots": {},
+    }
     for h in harnesses:
         manifest["snapshots"][h] = _snapshot_harness_for_tx(h, user_cfg, tx_dir / h)
     write_receipt(tx_dir / "manifest.json", {"files": {}, **manifest})
@@ -2729,6 +2764,9 @@ def prepare_update_transaction(tx_dir: Path) -> list[str]:
 
 
 def restore_update_transaction(tx_dir: Path, *, old_ref: str = "", touched: list[str] | None = None) -> int:
+    global _DIST_SCAN_READY
+    _DIST_SCAN_READY = False
+    _DIST_SCAN_CACHE.clear()
     m_data = read_json(tx_dir / "manifest.json")
     if not isinstance(m_data, dict) or not isinstance(m_data.get("harnesses"), list):
         return 0
@@ -2921,10 +2959,36 @@ def main(argv: list[str] | None = None) -> int:
             ext_tx_raw = os.environ.get("JSTACK_UPDATE_TX_DIR") or ""
             ext_tx_dir = Path(ext_tx_raw) if ext_tx_raw else None
             if ext_tx_dir is not None:
-                repo_cfg = ensure_dist_ready()
+                global _DIST_SCAN_READY
                 harnesses = list(harnesses_map.keys())
-                for h in harnesses:
-                    preflight_harness_for_update(h, user_cfg)
+                tx_m = read_json(ext_tx_dir / "manifest.json") or {}
+                prep_in = tx_m.get("prepared_in_stamp") if isinstance(tx_m, dict) else ""
+                prep_out = tx_m.get("prepared_out_stamp") if isinstance(tx_m, dict) else ""
+                reuse_prepared = False
+                repo_cfg: dict[str, Any] | None = None
+                if isinstance(prep_in, str) and isinstance(prep_out, str) and prep_in and prep_out:
+                    dist_root = ROOT / "dist"
+                    try:
+                        if not sync_route_workflow_table(ROOT):
+                            cur_in, cur_out = read_build_stamp(dist_root)
+                            if (
+                                dist_root.is_dir()
+                                and not dist_root.is_symlink()
+                                and all((dist_root / dh).is_dir() for dh in DIST_HARNESSES)
+                                and cur_in == prep_in
+                                and cur_out == prep_out
+                                and cur_in == compute_build_stamp(ROOT)
+                            ):
+                                repo_cfg = load_jstack_json(ROOT)
+                                _DIST_SCAN_READY = True
+                                reuse_prepared = True
+                    except CoreError as exc:
+                        raise InstallError(str(exc)) from exc
+                if not reuse_prepared:
+                    repo_cfg = ensure_dist_ready()
+                    for h in harnesses:
+                        preflight_harness_for_update(h, user_cfg)
+                assert repo_cfg is not None
                 touched: list[str] = []
                 for h in harnesses:
                     touched.append(h)

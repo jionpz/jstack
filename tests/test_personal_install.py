@@ -9,7 +9,7 @@ import sys
 import unittest
 from pathlib import Path
 
-from _harness import IsolatedEnv, JSTACK, REPO, init_git_repo, run_cmd
+from _harness import IsolatedEnv, JSTACK, REPO, disable_git_auto_gc, init_git_repo, make_mini_workspace, run_cmd
 
 
 def _fake_claude_shim() -> str:
@@ -327,9 +327,10 @@ class PersonalInstallV6Tests(unittest.TestCase):
 
     def _clone_release(self, origin: Path, dest: Path, *options: str) -> None:
         # Use Git's transport instead of copying loose objects while a commit may be repacking them.
-        result = run_cmd(["git", "clone", "-q", *options, origin.as_uri(), str(dest)])
+        result = run_cmd(["git", "clone", "-q", "-c", "gc.auto=0", "-c", "maintenance.auto=false", *options, origin.as_uri(), str(dest)])
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertTrue((dest / "jstack").is_file(), f"missing jstack in {dest}: {result.stderr}")
+        disable_git_auto_gc(dest)
 
     def _assert_zero_upstream_diff(self, pstack_dir: Path, matt_dir: Path) -> None:
         for sub in ("skills", "docs"):
@@ -496,18 +497,11 @@ class PersonalInstallV6Tests(unittest.TestCase):
     def test_update_version_rollback_and_return_to_latest_main(self) -> None:
         # Build a standalone mini git repo of jstack with an origin remote and two tagged versions.
         origin = self.iso.base / "jstack-origin"
-        origin.mkdir(parents=True)
-        shutil.copy2(REPO / "jstack", origin / "jstack")
-        (origin / "jstack").chmod(0o755)
-        shutil.copy2(REPO / "jstack.json", origin / "jstack.json")
-        shutil.copytree(REPO / "scripts", origin / "scripts", ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
-        shutil.copytree(REPO / "skills", origin / "skills")
+        make_mini_workspace(origin, include_scripts=True, include_dist=False)
         (origin / ".gitignore").write_text("dist/\n", encoding="utf-8")
-        ignore_fn = shutil.ignore_patterns("node_modules", "__pycache__", "*.pyc", ".DS_Store")
-        shutil.copytree(REPO / "upstream/pstack", origin / "upstream/pstack", ignore=ignore_fn)
-        shutil.copytree(REPO / "upstream/matt", origin / "upstream/matt", ignore=ignore_fn)
 
         run_cmd(["git", "init", "-qb", "main"], cwd=origin)
+        disable_git_auto_gc(origin)
         run_cmd(["git", "config", "user.name", "Rel"], cwd=origin)
         run_cmd(["git", "config", "user.email", "rel@example.com"], cwd=origin)
         # Seed a pre-v6 tag `v5.0.2` (without `jstack.json`) before committing v6 files.
@@ -915,21 +909,14 @@ sys.exit(2)
 
     def test_multi_harness_update_preflight_runtime_rollback_and_remote_fetch_warning(self) -> None:
         origin = self.iso.base / "upd-origin"
-        origin.mkdir(parents=True)
-        shutil.copy2(REPO / "jstack", origin / "jstack")
-        (origin / "jstack").chmod(0o755)
-        shutil.copy2(REPO / "jstack.json", origin / "jstack.json")
-        shutil.copytree(REPO / "scripts", origin / "scripts", ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
-        shutil.copytree(REPO / "skills", origin / "skills")
+        make_mini_workspace(origin, include_scripts=True, include_dist=False)
         (origin / ".gitignore").write_text("dist/\n", encoding="utf-8")
-        ignore_fn = shutil.ignore_patterns("node_modules", "__pycache__", "*.pyc", ".DS_Store")
-        shutil.copytree(REPO / "upstream/pstack", origin / "upstream/pstack", ignore=ignore_fn)
-        shutil.copytree(REPO / "upstream/matt", origin / "upstream/matt", ignore=ignore_fn)
 
         import re as _re
         core_py = origin / "scripts/jstack_core.py"
         core_py.write_text(_re.sub(r'JSTACK_VERSION = "[^"]+"', 'JSTACK_VERSION = "6.0.0"', core_py.read_text(encoding="utf-8")), encoding="utf-8")
         run_cmd(["git", "init", "-qb", "main"], cwd=origin)
+        disable_git_auto_gc(origin)
         run_cmd(["git", "config", "user.name", "Rel"], cwd=origin)
         run_cmd(["git", "config", "user.email", "rel@example.com"], cwd=origin)
         run_cmd(["git", "add", "-A"], cwd=origin)
@@ -1146,36 +1133,30 @@ sys.exit(2)
         smoke_iso.write_shim("claude", _fake_claude_shim())
         s_env = smoke_iso.env(inherit_path=False)
 
+        # Build a lightweight workspace copy (without recursing into full unittest suite) for all smoke sub-checks.
+        mini_ws = smoke_iso.base / "mini-check-ws"
+        make_mini_workspace(mini_ws, include_scripts=True, include_dist=True)
+        (mini_ws / "tests").mkdir()
+        (mini_ws / "tests/test_noop.py").write_text("import unittest\nclass T(unittest.TestCase):\n    def test_ok(self): pass\n", encoding="utf-8")
+        (mini_ws / "tests/bash32-compat.sh").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        (mini_ws / "tests/bash32-compat.sh").chmod(0o755)
+        mini_jstack = str(mini_ws / "jstack")
+
         # 4a. Optional harnesses (codex, pi, omp, opencode) absent -> marked skipped, smoke exits 0.
-        r_skip = run_cmd([str(JSTACK), "smoke"], env=s_env, timeout=120)
+        r_skip = run_cmd([mini_jstack, "smoke"], env=s_env, timeout=120)
         self.assertEqual(r_skip.returncode, 0, r_skip.stdout + r_skip.stderr)
         self.assertIn("- codex 未安装，跳过 smoke", r_skip.stdout)
         self.assertIn("✓ smoke 通过", r_skip.stdout)
 
         # 4b. Optional harness `codex` present in PATH and failing (exit 42) -> single smoke, full smoke, AND `check --smoke` exit non-zero!
         smoke_iso.write_shim("codex", "#!/bin/sh\nexit 42\n")
-        r_single_fail = run_cmd([str(JSTACK), "smoke", "codex"], env=s_env, timeout=60)
+        r_single_fail = run_cmd([mini_jstack, "smoke", "codex"], env=s_env, timeout=60)
         self.assertNotEqual(r_single_fail.returncode, 0)
-        r_all_fail = run_cmd([str(JSTACK), "smoke"], env=s_env, timeout=120)
+        r_all_fail = run_cmd([mini_jstack, "smoke"], env=s_env, timeout=120)
         self.assertNotEqual(r_all_fail.returncode, 0, r_all_fail.stdout + r_all_fail.stderr)
         self.assertIn("✗ codex smoke 失败", r_all_fail.stdout)
         self.assertIn("✗ smoke 未通过", r_all_fail.stdout)
 
-        # Verify `jstack check --smoke` on a lightweight workspace copy (without recursing into full unittest suite) also exits non-zero!
-        mini_ws = smoke_iso.base / "mini-check-ws"
-        mini_ws.mkdir(parents=True)
-        shutil.copy2(REPO / "jstack", mini_ws / "jstack")
-        (mini_ws / "jstack").chmod(0o755)
-        shutil.copy2(REPO / "jstack.json", mini_ws / "jstack.json")
-        shutil.copytree(REPO / "scripts", mini_ws / "scripts", ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
-        shutil.copytree(REPO / "skills", mini_ws / "skills")
-        (mini_ws / "upstream").mkdir()
-        (mini_ws / "upstream/pstack").symlink_to(REPO / "upstream/pstack")
-        (mini_ws / "upstream/matt").symlink_to(REPO / "upstream/matt")
-        (mini_ws / "tests").mkdir()
-        (mini_ws / "tests/test_noop.py").write_text("import unittest\nclass T(unittest.TestCase):\n    def test_ok(self): pass\n", encoding="utf-8")
-        (mini_ws / "tests/bash32-compat.sh").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
-        (mini_ws / "tests/bash32-compat.sh").chmod(0o755)
         smoke_iso.write_shim(
             "claude",
             _fake_claude_shim().replace(
@@ -1183,7 +1164,7 @@ sys.exit(2)
                 'if args[:2] == ["plugin", "validate"]:\n    sys.exit(0)\nsys.exit(2)\n',
             ),
         )
-        r_chk_smoke = run_cmd([str(mini_ws / "jstack"), "check", "--smoke"], cwd=mini_ws, env=s_env, timeout=120)
+        r_chk_smoke = run_cmd([mini_jstack, "check", "--smoke"], cwd=mini_ws, env=s_env, timeout=120)
         self.assertNotEqual(r_chk_smoke.returncode, 0, r_chk_smoke.stdout + r_chk_smoke.stderr)
         self.assertIn("✗ codex smoke 失败", r_chk_smoke.stdout)
 
@@ -1195,24 +1176,17 @@ sys.exit(2)
                 'if args[:2] == ["debug", "prompt-input"]:\n    print("prompt-input broken", file=sys.stderr)\n    sys.exit(1)\nsys.exit(2)\n',
             ),
         )
-        r_dbg_fail = run_cmd([str(JSTACK), "smoke", "codex"], env=s_env, timeout=60)
+        r_dbg_fail = run_cmd([mini_jstack, "smoke", "codex"], env=s_env, timeout=60)
         self.assertNotEqual(r_dbg_fail.returncode, 0)
         self.assertIn("prompt-input", r_dbg_fail.stdout)
 
     def test_marketplace_staging_cache_lifecycle_fresh_clone_preflight_and_oserror(self) -> None:
         # Build a clean mini git repo clone (without pre-built dist/) to test repo clean/move + fresh clone preflight.
         origin = self.iso.base / "mp-origin"
-        origin.mkdir(parents=True)
-        shutil.copy2(REPO / "jstack", origin / "jstack")
-        (origin / "jstack").chmod(0o755)
-        shutil.copy2(REPO / "jstack.json", origin / "jstack.json")
-        shutil.copytree(REPO / "scripts", origin / "scripts", ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
-        shutil.copytree(REPO / "skills", origin / "skills")
+        make_mini_workspace(origin, include_scripts=True, include_dist=False)
         (origin / ".gitignore").write_text("dist/\n", encoding="utf-8")
-        ignore_fn = shutil.ignore_patterns("node_modules", "__pycache__", "*.pyc", ".DS_Store")
-        shutil.copytree(REPO / "upstream/pstack", origin / "upstream/pstack", ignore=ignore_fn)
-        shutil.copytree(REPO / "upstream/matt", origin / "upstream/matt", ignore=ignore_fn)
         run_cmd(["git", "init", "-qb", "main"], cwd=origin)
+        disable_git_auto_gc(origin)
         run_cmd(["git", "config", "user.name", "Rel"], cwd=origin)
         run_cmd(["git", "config", "user.email", "rel@example.com"], cwd=origin)
         run_cmd(["git", "add", "-A"], cwd=origin)

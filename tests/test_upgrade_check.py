@@ -12,19 +12,12 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 import jstack_core as core  # noqa: E402
 
-from _harness import IsolatedEnv, REPO, run_cmd
+from _harness import IsolatedEnv, REPO, disable_git_auto_gc, make_mini_workspace, run_cmd
 
 
 def _clone_mini_workspace(dst: Path) -> Path:
-    """Create a self-contained copy of the v6 workspace for destructive check/upgrade tests."""
-    dst.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(REPO / "jstack.json", dst / "jstack.json")
-    shutil.copytree(REPO / "skills", dst / "skills")
-    ignore_fn = shutil.ignore_patterns("node_modules", "__pycache__", "*.pyc", ".DS_Store")
-    shutil.copytree(REPO / "upstream/pstack", dst / "upstream/pstack", ignore=ignore_fn)
-    shutil.copytree(REPO / "upstream/matt", dst / "upstream/matt", ignore=ignore_fn)
-    core.build_dist(dst)
-    return dst
+    """Create a slim self-contained copy of the v7 workspace for destructive check/upgrade tests."""
+    return make_mini_workspace(dst, include_scripts=False, include_dist=True)
 
 
 class UpgradeAndCheckGatesTests(unittest.TestCase):
@@ -183,6 +176,7 @@ class UpgradeAndCheckGatesTests(unittest.TestCase):
     def test_upgrade_lists_scripts_and_external_ops_at_top_and_is_idempotent(self) -> None:
         ws = _clone_mini_workspace(self.iso.base / "ws-up")
         run_cmd(["git", "init", "-qb", "main"], cwd=ws)
+        disable_git_auto_gc(ws)
         run_cmd(["git", "config", "user.name", "T"], cwd=ws)
         run_cmd(["git", "config", "user.email", "t@e.com"], cwd=ws)
         (ws / ".gitignore").write_text("dist/\n", encoding="utf-8")
@@ -192,6 +186,7 @@ class UpgradeAndCheckGatesTests(unittest.TestCase):
         (up_repo / ".claude-plugin").mkdir(parents=True, exist_ok=True)
         (up_repo / ".claude-plugin/plugin.json").write_text('{"name":"mattpocock-skills","version":"1.3.2"}\n', encoding="utf-8")
         run_cmd(["git", "init", "-qb", "main"], cwd=up_repo)
+        disable_git_auto_gc(up_repo)
         run_cmd(["git", "config", "user.name", "M"], cwd=up_repo)
         run_cmd(["git", "config", "user.email", "m@e.com"], cwd=up_repo)
         run_cmd(["git", "add", "-A"], cwd=up_repo)
@@ -357,6 +352,7 @@ class UpgradeAndCheckGatesTests(unittest.TestCase):
         pstack_up = self.iso.base / "pstack-local-up"
         shutil.copytree(ws / "upstream/pstack", pstack_up / "harness/pstack/claude-code")
         run_cmd(["git", "init", "-qb", "main"], cwd=pstack_up)
+        disable_git_auto_gc(pstack_up)
         run_cmd(["git", "config", "user.name", "P"], cwd=pstack_up)
         run_cmd(["git", "config", "user.email", "p@e.com"], cwd=pstack_up)
         mf = pstack_up / "harness/pstack/claude-code/.claude-plugin/plugin.json"
