@@ -346,7 +346,7 @@ smoke_project() {
 	}
 
 	local expected_n
-	expected_n=$(python3 -c 'import pathlib,sys; print(len([d for d in (pathlib.Path(sys.argv[1]) / ".agents/skills").iterdir() if (d / "SKILL.md").is_file()]))' "${clone}")
+	expected_n=$(python3 -c 'import pathlib,sys; print(len([d for d in (pathlib.Path(sys.argv[1]) / ".claude/skills").iterdir() if (d / "SKILL.md").is_file()]))' "${clone}")
 	[ "${expected_n}" -gt 0 ] || { say "✗ Project: 技能数为 0"; return 1; }
 
 	# OMP probe
@@ -443,19 +443,27 @@ PY
 				fi
 				sleep 1
 			done
-			python3 - "${dir}/oc-skills.json" "${clone}" "${expected_n}" <<'PY'
+			curl -s -u "opencode:${pw}" -G "http://127.0.0.1:${oc_port}/api/agent" --data-urlencode "location[directory]=${clone}" -o "${dir}/oc-agents.json" || true
+			python3 - "${dir}/oc-skills.json" "${dir}/oc-agents.json" "${clone}" "${expected_n}" <<'PY'
 import json, sys, collections
-clone_path = sys.argv[2]
-want = int(sys.argv[3])
+clone_path = sys.argv[3]
+want = int(sys.argv[4])
 d = json.load(open(sys.argv[1], encoding="utf-8")).get("data") or []
 mine = [x for x in d if clone_path in json.dumps(x, ensure_ascii=False)]
 names = [x.get("name") for x in mine]
 dups = [k for k, v in collections.Counter(names).items() if v > 1]
-bad_dirs = [x.get("path") for x in mine if "/.agents/skills/" not in str(x.get("path", ""))]
+bad_dirs = [x.get("path") for x in mine if "/.claude/skills/" not in str(x.get("path", ""))]
 if len(names) != want or dups or bad_dirs:
     print(f"OpenCode got {len(names)} want {want} dups={dups} bad_dirs={bad_dirs[:5]}")
     sys.exit(1)
-print(f"✓ Project/OpenCode: {len(names)} 个技能，无重复，均来自 .agents/skills")
+agents_raw = json.load(open(sys.argv[2], encoding="utf-8"))
+agents = agents_raw.get("data") if isinstance(agents_raw, dict) else agents_raw
+agents = agents or []
+pa_hits = [a for a in agents if isinstance(a, dict) and (a.get("name") == "poteto-agent" or a.get("id") == "poteto-agent")]
+if len(pa_hits) != 1:
+    print(f"OpenCode poteto-agent count={len(pa_hits)} (expected 1): {pa_hits}")
+    sys.exit(1)
+print(f"✓ Project/OpenCode: {len(names)} 个技能，无重复，均来自 .claude/skills；poteto-agent 唯一")
 PY
 		) || { say "✗ Project: OpenCode 技能探测失败"; return 1; }
 	else
@@ -466,7 +474,7 @@ PY
 	if command -v claude >/dev/null 2>&1; then
 		local h_claude="${dir}/home-claude"
 		mkdir -p "${h_claude}"
-		if (cd "${clone}" && CLAUDE_CONFIG_DIR="${h_claude}" claude plugin validate .claude/skills/jstack-project >"${dir}/claude-validate.log" 2>&1); then
+		if (cd "${clone}" && CLAUDE_CONFIG_DIR="${h_claude}" claude plugin validate .claude >"${dir}/claude-validate.log" 2>&1); then
 			say "✓ Project/Claude: plugin validate 通过"
 		else
 			say "✗ Project/Claude: plugin validate 失败"

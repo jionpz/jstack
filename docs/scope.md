@@ -34,7 +34,7 @@
 
 v5 的 ADR-0021（可用 `git show 80f3354:docs/adr/0021-self-contained-repo-and-personal-plugins.md` 查看）曾为避免冷克隆下 CAS 断链和个人/项目诊断混淆，移除了项目级安装，并明确放弃“团队自动获得完全一致的技能目录”这一保证。
 
-v7.1.0 通过 `./jstack install --project <仓库>` 恢复了这一能力：产物全部以普通文件提交进业务仓库（无符号链接、无需本机 CAS 或安装 jstack），主目录位于 `.agents/`，Claude Code 通过 `.claude/skills/jstack-project/` 项目内插件副本加载（避开个人安装的 `jstack` 插件），子代理定义按宿主分别写入 `.cursor/agents/`、`.omp/agents/`、`.opencode/agents/`、`.pi/agents/`。它只用于需要团队一致且不侵入其他项目的仓库；个人安装仍然可用，且与项目级安装互不登记。
+v7.1.0 通过 `./jstack install --project <仓库>` 恢复了这一能力：产物全部以普通文件提交进业务仓库（无符号链接、无需本机 CAS 或安装 jstack），单份放在 `.claude/` 下供各宿主共享裸名技能，Pi 经 `.pi/settings.json` 读取 `../.claude/skills`，子代理定义在 `.claude/agents/`（Claude Code 与 Cursor 共用）、`.omp/agents/`、`.opencode/agents/`、`.pi/agents/`。它只用于需要团队一致且不侵入其他项目的仓库；个人安装仍然可用，且与项目级安装互不登记。
 
 ## 已安装用户迁移
 

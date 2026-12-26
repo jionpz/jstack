@@ -29,10 +29,10 @@ jstack 把锁定版本的 [pstack](upstream/pstack/README.md) 和 [Matt Pocock �
 ./jstack uninstall --project /path/to/repo
 ```
 
-- **目录结构**：主目录在 `.agents/`（`skills/`、`docs/`、`LICENSE-*`、`jstack.lock.json`），供 OMP、Pi、OpenCode 2 和 Cursor 直接读取；Claude Code 不读 `.agents/skills/`，因此在 `.claude/skills/jstack-project/` 生成一份完整项目插件副本（插件名 `jstack-project`，技能与子代理带 `jstack-project:` 前缀，以避开个人安装的 `jstack` 插件），并写入 `.claude/rules/jstack.md`；各宿主子代理定义分别写入 `.cursor/agents/`、`.omp/agents/`、`.opencode/agents/`、`.pi/agents/`；`AGENTS.md` 追加受管块。全程只写普通文件，不使用符号链接，兼容 Windows。
-- **体积与更新**：两份完整副本共约 2×7.7M，随仓库提交，不登记到 `~/.config/jstack/config.json`。个人 `./jstack update` 不会修改项目；项目升级由维护者重跑 `./jstack update --project` 并提 PR。
-- **成员首次打开**：在 Claude Code 中，信任对话框默认选中 `No, exit`，需按方向键选到 `Yes, I trust this folder`，必要时执行 `/reload-plugins`；在 Pi 中需确认项目信任。
-- **与个人安装共存**：Claude Code 的项目插件命名为 `jstack-project`，专门避开个人安装的 `jstack` 插件；同一宿主同时存在个人安装和项目安装时，同名技能会以不同前缀各出现一份，`doctor --project` 会给出警告。
+- **目录结构**：全部内容只放一份在 `.claude/` 下（`skills/`、`docs/`、`README.md`、`LICENSE-*`、`agents/`、`rules/jstack.md`、`jstack.lock.json`），所有宿主共享同一份裸名技能；Pi 不读 `.claude/skills/`，在 `.pi/settings.json` 中合并 `"../.claude/skills"`；Claude Code 与 Cursor 读取 `.claude/agents/`，OMP、OpenCode、Pi 各自写入 `.omp/agents/`、`.opencode/agents/`、`.pi/agents/`；`AGENTS.md` 追加受管块。全程只写普通文件，不使用符号链接，兼容 Windows。
+- **体积与更新**：共约 7.7M，随仓库提交，不登记到 `~/.config/jstack/config.json`。个人 `./jstack update` 不会修改项目；项目升级由维护者重跑 `./jstack update --project` 并提 PR。从旧版 `.agents/` 布局升级时，重跑 `./jstack update --project` 会自动迁移并清理空目录。
+- **成员首次打开**：在 Claude Code 中，信任对话框默认选中 `No, exit`，需按方向键选到 `Yes, I trust this folder`；在 Pi 中需确认项目信任。
+- **与个人安装共存**：Claude Code 中个人安装使用 `pstack:`、`matt:`、`jstack:` 前缀，项目安装使用裸名，两者可并存；同一宿主同时存在个人安装和项目安装时，`doctor --project` 会给出警告。
 
 ## 更新和卸载
 
