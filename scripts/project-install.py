@@ -60,7 +60,7 @@ USAGE = """用法：
 
 说明：
   - 将 pstack、matt 与 route 全量写入仓库 .claude/（单份共享，裸名技能）；Pi 经 .pi/settings.json 读取 ../.claude/skills。
-  - Claude Code 与 Cursor 读 .claude/agents/；OMP、OpenCode、Pi 分别写入 .omp/agents/、.opencode/agents/、.pi/agents/；AGENTS.md 追加受管块。
+  - Claude Code 读 .claude/agents/；Cursor 读 .cursor/agents/；OMP、OpenCode、Pi 分别写入 .omp/agents/、.opencode/agents/、.pi/agents/；AGENTS.md 追加受管块。
   - 全程只写普通文件，不使用符号链接，兼容 Windows；不登记到 ~/.config/jstack/config.json。
   - --project 不能与 --harness 或 --dest 同时使用。
 """
@@ -285,9 +285,10 @@ def build_expected_files() -> tuple[dict[str, bytes], int]:
     # .claude/rules/jstack.md
     files[CLAUDE_RULE_REL] = CLAUDE_RULE_BYTES
 
-    # Agents: Claude Code & Cursor read .claude/agents/; OMP, OpenCode, Pi use their native dirs.
+    # Agents: each host reads its native project agents directory.
     for host, dst_rel in (
         ("claude-code", ".claude/agents"),
+        ("cursor", ".cursor/agents"),
         ("omp", ".omp/agents"),
         ("opencode", ".opencode/agents"),
         ("pi", ".pi/agents"),
@@ -610,7 +611,7 @@ def cmd_install(project: Path) -> int:
         f"写入 {len(to_write)} 个文件，删除 {len(to_delete)} 个旧文件）"
     )
     print("提示：")
-    print("  1. 用 git 提交 .claude/、.omp/agents/、.opencode/agents/、.pi/ 和 AGENTS.md。")
+    print("  1. 用 git 提交 .claude/、.cursor/agents/、.omp/agents/、.opencode/agents/、.pi/ 和 AGENTS.md。")
     print("  2. 成员在 Claude Code 中首次打开项目时，信任对话框默认选中 No, exit，需选 Yes, I trust this folder；Pi 首次打开也需确认信任。")
     return 0
 

@@ -114,6 +114,7 @@ class ProjectInstallTests(unittest.TestCase):
             ".claude/agents/comment-sicko.md",
             ".claude/rules/jstack.md",
             ".claude/jstack.lock.json",
+            ".cursor/agents/poteto-agent.md",
             ".omp/agents/poteto-agent.md",
             ".opencode/agents/poteto-agent.md",
             ".pi/agents/poteto-agent.md",
@@ -122,7 +123,7 @@ class ProjectInstallTests(unittest.TestCase):
         ):
             self.assertTrue((self.repo / rel).is_file(), f"missing {rel}")
 
-        for forbidden in (".agents", ".claude/skills/jstack", ".claude/skills/jstack-project", ".cursor/agents"):
+        for forbidden in (".agents", ".claude/skills/jstack", ".claude/skills/jstack-project"):
             self.assertFalse((self.repo / forbidden).exists(), f"should not create {forbidden}")
 
         expected_n = _expected_skill_count()

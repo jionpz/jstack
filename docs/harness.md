@@ -18,7 +18,7 @@ jstack 分发 `pstack`、`matt` 和 `jstack` 三个插件或对应目录。`jsta
 
 ## 项目级安装实测范围
 
-项目级安装（`--project <仓库>`）将技能、文档与回执集中放在 `.claude/` 下（单份共享、裸名技能、不使用符号链接），Pi 通过 `.pi/settings.json` 读取 `../.claude/skills`，子代理定义在 `.claude/agents/`（Claude Code 与 Cursor 共用）、`.omp/agents/`、`.opencode/agents/`、`.pi/agents/`。
+项目级安装（`--project <仓库>`）将技能、文档与回执集中放在 `.claude/` 下（单份共享、裸名技能、不使用符号链接），Pi 通过 `.pi/settings.json` 读取 `../.claude/skills`，子代理定义分别在 `.claude/agents/`（Claude Code）、`.cursor/agents/`（Cursor）、`.omp/agents/`、`.opencode/agents/`、`.pi/agents/`。
 
 | 宿主 | 读取位置 | 实测范围 |
 |---|---|---|
@@ -26,7 +26,7 @@ jstack 分发 `pstack`、`matt` 和 `jstack` 三个插件或对应目录。`jsta
 | Pi | `.pi/settings.json`（`../.claude/skills`）与 `.pi/agents/` | CLI 1.8.0，冷克隆下已实测通过 `.pi/settings.json` 发现全部 71 个技能且无重复 |
 | OpenCode 2 | `.claude/skills/` 与 `.opencode/agents/` | CLI 2.5.0，冷克隆下已实测发现全部 71 个技能且无重复（均来自 `.claude/skills/`），`poteto-agent` 唯一 |
 | Claude Code | `.claude/skills/`、`.claude/agents/` 与 `.claude/rules/jstack.md` | CLI 2.1.347：经信任对话框（默认选中 `No, exit`，需选 `Yes, I trust this folder`）接受后，`init` 事件中以裸名加载全部常驻技能（70/71；`typescript-best-practices` 带 `paths` 条件）与 2 个子代理；与个人安装的 `pstack:`/`jstack:` 插件共存 |
-| Cursor | `.claude/skills/` 与 `.claude/agents/` | 未验证 |
+| Cursor | `.claude/skills/` 与 `.cursor/agents/` | 已从 Cursor 3.32.25 源码确认扫描 `.claude/skills/`、监视 `.cursor/agents/`；运行时加载未验证 |
 
 ## 安装边界
 
@@ -34,4 +34,4 @@ jstack 分发 `pstack`、`matt` 和 `jstack` 三个插件或对应目录。`jsta
 - `here.md` 记录宿主、对照表和两家上游路径。模型角色配置由上游和宿主管理。旧版全局规则的处理见[迁移说明](scope.md)。
 - 每个插件在 `.jstack-receipts/` 记录文件摘要。Pi 与 OpenCode 2 使用 `jstack/.receipts/`。用户修改过的安装文件受回执保护。
 - 个人安装不向业务仓写文件，不修改全局说明或 `opencode.json`。宿主 CLI 可能更新插件登记，安装器不改用户设置的模型、推理档位和权限。
-- 项目级安装只写入目标仓库的 `.claude/`、`.omp/agents/`、`.opencode/agents/`、`.pi/agents/`、`.pi/settings.json`（JSON 合并）与 `AGENTS.md` 受管块，并由 `.claude/jstack.lock.json` 记录摘要以保护手改文件；不登记到本机配置。
+- 项目级安装只写入目标仓库的 `.claude/`、`.cursor/agents/`、`.omp/agents/`、`.opencode/agents/`、`.pi/agents/`、`.pi/settings.json`（JSON 合并）与 `AGENTS.md` 受管块，并由 `.claude/jstack.lock.json` 记录摘要以保护手改文件；不登记到本机配置。
