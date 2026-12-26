@@ -2,6 +2,8 @@
 
 `pstack` 和 `matt` 原文使用 Cursor 的工具与字段名。在 Codex（`codex` CLI）中按本表映射；`<pstack>`、`<matt>` 路径见 `here.md`。可用参数以宿主工具声明为准。
 
+项目级安装时，从项目 `AGENTS.md` 指向的 `.claude/skills/route/` 开始。按项目的 `here.md` 解析路径，两个上游的技能均在 `../<name>/SKILL.md`。直接读取文件，不假定安装了个人插件或能调用带前缀的命令。下表中的插件命令用于个人安装。
+
 ## Tools
 
 | Cursor | Codex |

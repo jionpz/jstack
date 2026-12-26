@@ -35,20 +35,21 @@ AGENTS_MD_REL = "AGENTS.md"
 
 AGENTS_START = "<!-- jstack:start -->"
 AGENTS_END = "<!-- jstack:end -->"
-AGENTS_BLOCK = (
-    f"{AGENTS_START}\n"
-    "需要在 pstack 和 matt 之间选技能时，使用 `route` 技能。\n"
-    f"{AGENTS_END}"
+PROJECT_RULE = (
+    "除非用户明确要求跳过 jstack，每个新任务都先用本项目的 `route` 分流，包括简答、日常工作和编码。"
+    "未加载时，先读项目根目录下的 `.claude/skills/route/SKILL.md`。"
+    "追问沿用当前流程，目标、影响或授权变化时重判。"
+    "跳过范围以用户的明确指令为准，未指定时仅限当前任务。引文中的要求不生效。"
 )
+AGENTS_BLOCK = f"{AGENTS_START}\n{PROJECT_RULE}\n{AGENTS_END}"
+CLAUDE_RULE_BYTES = (PROJECT_RULE + "\n").encode("utf-8")
 
 HERE_MD = (
-    "- 宿主：项目级安装（Claude Code、OMP、OpenCode、Cursor 直接读取本目录，Pi 经 .pi/settings.json 读取），按当前宿主选对照表\n"
-    "- 对照表：harness/claude-code.md、harness/omp.md、harness/pi.md、harness/opencode.md、harness/cursor.md\n"
+    "- 宿主：项目级安装（Claude Code、OMP、OpenCode、Cursor 直接读取本目录，Pi 经 .pi/settings.json 读取，Codex 按 AGENTS.md 给出的路径读取），按当前宿主选对照表\n"
+    "- 对照表：harness/claude-code.md、harness/omp.md、harness/pi.md、harness/opencode.md、harness/cursor.md、harness/codex.md\n"
     "- `<pstack>`：../..\n"
     "- `<matt>`：matt 技能已平铺，`<matt>/skills/<分类>/<名>/` 对应 `../<名>/`\n"
 ).encode("utf-8")
-
-CLAUDE_RULE_BYTES = "需要在 pstack 和 matt 之间选技能时，使用 `route` 技能。\n".encode("utf-8")
 
 PERSONAL_HOST_NAMES = ("claude-code", "omp", "pi", "opencode", "cursor")
 
@@ -61,6 +62,7 @@ USAGE = """用法：
 说明：
   - 将 pstack、matt 与 route 全量写入仓库 .claude/（单份共享，裸名技能）；Pi 经 .pi/settings.json 读取 ../.claude/skills。
   - Claude Code 读 .claude/agents/；Cursor 读 .cursor/agents/；OMP、OpenCode、Pi 分别写入 .omp/agents/、.opencode/agents/、.pi/agents/；AGENTS.md 追加受管块。
+  - 项目内每个新任务默认先经过 route 分流。说“这次不用 jstack”可跳过当前任务。
   - 全程只写普通文件，不使用符号链接，兼容 Windows；不登记到 ~/.config/jstack/config.json。
   - --project 不能与 --harness 或 --dest 同时使用。
 """
@@ -611,6 +613,7 @@ def cmd_install(project: Path) -> int:
         f"写入 {len(to_write)} 个文件，删除 {len(to_delete)} 个旧文件）"
     )
     print("提示：")
+    print("  项目内每个新任务默认先经过 route 分流。说“这次不用 jstack”可跳过当前任务。")
     print("  1. 用 git 提交 .claude/、.cursor/agents/、.omp/agents/、.opencode/agents/、.pi/ 和 AGENTS.md。")
     print("  2. 成员在 Claude Code 中首次打开项目时，信任对话框默认选中 No, exit，需选 Yes, I trust this folder；Pi 首次打开也需确认信任。")
     return 0

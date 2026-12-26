@@ -20,7 +20,7 @@ from typing import Any
 from urllib.parse import unquote
 
 ROOT = Path(os.environ["JSTACK_ROOT"]).resolve() if os.environ.get("JSTACK_ROOT") else Path(__file__).resolve().parent.parent
-JSTACK_VERSION = "7.1.0"
+JSTACK_VERSION = "7.2.0"
 DIST_HARNESSES = ("claude-code", "codex", "omp", "pi", "cursor", "opencode")
 ADAPTER_HARNESSES = ("claude-code", "codex", "pi", "omp", "cursor", "opencode", "generic")
 ADAPTER_CHECK_EXEMPT = {"claude-code.md", "cursor.md", "generic.md"}
@@ -299,7 +299,7 @@ def _claude_manifest_jstack(version: str) -> dict[str, Any]:
     return {
         "name": "jstack",
         "version": version,
-        "description": "按任务查找 pstack 和 matt 的技能入口与宿主对照表。",
+        "description": "按目标和风险分流日常与工程任务，按需组合 pstack 和 matt 技能。",
         "author": {"name": "jionpz"},
         "license": "MIT",
         "keywords": ["jstack", "route", "workflow", "pstack", "matt"],
@@ -334,7 +334,7 @@ def _marketplace_manifest() -> dict[str, Any]:
         "name": "jstack",
         "owner": {"name": "jionpz"},
         "metadata": {
-            "description": "pstack、matt 与 jstack 技能索引（route）本地插件集。"
+            "description": "pstack、matt 与 jstack 任务路由（route）本地插件集。"
         },
         "plugins": [
             {
@@ -358,7 +358,7 @@ def _marketplace_manifest() -> dict[str, Any]:
             {
                 "name": "jstack",
                 "source": "./jstack",
-                "description": "pstack 和 matt 的技能索引与宿主对照表。",
+                "description": "日常与工程任务分流、pstack 和 matt 技能索引与宿主对照表。",
                 "author": {"name": "jionpz"},
                 "license": "MIT",
                 "keywords": ["jstack", "route", "workflow"],

@@ -1,8 +1,15 @@
 # jstack
 
-jstack 把锁定版本的 [pstack](upstream/pstack/README.md) 和 [Matt Pocock 技能选集](https://github.com/mattpocock/skills) 装到多个宿主。需要选技能时，查 [`route` 索引](skills/route/SKILL.md)。已经知道用哪个技能，可以直接调用。
+jstack 把锁定版本的 [pstack](upstream/pstack/README.md) 和 [Matt Pocock 技能选集](https://github.com/mattpocock/skills) 装到多个宿主。项目级安装后，每个新任务默认先经过 [route](skills/route/SKILL.md)。说“这次不用 jstack”可以跳过当前任务。个人安装不写全局说明，按宿主能力发现技能，也可以显式调用。
 
-例如，想了解 pstack 有哪些剧本时查 `poteto-help`。要用 pstack 修 bug 时进入 `poteto-mode`，由它选择剧本。想把讨论整理成规格时查 matt 的 `to-spec`。这些入口可以独立使用。
+| 请求 | route 如何处理 |
+|---|---|
+| 翻译一句话、改错字 | 直接处理并核对，无需加载上游技能 |
+| 把会议记录整理成周报 | 区分已定事项与建议，回查人名和时间，需要润色时用 pstack 的 `unslop` |
+| 和我分轮推敲方案，确定后写成 RFC | 用 matt 的 `grilling` 讨论决策，再用 pstack 的 `technical-writing` 写文档 |
+| 修 bug | 进入 pstack 的 `poteto-mode`，由它选择剧本 |
+
+同一任务的追问沿用当前流程。点名技能时直接选中该入口。“直接回答”只调整表达，“本次会话不用 jstack”会在会话内跳过路由。
 
 ## 安装
 
@@ -44,7 +51,7 @@ jstack 把锁定版本的 [pstack](upstream/pstack/README.md) 和 [Matt Pocock �
 
 本机的 `~/.config/jstack/config.json` 由安装器维护。`harnesses` 登记宿主，`harnesses.generic.dest` 记录导出目录。模型选择、验证和交付流程由上游技能、宿主、用户和项目规则决定。安装或使用索引本身不授权对外操作。
 
-从 v7.0.0 升级到 v7.1.0 时运行 `./jstack update v7.1.0`；已有项目级安装的仓库，由维护者重跑 `./jstack update --project <仓库>` 并提 PR。
+已有 v7.1.0 项目启用默认路由时，由维护者在 v7.2.0 的 jstack 目录运行 `./jstack update --project <仓库>`，检查变更并提 PR。更新后新开会话。不要手改受管块或规则文件，安装器会保护手改内容并中止更新。
 
 从 v6 升级到 v7 时，运行 `./jstack update v7.0.0`。v7 移除了 `jstack stats`，停止写入模型规则，也不再使用自动合并名单和 matt 初始化默认值。请查看[职责边界与迁移说明](docs/scope.md)。从 v5 迁移前，先在旧版对每个用过的宿主运行 `./jstack uninstall --harness <名> --plugins flow,spec,pstack`，再安装新版。
 
