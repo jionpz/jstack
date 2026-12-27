@@ -393,3 +393,44 @@ class UpgradeAndCheckGatesTests(unittest.TestCase):
         bash_bin = "/bin/bash" if Path("/bin/bash").is_file() else "bash"
         res = run_cmd([bash_bin, str(archive / "tests/bash32-compat.sh")], cwd=archive, env=self.iso.env())
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+
+    def test_curated_pstack_skills_have_no_dangling_calls_to_pruned_pstack_skills(self) -> None:
+        import re
+
+        pruned_pstack_skills = {
+            "automate-me",
+            "correct",
+            "create-formal-verification-skill",
+            "ketchup-video",
+            "maintain-formal-verification-skill",
+            "make-bot-ui",
+            "no-prose",
+            "poteto-help",
+            "recall",
+            "reflect",
+            "reframe",
+            "sharpen",
+            "statechart",
+            "teach",
+        }
+        # Documented optional prompt in setup-pstack step 8 (noted in local adapter/docs).
+        documented_optional_refs = {
+            ("skills/setup-pstack/SKILL.md", "create-formal-verification-skill"),
+        }
+        pstack_skills_root = REPO / "upstream/pstack/skills"
+        picked_names = {d.name for d in pstack_skills_root.iterdir() if d.is_dir()}
+        self.assertEqual(picked_names & pruned_pstack_skills, set())
+
+        dangling: list[str] = []
+        for md in sorted(pstack_skills_root.rglob("*.md")):
+            rel_md = md.relative_to(REPO / "upstream/pstack").as_posix()
+            text = md.read_text(encoding="utf-8")
+            for pruned in sorted(pruned_pstack_skills):
+                if (rel_md, pruned) in documented_optional_refs:
+                    continue
+                pat = re.compile(
+                    rf"(?:\*\*{re.escape(pruned)}\*\*\s+skill|`/{re.escape(pruned)}`|(?<![A-Za-z0-9_.-])/{re.escape(pruned)}(?![A-Za-z0-9_./-])|\.\./{re.escape(pruned)}/)"
+                )
+                if pat.search(text):
+                    dangling.append(f"{rel_md} -> {pruned}")
+        self.assertEqual(dangling, [], f"Picked pstack skills reference pruned skills: {dangling}")

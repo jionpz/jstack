@@ -28,7 +28,12 @@ _smoke_make_clean_repo() {
 _smoke_check_clean_repo() {
 	local label=$1
 	local repo=$2
-	if [ -n "$(git -C "${repo}" status --porcelain)" ]; then
+	local st
+	st=$(git -C "${repo}" status --porcelain --untracked-files=all) || {
+		say "✗ ${label}: git status 执行失败（${repo}）"
+		return 1
+	}
+	if [ -n "${st}" ]; then
 		say "✗ ${label}: 业务仓库被改动"
 		return 1
 	fi
@@ -122,6 +127,17 @@ _smoke_lifecycle() {
 		return 1
 	}
 	diff -q "${log}.here" "${here_p}" >/dev/null || { say "✗ ${label}: 旧配置改变了 here.md"; return 1; }
+	"${ROOT}/jstack" doctor --harness "${harness}" ${extra_args[@]+"${extra_args[@]}"} --json >"${log}.post_update_doctor" 2>&1 || {
+		say "✗ ${label}: update 后 doctor 检查失败"
+		sed 's/^/  /' "${log}.post_update_doctor"
+		return 1
+	}
+	jq -e '.ok == true and .here.ok == true and .plugins.pstack.state == "discovered" and .plugins.matt.state == "discovered" and .plugins.jstack.state == "discovered"' "${log}.post_update_doctor" >/dev/null || {
+		say "✗ ${label}: update 后 doctor 状态异常"
+		sed 's/^/  /' "${log}.post_update_doctor"
+		return 1
+	}
+	_smoke_verify_upstream_zero_diff "${label} (post-update)" "${log}.post_update_doctor" || return 1
 	say "✓ ${label}: 安装、幂等重装、doctor、update 和旧配置隔离均通过"
 }
 
@@ -345,13 +361,45 @@ smoke_project() {
 		return 1
 	}
 
+	local expected_skills_file="${dir}/expected-skills.json"
+	python3 - "${ROOT}" "${clone}" "${expected_skills_file}" <<'PY' || { say "✗ Project: 技能集合校验失败"; return 1; }
+import json, pathlib, sys
+root = pathlib.Path(sys.argv[1])
+clone = pathlib.Path(sys.argv[2])
+out_p = pathlib.Path(sys.argv[3])
+sys.path.insert(0, str(root / "scripts"))
+import jstack_core as core
+cfg = core.load_jstack_json(root)
+want = {"route"}
+for src in ("pstack", "matt"):
+    picks = core.parse_source_picks(cfg, src)
+    up = root / "upstream" / src
+    for sm in (up / "skills").rglob("SKILL.md"):
+        rel = sm.relative_to(up).as_posix()
+        if picks == ["*"] or any(rel == p or rel.startswith(p + "/") for p in picks):
+            want.add(sm.parent.name)
+got = {d.name for d in (clone / ".claude/skills").iterdir() if d.is_dir() and (d / "SKILL.md").is_file()}
+if got != want or not want:
+    print(f"skill set mismatch: missing={sorted(want - got)} unexpected={sorted(got - want)}")
+    sys.exit(1)
+out_p.write_text(json.dumps(sorted(want), ensure_ascii=False) + "\n", encoding="utf-8")
+PY
 	local expected_n
-	expected_n=$(python3 -c 'import pathlib,sys; print(len([d for d in (pathlib.Path(sys.argv[1]) / ".claude/skills").iterdir() if (d / "SKILL.md").is_file()]))' "${clone}")
+	expected_n=$(jq 'length' "${expected_skills_file}")
 	[ "${expected_n}" -gt 0 ] || { say "✗ Project: 技能数为 0"; return 1; }
 
 	# Codex reads the project rule through AGENTS.md, without any personal plugins.
 	if command -v codex >/dev/null 2>&1; then
 		local h_codex="${dir}/home-codex"
+		local expected_rule_file="${dir}/expected-rule.txt"
+		python3 - "${clone}/AGENTS.md" "${expected_rule_file}" <<'PY' || { say "✗ Project/Codex: 无法提取 AGENTS.md 受管块"; return 1; }
+import pathlib, re, sys
+txt = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
+m = re.search(r"<!-- jstack:start -->\n(.*?)\n<!-- jstack:end -->", txt, re.S)
+if not m or not m.group(1).strip():
+    sys.exit(1)
+pathlib.Path(sys.argv[2]).write_text(m.group(1).strip(), encoding="utf-8")
+PY
 		mkdir -p "${h_codex}/.codex"
 		(cd "${clone}" && env -i PATH="${PATH}" HOME="${h_codex}" CODEX_HOME="${h_codex}/.codex" \
 			codex debug prompt-input "整理一份周报") >"${dir}/project-input.json" 2>"${dir}/project-input.err" || {
@@ -359,12 +407,12 @@ smoke_project() {
 			tail -15 "${dir}/project-input.err"
 			return 1
 		}
-		jq -e --rawfile rule "${clone}/.claude/rules/jstack.md" \
+		jq -e --rawfile rule "${expected_rule_file}" \
 			'any(.[] | .content[]?.text // empty; contains($rule | rtrimstr("\n")))' "${dir}/project-input.json" >/dev/null || {
-			say "✗ Project/Codex: 会话输入中缺少默认路由规则"
+			say "✗ Project/Codex: 会话输入中缺少项目路由规则"
 			return 1
 		}
-		say "✓ Project/Codex: 会话输入包含默认路由规则"
+		say "✓ Project/Codex: 会话输入包含项目路由规则"
 	else
 		say "- Project/Codex: 未安装 codex，跳过"
 	fi
@@ -374,9 +422,9 @@ smoke_project() {
 		local h_omp="${dir}/home-omp"
 		mkdir -p "${h_omp}"
 		(cd "${clone}" && (printf '{"type":"get_available_commands","id":"1"}\n'; sleep 9) | HOME="${h_omp}" ANTHROPIC_API_KEY=dummy omp --mode rpc >"${dir}/omp-rpc.txt" 2>&1)
-		python3 - "${dir}/omp-rpc.txt" "${expected_n}" <<'PY' || { say "✗ Project: OMP 技能探测失败"; return 1; }
-import json, sys, collections
-want = int(sys.argv[2])
+		python3 - "${dir}/omp-rpc.txt" "${expected_skills_file}" <<'PY' || { say "✗ Project: OMP 技能探测失败"; return 1; }
+import json, pathlib, sys, collections
+want = set(json.loads(pathlib.Path(sys.argv[2]).read_text(encoding="utf-8")))
 for line in open(sys.argv[1], encoding="utf-8", errors="replace"):
     try:
         o = json.loads(line)
@@ -388,12 +436,13 @@ for line in open(sys.argv[1], encoding="utf-8", errors="replace"):
             sys.exit(1)
         d = o["data"]
         cmds = d.get("commands", d) if isinstance(d, dict) else d
-        sk = [x["name"] for x in cmds if x.get("source") == "skill"]
+        sk = [str(x["name"]).removeprefix("skill:") for x in cmds if x.get("source") == "skill"]
         dups = [k for k, v in collections.Counter(sk).items() if v > 1]
-        if len(sk) != want or dups:
-            print(f"OMP got {len(sk)} want {want} dups={dups}")
+        got = set(sk)
+        if got != want or dups:
+            print(f"OMP mismatch: missing={sorted(want - got)} unexpected={sorted(got - want)} dups={dups}")
             sys.exit(1)
-        print(f"✓ Project/OMP: {len(sk)} 个技能，无重复")
+        print(f"✓ Project/OMP: {len(sk)} 个技能精确匹配，无重复")
         sys.exit(0)
 print("OMP: no RPC response")
 sys.exit(1)
@@ -407,10 +456,10 @@ PY
 		local h_pi="${dir}/home-pi/agent"
 		mkdir -p "${h_pi}"
 		(cd "${clone}" && (printf '{"type":"get_commands","id":"1"}\n'; sleep 8) | PI_CODING_AGENT_DIR="${h_pi}" pi --mode rpc --approve --no-session >"${dir}/pi-rpc.txt" 2>&1)
-		python3 - "${dir}/pi-rpc.txt" "${clone}" "${expected_n}" <<'PY' || { say "✗ Project: Pi 技能探测失败"; return 1; }
-import json, sys, collections
+		python3 - "${dir}/pi-rpc.txt" "${clone}" "${expected_skills_file}" <<'PY' || { say "✗ Project: Pi 技能探测失败"; return 1; }
+import json, pathlib, sys, collections
 clone_path = sys.argv[2]
-want = int(sys.argv[3])
+want = set(json.loads(pathlib.Path(sys.argv[3]).read_text(encoding="utf-8")))
 for line in open(sys.argv[1], encoding="utf-8", errors="replace"):
     try:
         o = json.loads(line)
@@ -419,12 +468,13 @@ for line in open(sys.argv[1], encoding="utf-8", errors="replace"):
     if o.get("type") == "response" and o.get("id") == "1":
         cmds = (o.get("data") or {}).get("commands") or []
         sk = [c for c in cmds if c.get("source") == "skill" and clone_path in json.dumps(c, ensure_ascii=False)]
-        names = [c["name"] for c in sk]
+        names = [str(c["name"]).removeprefix("skill:") for c in sk]
         dups = [k for k, v in collections.Counter(names).items() if v > 1]
-        if len(names) != want or dups:
-            print(f"Pi got {len(names)} want {want} dups={dups}")
+        got = set(names)
+        if got != want or dups:
+            print(f"Pi mismatch: missing={sorted(want - got)} unexpected={sorted(got - want)} dups={dups}")
             sys.exit(1)
-        print(f"✓ Project/Pi: {len(names)} 个技能，无重复")
+        print(f"✓ Project/Pi: {len(names)} 个技能精确匹配，无重复")
         sys.exit(0)
 print("Pi: no RPC response")
 sys.exit(1)
@@ -464,17 +514,18 @@ PY
 				sleep 1
 			done
 			curl -s -u "opencode:${pw}" -G "http://127.0.0.1:${oc_port}/api/agent" --data-urlencode "location[directory]=${clone}" -o "${dir}/oc-agents.json" || true
-			python3 - "${dir}/oc-skills.json" "${dir}/oc-agents.json" "${clone}" "${expected_n}" <<'PY'
-import json, sys, collections
+			python3 - "${dir}/oc-skills.json" "${dir}/oc-agents.json" "${clone}" "${expected_skills_file}" <<'PY'
+import json, pathlib, sys, collections
 clone_path = sys.argv[3]
-want = int(sys.argv[4])
+want = set(json.loads(pathlib.Path(sys.argv[4]).read_text(encoding="utf-8")))
 d = json.load(open(sys.argv[1], encoding="utf-8")).get("data") or []
 mine = [x for x in d if clone_path in json.dumps(x, ensure_ascii=False)]
 names = [x.get("name") for x in mine]
 dups = [k for k, v in collections.Counter(names).items() if v > 1]
 bad_dirs = [x.get("path") for x in mine if "/.claude/skills/" not in str(x.get("path", ""))]
-if len(names) != want or dups or bad_dirs:
-    print(f"OpenCode got {len(names)} want {want} dups={dups} bad_dirs={bad_dirs[:5]}")
+got = set(names)
+if got != want or dups or bad_dirs:
+    print(f"OpenCode mismatch: missing={sorted(want - got)} unexpected={sorted(got - want)} dups={dups} bad_dirs={bad_dirs[:5]}")
     sys.exit(1)
 agents_raw = json.load(open(sys.argv[2], encoding="utf-8"))
 agents = agents_raw.get("data") if isinstance(agents_raw, dict) else agents_raw
@@ -483,7 +534,7 @@ pa_hits = [a for a in agents if isinstance(a, dict) and (a.get("name") == "potet
 if len(pa_hits) != 1:
     print(f"OpenCode poteto-agent count={len(pa_hits)} (expected 1): {pa_hits}")
     sys.exit(1)
-print(f"✓ Project/OpenCode: {len(names)} 个技能，无重复，均来自 .claude/skills；poteto-agent 唯一")
+print(f"✓ Project/OpenCode: {len(names)} 个技能精确匹配，无重复，均来自 .claude/skills；poteto-agent 唯一")
 PY
 		) || { say "✗ Project: OpenCode 技能探测失败"; return 1; }
 	else
@@ -524,6 +575,11 @@ PY
 
 cmd_smoke() {
 	local which=${1:-all}
+	if [ "${which}" = "live" ]; then
+		shift || true
+		python3 -sEB "${ROOT}/scripts/smoke_live.py" "$@"
+		return $?
+	fi
 	local harness
 	local harnesses
 	local rc=0
@@ -532,7 +588,7 @@ cmd_smoke() {
 	case ${which} in
 	all) harnesses="claude-code codex pi omp cursor opencode generic project" ;;
 	claude-code | codex | pi | omp | cursor | opencode | generic | project) harnesses=${which} ;;
-	*) die "用法：./jstack smoke [claude-code|codex|pi|omp|cursor|opencode|generic|project|all]" ;;
+	*) die "用法：./jstack smoke [claude-code|codex|pi|omp|cursor|opencode|generic|project|all|live]" ;;
 	esac
 	for harness in ${harnesses}; do
 		if [ "${harness}" != cursor ] && [ "${harness}" != generic ] && [ "${harness}" != project ] && ! harness_present "${harness}"; then

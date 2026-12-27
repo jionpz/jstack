@@ -1369,3 +1369,39 @@ sys.exit(2)
             self.assertNotIn("Traceback", ro_res.stderr + ro_res.stdout)
         finally:
             ro_pdir.chmod(0o755)
+
+        # 5. Host CLI returning a stale cached superset tree on same version (e.g. unpicked `poteto-help`)
+        #    is rejected by post-install `diff_trees` AND rolled back cleanly so config.json stays untouched!
+        stale_home = self.iso.base / "stale-cli-home"
+        stale_cc = stale_home / ".claude"
+        stale_cfg = stale_home / ".config/jstack/config.json"
+        stale_shim_bin = self.iso.base / "stale-bin"
+        stale_shim_bin.mkdir(parents=True, exist_ok=True)
+        bad_claude = stale_shim_bin / "claude"
+        bad_claude.write_text(
+            _fake_claude_shim().replace(
+                "shutil.copytree(src, dst)",
+                "shutil.copytree(src, dst)\n"
+                "    if name == 'pstack':\n"
+                "        extra = dst / 'skills/poteto-help/SKILL.md'\n"
+                "        extra.parent.mkdir(parents=True, exist_ok=True)\n"
+                "        extra.write_text('---\\nname: poteto-help\\n---\\n')\n",
+            ),
+            encoding="utf-8",
+        )
+        bad_claude.chmod(0o755)
+        r_stale_cli = run_cmd(
+            [str(get_shared_mini_jstack()), "install", "--harness", "claude-code"],
+            env={
+                **self.env,
+                "PATH": f"{stale_shim_bin}:{self.env['PATH']}",
+                "HOME": str(stale_home),
+                "XDG_CONFIG_HOME": str(stale_home / ".config"),
+                "JSTACK_CONFIG": str(stale_cfg),
+                "CLAUDE_CONFIG_DIR": str(stale_cc),
+            },
+        )
+        self.assertNotEqual(r_stale_cli.returncode, 0)
+        self.assertIn("当前选集不一致", r_stale_cli.stderr)
+        self.assertFalse(stale_cfg.exists())
+        self.assertFalse((stale_cc / "plugins/.jstack-receipts/pstack.json").exists())

@@ -124,7 +124,7 @@ def disable_git_auto_gc(repo: Path) -> None:
 
 
 def make_mini_workspace(dst: Path, *, include_scripts: bool = False, include_dist: bool = True) -> Path:
-    """Create a slimmed workspace copy (pruning unlinked statechart assets & guide JPEGs) cached per process."""
+    """Create an isolated workspace copy from the curated repo sources, cached per process."""
     tpl = _tpl_root() / "mini-ws"
     if not tpl.exists():
         stage = _tpl_root() / "mini-ws-building"
@@ -135,33 +135,13 @@ def make_mini_workspace(dst: Path, *, include_scripts: bool = False, include_dis
         shutil.copytree(REPO / "skills", stage / "skills")
         base_ignore = shutil.ignore_patterns("node_modules", "__pycache__", "*.pyc", ".DS_Store")
         shutil.copytree(REPO / "upstream/matt", stage / "upstream/matt", ignore=base_ignore)
+        shutil.copytree(REPO / "upstream/pstack", stage / "upstream/pstack", ignore=base_ignore)
 
-        up_p = REPO / "upstream/pstack"
-        dst_p = stage / "upstream/pstack"
-        for rel_item in (".claude-plugin", "plugin.json", "LICENSE", "agents", "docs/harness"):
-            src_item = up_p / rel_item
-            if src_item.is_dir():
-                shutil.copytree(src_item, dst_p / rel_item, ignore=base_ignore)
-            elif src_item.is_file():
-                (dst_p / rel_item).parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(src_item, dst_p / rel_item)
         scripts_str = str(REPO / "scripts")
         if scripts_str not in sys.path:
             sys.path.insert(0, scripts_str)
         import jstack_core as core
 
-        cfg = json.loads((stage / "jstack.json").read_text(encoding="utf-8"))
-        pstack_dirs = {Path(rel).parent for _, src, rel in core.workflow_entries(cfg) if src == "pstack"}
-        for rel in sorted(pstack_dirs):
-            shutil.copytree(up_p / rel, dst_p / rel, ignore=base_ignore)
-        (dst_p / "README.md").write_text("# pstack\n", encoding="utf-8")
-        (dst_p / "skills/poteto-help/SKILL.md").write_text(
-            "---\nname: poteto-help\ndescription: help\n---\n# poteto-help\n",
-            encoding="utf-8",
-        )
-
-        cfg["sources"]["pstack"]["tree"] = core.tree_hash(stage / "upstream/pstack")
-        (stage / "jstack.json").write_text(json.dumps(cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         core.build_dist(stage)
         os.replace(stage, tpl)
 

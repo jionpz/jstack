@@ -1,6 +1,6 @@
 # Pi 对照表
 
-`pstack` 和 `matt` 原文使用 Cursor 的工具与字段名。在 Pi（`pi-coding-agent`）中按本表映射；子代理工具 `Agent` 来自 `@tintinweb/pi-subagents`。`<pstack>`、`<matt>` 路径见 `here.md`。可用参数以宿主工具声明为准。
+`pstack` 和 `matt` 原文使用 Cursor 的工具与字段名。在 Pi（`pi-coding-agent`）中按本表映射；子代理工具 `Agent` 来自 `@tintinweb/pi-subagents`（未安装该扩展时无 `Agent` 工具，按能力受限规则在主会话完成或说明）。`<pstack>`、`<matt>` 路径见 `here.md`；项目级安装经 `.pi/settings.json` 读取平铺在 `.claude/skills/<name>/SKILL.md` 的技能，子代理位于 `.pi/agents/`。可用参数以宿主工具声明为准。
 
 ## Tools
 
@@ -18,7 +18,7 @@
 | Cursor | Pi |
 | --- | --- |
 | `subagent_type: generalPurpose` | `subagent_type: "general-purpose"`（`inherit_context` 保持默认 `false`）。 |
-| `poteto-agent`, `comment-sicko` | 安装器已写入 `~/.pi/agent/agents/poteto-agent.md` 与 `comment-sicko.md`，直接传同名 `subagent_type`；若文件不存在，改派 `"general-purpose"` 并把读取对应文件的指令放进 `prompt`。 |
+| `poteto-agent`, `comment-sicko` | 安装器已写入个人 `~/.pi/agent/agents/` 或项目 `.pi/agents/` 下的 `poteto-agent.md` 与 `comment-sicko.md`，直接传同名 `subagent_type`；若文件不存在，改派 `"general-purpose"` 并把读取对应文件的指令放进 `prompt`。 |
 | The `model:` line in `poteto-agent`'s file | 安装器生成 `~/.pi/agent/agents/poteto-agent.md` 时已去掉固定 `model`，调用 `Agent` 时可传 `model` 与 `thinking`（`inherit-parent` 则省略）。 |
 | `readonly: true` | `subagent_type: "Explore"` 仍可能拥有 `bash`，不保证只读。 |
 | `readonly: false` | `subagent_type: "general-purpose"`。 |

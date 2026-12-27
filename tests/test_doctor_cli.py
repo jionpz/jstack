@@ -224,3 +224,18 @@ class DoctorV6Tests(unittest.TestCase):
         self.assertEqual(r_cc_unreg.returncode, 1)
         self.assertIn("PLUGIN_INACTIVE", {d["code"] for d in json.loads(r_cc_unreg.stdout)["diagnostics"]})
         inst_p.write_text(orig_inst, encoding="utf-8")
+
+        # Selection drift: extra unpicked skill inside jstack-owned cache dir is flagged PLUGIN_BROKEN,
+        # whereas a third-party marketplace plugin (`pstack@thirdparty`) reports SOURCE_CONFLICT instead of drift.
+        cc_inst_obj = json.loads(orig_inst)
+        cc_pstack_ip = Path(cc_inst_obj["plugins"]["pstack@jstack"][0]["installPath"])
+        stale_sk = cc_pstack_ip / "skills/poteto-help/SKILL.md"
+        stale_sk.parent.mkdir(parents=True, exist_ok=True)
+        stale_sk.write_text("---\nname: poteto-help\ndescription: old\n---\n", encoding="utf-8")
+        r_drift = run_cmd([str(JSTACK), "doctor", "--harness", "claude-code", "--json"], env=self.env)
+        self.assertEqual(r_drift.returncode, 1)
+        rep_drift = json.loads(r_drift.stdout)
+        self.assertIn("PLUGIN_BROKEN", {d["code"] for d in rep_drift["diagnostics"]})
+        self.assertIn("poteto-help", json.dumps(rep_drift, ensure_ascii=False))
+        shutil.rmtree(stale_sk.parent)
+        self.assertEqual(run_cmd([str(JSTACK), "doctor", "--harness", "claude-code"], env=self.env).returncode, 0)

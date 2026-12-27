@@ -2,7 +2,7 @@
 
 `pstack` 和 `matt` 原文使用 Cursor 的工具与字段名。在 Codex（`codex` CLI）中按本表映射；`<pstack>`、`<matt>` 路径见 `here.md`。可用参数以宿主工具声明为准。
 
-项目级安装时，从项目 `AGENTS.md` 指向的 `.claude/skills/route/` 开始。按项目的 `here.md` 解析路径，两个上游的技能均在 `../<name>/SKILL.md`。直接读取文件，不假定安装了个人插件或能调用带前缀的命令。下表中的插件命令用于个人安装。
+项目级安装时，从项目 `AGENTS.md` 指向的 `.claude/skills/route/` 开始。按项目的 `here.md` 解析路径：两个上游的技能均平铺在 `../<name>/SKILL.md`（即 `.claude/skills/<name>/SKILL.md`），经 Codex 头部清洗的代理定义位于 `../../docs/agents/<agent-name>.md`（即 `.claude/docs/agents/<agent-name>.md`）。直接读取本地文件，不假定安装了个人插件或能调用带前缀的命令。下表中的插件命令用于个人安装。
 
 ## Tools
 
@@ -11,18 +11,18 @@
 | `Task` | `spawn_agent`（取决于当前会话的工具和权限）。读写文件用 `shell`（`sed -n`、`rg`）与 `apply_patch`，查看图片用 `view_image`。 |
 | `AskQuestion` | 会话提供 `request_user_input` 时用它；`codex exec` 非交互模式没有该工具，直接用纯文本提问。 |
 | Open a todolist, or copy steps into the todolist tool | 会话提供的 `update_plan`。 |
-| Run another pstack skill (`/name` or "the **name** skill") | 用 `shell` 直接读取 `<pstack>/skills/<name>/SKILL.md` 照着做；对用户提示命令时写 `$pstack:<name>`。 |
-| 调用 `matt` 技能或没有 `Skill` 工具时 | Codex 没有 `Skill` 工具；直接读取 `<matt>/skills/<分类>/<name>/SKILL.md` 或目标技能的 `SKILL.md` 照着做。 |
+| Run another pstack skill (`/name` or "the **name** skill") | 用 `shell` 直接读取 `<pstack>/skills/<name>/SKILL.md`（项目级为 `.claude/skills/<name>/SKILL.md`）照着做；个人安装对用户提示命令时写 `$pstack:<name>`。 |
+| 调用 `matt` 技能或没有 `Skill` 工具时 | Codex 没有 `Skill` 工具；个人安装读取 `<matt>/skills/<分类>/<name>/SKILL.md`，项目级读取 `.claude/skills/<name>/SKILL.md` 照着做。 |
 | `Grep`, `Glob` | 用 `shell` 执行 `rg` / `rg --files`。 |
 
 ## Subagent fields
 
 | Cursor | Codex |
 | --- | --- |
-| `subagent_type: generalPurpose` | `agent_type: "default"`（内置有 `default`、写代码的 `worker`、只读的 `explorer`）。 |
-| `poteto-agent`, `comment-sicko` | 优先使用 `~/.codex/agents/` 中的同名 TOML 代理。若宿主仅支持通用代理，可在任务中引用 `<pstack>/agents/<name>.md` 的绝对路径。 |
-| The `model:` line in `poteto-agent`'s file | 安装器已去掉 Cursor 专属 `model` 字段；在 `spawn_agent` 时可传 `model` 与推理档位（`inherit-parent` 则省略）。 |
-| `readonly: true` | 只读角色可用时映射到 `agent_type: "explorer"`。实际权限以宿主为准。 |
+| `subagent_type: generalPurpose` | `agent_type: "default"`（内置有 `default`、写代码的 `worker`、探索用的 `explorer`；以当前会话实际声明的类型为准）。 |
+| `poteto-agent`, `comment-sicko` | jstack 默认不生成 TOML 代理；仅当当前会话已加载并确认可调用用户自建的同名 TOML 角色时直接按名派发。否则按上游例外（`auto`/`inherit-parent` 用通用角色，`interrogate`/`swarm` 遵其自带角色）或派发内置角色（写代码用 `"worker"`/`"default"`，`comment-sicko` 等审查可用 `"explorer"`），并在提示词开头严格按顺序给出绝对路径：① 首行 `Read <poteto-mode目录绝对路径>/worker.md before anything else.`；② 次行 `Then read <代理目录绝对路径>/<agent-name>.md.`（个人安装为 `<pstack>/agents/`，项目级为 `<pstack>/docs/agents/`）；③ 第三行 `The poteto-mode SKILL.md is at <poteto-mode目录绝对路径>/SKILL.md.`。 |
+| The `model:` line in `poteto-agent`'s file | 安装器已去掉 Cursor 专属 `model` 字段；在 `spawn_agent` 时可传 `model` 与推理档位（`inherit-parent` 或 `auto` 则省略）。 |
+| `readonly: true` | 只读角色可用时映射到 `agent_type: "explorer"`；角色名不单独构成只读保证，实际权限以宿主沙箱为准。 |
 | `readonly: false` | `agent_type: "worker"` 或 `"default"`，受当前权限限制。 |
 | `environment: "cloud"` | 无等价字段。本地文件隔离可用 `git worktree`。 |
 | `environment: "local"` | 省略。 |
@@ -45,10 +45,10 @@
 
 | Cursor | Codex |
 | --- | --- |
-| `.cursor/skills/`, `~/.cursor/skills/` | `.agents/skills/`、`~/.agents/skills/` 及已安装插件内的 `skills/`。 |
-| `~/.cursor/plugins/`, `.cursor-plugin/plugin.json` | `$CODEX_HOME/plugins/cache/jstack/<插件>/<版本>/`，清单为 `.claude-plugin/plugin.json`；真实路径见 `here.md`。 |
+| `.cursor/skills/`, `~/.cursor/skills/` | 项目级 `.claude/skills/`、`.agents/skills/`，用户级 `~/.agents/skills/` 及已安装插件内的 `skills/`。 |
+| `~/.cursor/plugins/`, `.cursor-plugin/plugin.json` | 个人安装为 `$CODEX_HOME/plugins/cache/jstack/<插件>/<版本>/`（清单 `.claude-plugin/plugin.json`）；项目级为 `.claude/`；真实路径见 `here.md`。 |
 | `.cursor/rules/*.mdc`, always-applied rules | 仓库 `AGENTS.md` 与用户 `~/.codex/AGENTS.md`；Codex 不读 `.mdc`。 |
-| `https://github.com/cursor/plugins/blob/main/pstack/<path>` | 本地 `<pstack>/<path>` 存在时直接读本地文件，不要联网抓取；给用户贴链接时保留原 URL。 |
+| `https://github.com/cursor/plugins/blob/main/pstack/<path>` | 本地 `<pstack>/<path>` 存在时直接读本地文件，不要联网抓取（精选集不含 `docs/guide/`、`README.md` 与形式化验证链）；给用户贴链接时保留原 URL。 |
 | Transcripts in `~/.cursor/projects/<slug>/agent-transcripts/` | `~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl`，只读当前工作区最新的会话记录。 |
 
 ## Cursor-only features

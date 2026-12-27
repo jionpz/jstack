@@ -123,7 +123,8 @@ class ProjectInstallTests(unittest.TestCase):
             ".claude/skills/route/SKILL.md",
             ".claude/skills/route/here.md",
             ".claude/docs/harness/claude-code.md",
-            ".claude/README.md",
+            ".claude/docs/agents/poteto-agent.md",
+            ".claude/docs/agents/comment-sicko.md",
             ".claude/LICENSE-pstack",
             ".claude/LICENSE-matt",
             ".claude/agents/poteto-agent.md",
@@ -139,19 +140,35 @@ class ProjectInstallTests(unittest.TestCase):
         ):
             self.assertTrue((self.repo / rel).is_file(), f"missing {rel}")
 
-        for forbidden in (".agents", ".claude/skills/jstack", ".claude/skills/jstack-project"):
+        for forbidden in (".agents", ".claude/README.md", ".claude/skills/jstack", ".claude/skills/jstack-project"):
             self.assertFalse((self.repo / forbidden).exists(), f"should not create {forbidden}")
 
+        if os.name != "nt":
+            for exec_rel in (
+                ".claude/skills/poteto-mode/scripts/watch-pr/watch-pr",
+                ".claude/skills/poteto-mode/scripts/worktree-audit.sh",
+                ".claude/skills/show-me-your-work/scripts/log.sh",
+            ):
+                p_exec = self.repo / exec_rel
+                self.assertTrue(p_exec.is_file(), exec_rel)
+                self.assertTrue(bool(p_exec.stat().st_mode & 0o100), f"expected +x on {exec_rel}")
+
         expected_n = _expected_skill_count()
+        self.assertEqual(expected_n, 57)
         skills = sorted(d.name for d in (self.repo / ".claude/skills").iterdir() if (d / "SKILL.md").is_file())
         self.assertEqual(len(skills), expected_n)
 
-        rule = (self.repo / ".claude/rules/jstack.md").read_text(encoding="utf-8").strip()
+        claude_rule = (self.repo / ".claude/rules/jstack.md").read_text(encoding="utf-8").strip()
         agents = (self.repo / "AGENTS.md").read_text(encoding="utf-8")
-        self.assertIn(f"<!-- jstack:start -->\n{rule}\n<!-- jstack:end -->", agents)
-        self.assertIn("除非用户明确要求跳过 jstack", rule)
-        self.assertIn("每个新任务", rule)
-        self.assertIn(".claude/skills/route/SKILL.md", rule)
+        m_blk = re.search(r"<!-- jstack:start -->\n(.*?)\n<!-- jstack:end -->", agents, re.S)
+        self.assertIsNotNone(m_blk)
+        assert m_blk is not None
+        shared_rule = m_blk.group(1)
+        self.assertTrue(claude_rule.startswith(shared_rule))
+        self.assertIn("Claude Code 项目布局补充", claude_rule)
+        self.assertIn("不改变程序行为", shared_rule)
+        self.assertIn("即使只改一行权限或边界判断", shared_rule)
+        self.assertIn(".claude/skills/route/SKILL.md", shared_rule)
 
         route = (self.repo / ".claude/skills/route/SKILL.md").read_text(encoding="utf-8")
         self.assertEqual(route, (ROOT / "skills/route/SKILL.md").read_text(encoding="utf-8"))
@@ -224,7 +241,8 @@ class ProjectInstallTests(unittest.TestCase):
         self.assertEqual(updated.returncode, 0, updated.stderr)
         rule = rule_path.read_bytes()
         self.assertNotEqual(rule, old_rule)
-        self.assertEqual(agents.read_bytes(), previous.replace(old_rule.rstrip(), rule.rstrip().replace(b"\n", b"\r\n")))
+        shared_rule_bytes = rule.split(b"\n\n", 1)[0]
+        self.assertEqual(agents.read_bytes(), previous.replace(old_rule.rstrip(), shared_rule_bytes.replace(b"\n", b"\r\n")))
         again = self.run_jstack("update", "--project", str(self.repo))
         self.assertEqual(again.returncode, 0, again.stderr)
         self.assertIn("无改动", again.stdout)
@@ -455,6 +473,297 @@ class ProjectInstallTests(unittest.TestCase):
         self.assertIn("检测到个人安装", r_doc.stdout)
         self.assertIn("claude-code", r_doc.stdout)
         self.assertIn("thirdPartyExtensibility", r_doc.stdout)
+
+    def test_all_63_harness_combinations_layout_and_agent_reachability(self) -> None:
+        import importlib.util
+        import itertools
+        import sys as _sys
+
+        scripts_dir = str(ROOT / "scripts")
+        if scripts_dir not in _sys.path:
+            _sys.path.insert(0, scripts_dir)
+        spec = importlib.util.spec_from_file_location("proj_inst_mod", ROOT / "scripts/project-install.py")
+        assert spec and spec.loader
+        mod = importlib.util.module_from_spec(spec)
+        _sys.modules["proj_inst_mod"] = mod
+        spec.loader.exec_module(mod)
+        mod._ensure_dist_ready()
+
+        up_bodies: dict[str, str] = {}
+        for af in (ROOT / "upstream/pstack/agents").glob("*.md"):
+            parts = af.read_text(encoding="utf-8").split("---", 2)
+            up_bodies[af.name] = parts[2] if len(parts) == 3 else af.read_text(encoding="utf-8")
+
+        combos = [
+            comb
+            for r in range(1, len(mod.PROJECT_HARNESSES) + 1)
+            for comb in itertools.combinations(mod.PROJECT_HARNESSES, r)
+        ]
+        self.assertEqual(len(combos), 63)
+
+        for comb in combos:
+            layout = mod.build_project_layout(comb)
+            h_set = set(comb)
+            fkeys = set(layout.files)
+            self.assertIn(".claude/skills/route/here.md", fkeys)
+            here_txt = layout.files[".claude/skills/route/here.md"][0].decode("utf-8")
+            for adapter_m in re.findall(r"harness/([\w-]+)\.md", here_txt):
+                self.assertIn(f".claude/skills/route/harness/{adapter_m}.md", fkeys)
+
+            if "codex" in h_set:
+                for aname, want_body in up_bodies.items():
+                    rel_a = f".claude/docs/agents/{aname}"
+                    self.assertIn(rel_a, fkeys, f"missing {rel_a} for {comb}")
+                    raw_a = layout.files[rel_a][0].decode("utf-8")
+                    self.assertNotIn("\nmodel:", raw_a.split("---", 2)[1])
+                    self.assertEqual(raw_a.split("---", 2)[2], want_body)
+            else:
+                self.assertNotIn(".claude/docs/agents/poteto-agent.md", fkeys)
+
+            if "claude-code" in h_set:
+                self.assertIn(".claude/agents/poteto-agent.md", fkeys)
+                self.assertIn(".claude/rules/jstack.md", fkeys)
+            else:
+                self.assertNotIn(".claude/agents/poteto-agent.md", fkeys)
+                self.assertNotIn(".claude/rules/jstack.md", fkeys)
+
+            self.assertEqual(layout.needs_pi_settings, "pi" in h_set)
+            self.assertEqual(layout.needs_agents_md, any(h != "claude-code" for h in comb))
+
+    def test_harnesses_subset_inherit_expand_shrink_and_invalid_args(self) -> None:
+        for bad in ("", "unknown", "all,codex", "codex,", ",codex"):
+            r_bad = self.run_jstack("install", "--project", str(self.repo), "--harnesses", bad)
+            self.assertEqual(r_bad.returncode, 2, f"bad={bad!r}: {r_bad.stderr}")
+        for cmd in ("doctor", "uninstall"):
+            r_bad2 = self.run_jstack(cmd, "--project", str(self.repo), "--harnesses", "codex")
+            self.assertEqual(r_bad2.returncode, 2)
+
+        # 1. Install Codex-only
+        r1 = self.run_jstack("install", "--project", str(self.repo), "--harnesses", "codex")
+        self.assertEqual(r1.returncode, 0, r1.stderr)
+        self.assertTrue((self.repo / ".claude/docs/agents/poteto-agent.md").is_file())
+        self.assertTrue((self.repo / "AGENTS.md").is_file())
+        for absent in (".claude/agents", ".claude/rules", ".pi", ".cursor", ".omp", ".opencode"):
+            self.assertFalse((self.repo / absent).exists(), absent)
+        self.assertEqual(self.run_jstack("doctor", "--project", str(self.repo)).returncode, 0)
+
+        # 2. Re-running install/update without --harnesses inherits ["codex"]
+        r_inh = self.run_jstack("install", "--project", str(self.repo))
+        self.assertEqual(r_inh.returncode, 0, r_inh.stderr)
+        self.assertIn("无改动", r_inh.stdout)
+        self.assertFalse((self.repo / ".pi").exists())
+
+        # 3. Expand to claude-code,codex,pi
+        r_exp = self.run_jstack("update", "--project", str(self.repo), "--harnesses", "pi,claude-code,codex")
+        self.assertEqual(r_exp.returncode, 0, r_exp.stderr)
+        self.assertTrue((self.repo / ".claude/agents/poteto-agent.md").is_file())
+        self.assertTrue((self.repo / ".claude/rules/jstack.md").is_file())
+        self.assertTrue((self.repo / ".pi/settings.json").is_file())
+        self.assertEqual(self.run_jstack("doctor", "--project", str(self.repo)).returncode, 0)
+
+        # 4. Shrink to claude-code only -> cleans .pi/, AGENTS.md, and .claude/docs/agents/
+        r_shr = self.run_jstack("update", "--project", str(self.repo), "--harnesses", "claude-code")
+        self.assertEqual(r_shr.returncode, 0, r_shr.stderr)
+        self.assertFalse((self.repo / ".pi").exists())
+        self.assertFalse((self.repo / "AGENTS.md").exists())
+        self.assertFalse((self.repo / ".claude/docs/agents").exists())
+        self.assertTrue((self.repo / ".claude/agents/poteto-agent.md").is_file())
+        self.assertEqual(self.run_jstack("doctor", "--project", str(self.repo)).returncode, 0)
+
+    def test_pi_ownership_preexisting_duplicates_and_dynamic_readd(self) -> None:
+        pi_s = self.repo / ".pi/settings.json"
+        pi_s.parent.mkdir(parents=True)
+        orig = {"skills": ["../.claude/skills", "../.claude/skills"]}
+        pi_s.write_text(json.dumps(orig, indent=2) + "\n", encoding="utf-8")
+
+        self.assertEqual(self.run_jstack("install", "--project", str(self.repo)).returncode, 0)
+        lock = json.loads((self.repo / ".claude/jstack.lock.json").read_text(encoding="utf-8"))
+        self.assertIs(lock["pi_settings"]["added_entry"], False)
+
+        # Shrinking away Pi keeps user's pre-existing entries intact!
+        self.assertEqual(self.run_jstack("update", "--project", str(self.repo), "--harnesses", "codex").returncode, 0)
+        self.assertEqual(json.loads(pi_s.read_text(encoding="utf-8")), orig)
+
+        # Re-add Pi, then user clears skills list -> update re-adds and takes ownership (added_entry=True) -> uninstall removes it!
+        self.assertEqual(self.run_jstack("update", "--project", str(self.repo), "--harnesses", "codex,pi").returncode, 0)
+        pi_s.write_text('{"skills": ["./custom"]}\n', encoding="utf-8")
+        self.assertEqual(self.run_jstack("update", "--project", str(self.repo)).returncode, 0)
+        lock2 = json.loads((self.repo / ".claude/jstack.lock.json").read_text(encoding="utf-8"))
+        self.assertIs(lock2["pi_settings"]["added_entry"], True)
+        self.assertEqual(self.run_jstack("uninstall", "--project", str(self.repo)).returncode, 0)
+        self.assertEqual(json.loads(pi_s.read_text(encoding="utf-8")), {"skills": ["./custom"]})
+
+    def test_agents_md_unowned_block_conflict_and_byte_exact_separators(self) -> None:
+        for payload in (b"foo", b"foo\n", b"foo\n\n", b"foo\r\n\r\n", b"  \n"):
+            (self.repo / "AGENTS.md").write_bytes(payload)
+            self.assertEqual(self.run_jstack("install", "--project", str(self.repo), "--harnesses", "codex").returncode, 0)
+            self.assertEqual(self.run_jstack("uninstall", "--project", str(self.repo)).returncode, 0)
+            self.assertEqual((self.repo / "AGENTS.md").read_bytes(), payload, f"mismatch for {payload!r}")
+
+        # Claude-only install ignores pre-existing unowned block in AGENTS.md; expanding to codex refuses to overwrite it!
+        custom_agents = b"# Team\n\n<!-- jstack:start -->\nhandcrafted rule\n<!-- jstack:end -->\n"
+        (self.repo / "AGENTS.md").write_bytes(custom_agents)
+        self.assertEqual(self.run_jstack("install", "--project", str(self.repo), "--harnesses", "claude-code").returncode, 0)
+        self.assertEqual((self.repo / "AGENTS.md").read_bytes(), custom_agents)
+
+        r_exp = self.run_jstack("update", "--project", str(self.repo), "--harnesses", "claude-code,codex")
+        self.assertEqual(r_exp.returncode, 1)
+        self.assertIn("无回执归属", r_exp.stderr)
+        self.assertEqual((self.repo / "AGENTS.md").read_bytes(), custom_agents)
+
+    def test_lock_validation_dual_lock_partial_uninstall_and_tx_recovery(self) -> None:
+        import importlib.util
+        import sys as _sys
+        from unittest import mock
+
+        scripts_dir = str(ROOT / "scripts")
+        if scripts_dir not in _sys.path:
+            _sys.path.insert(0, scripts_dir)
+
+        # 1. Simulated lock-write OSError rolls back in-process cleanly, so retry succeeds!
+        spec = importlib.util.spec_from_file_location("pi_mod_tx", ROOT / "scripts/project-install.py")
+        assert spec and spec.loader
+        mod = importlib.util.module_from_spec(spec)
+        _sys.modules["pi_mod_tx"] = mod
+        spec.loader.exec_module(mod)
+
+        real_awb = mod.atomic_write_bytes
+
+        def fail_on_final_lock(path: Path, data: bytes, **kwargs: object) -> None:
+            if path.name == "jstack.lock.json":
+                raise OSError("simulated disk full on lock commit")
+            real_awb(path, data, **kwargs)  # type: ignore[arg-type]
+
+        with mock.patch.object(mod, "atomic_write_bytes", side_effect=fail_on_final_lock):
+            rc_err = mod.main(["install", "--project", str(self.repo), "--harnesses", "codex,pi"])
+        self.assertEqual(rc_err, 1)
+        self.assertFalse((self.repo / ".claude").exists())
+        self.assertFalse((self.repo / ".pi").exists())
+        self.assertFalse((self.repo / "AGENTS.md").exists())
+
+        # 2. Simulate SIGKILL interrupted first install (`codex,pi`) before `jstack.lock.json` is written!
+        def stop_after_tx_and_partial_writes(path: Path, data: bytes, **kwargs: object) -> None:
+            if path.name == "jstack.lock.json":
+                raise KeyboardInterrupt("simulated sigkill before lock write")
+            real_awb(path, data, **kwargs)  # type: ignore[arg-type]
+
+        # Write real files + tx journal without triggering rollback cleanup by constructing interrupted state:
+        self.assertEqual(self.run_jstack("install", "--project", str(self.repo), "--harnesses", "codex,pi").returncode, 0)
+        lock_p = self.repo / ".claude/jstack.lock.json"
+        target_lock = json.loads(lock_p.read_text(encoding="utf-8"))
+        lock_p.unlink()
+        tx_p = self.repo / ".claude/.jstack-tx.json"
+        tx_p.write_text(
+            json.dumps(
+                {
+                    "schema": 1,
+                    "operation": "install",
+                    "base_lock_rel": None,
+                    "base_lock_sha256": None,
+                    "target_lock": target_lock,
+                    "phase": "applying",
+                },
+                indent=2,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        # Doctor detects interrupted tx
+        r_doc_tx = self.run_jstack("doctor", "--project", str(self.repo))
+        self.assertEqual(r_doc_tx.returncode, 1)
+        self.assertIn(".jstack-tx.json", r_doc_tx.stdout)
+
+        # Running `update --project` with NO `--harnesses` recovers `codex,pi` (not `all`!) and finishes cleanly!
+        r_rec = self.run_jstack("update", "--project", str(self.repo))
+        self.assertEqual(r_rec.returncode, 0, r_rec.stderr)
+        self.assertFalse(tx_p.exists())
+        recovered_lock = json.loads(lock_p.read_text(encoding="utf-8"))
+        self.assertEqual(recovered_lock["harnesses"], ["codex", "pi"])
+        self.assertFalse((self.repo / ".claude/agents").exists())
+        self.assertEqual(self.run_jstack("doctor", "--project", str(self.repo)).returncode, 0)
+
+        # 3. Partial uninstall on executable script shrinks `executables` and reports partial_uninstall in doctor!
+        exec_script = self.repo / ".claude/skills/show-me-your-work/scripts/log.sh"
+        exec_script.write_text("#!/bin/sh\n# user tweaked\n", encoding="utf-8")
+        r_pu = self.run_jstack("uninstall", "--project", str(self.repo))
+        self.assertEqual(r_pu.returncode, 1)
+        pu_lock = json.loads(lock_p.read_text(encoding="utf-8"))
+        self.assertEqual(pu_lock["state"], "partial_uninstall")
+        self.assertEqual(pu_lock["executables"], [".claude/skills/show-me-your-work/scripts/log.sh"])
+        r_doc_pu = self.run_jstack("doctor", "--project", str(self.repo))
+        self.assertEqual(r_doc_pu.returncode, 1)
+        self.assertIn("部分卸载残留", r_doc_pu.stdout)
+        exec_script.unlink()
+        self.assertEqual(self.run_jstack("uninstall", "--project", str(self.repo)).returncode, 0)
+
+        # 4. Corrupt lock (schema 99 or out-of-bounds path `.claude/settings.json`) fails doctor & update!
+        lock_p.parent.mkdir(parents=True, exist_ok=True)
+        for bad_lock in (
+            {"schema": 99, "files": {}, "harnesses": ["bogus"]},
+            {
+                "schema": 1,
+                "jstack": {"version": "7.2.0"},
+                "files": {".claude/settings.json": "0" * 64},
+            },
+        ):
+            lock_p.write_text(json.dumps(bad_lock) + "\n", encoding="utf-8")
+            self.assertEqual(self.run_jstack("doctor", "--project", str(self.repo)).returncode, 1)
+            self.assertEqual(self.run_jstack("update", "--project", str(self.repo)).returncode, 1)
+
+    def test_a62fc40_dual_copy_migration_and_v72_chmod_self_healing(self) -> None:
+        # 1. Realistic historical `a62fc40` dual-copy `.agents/**` + `.claude/skills/jstack-project/**` without `pi_settings`
+        dual_files = {
+            ".agents/skills/route/here.md": b"- old agents here\n",
+            ".agents/README.md": b"# old readme\n",
+            ".claude/skills/jstack-project/.claude-plugin/plugin.json": b'{"name":"jstack-project"}\n',
+            ".claude/skills/jstack-project/skills/route/SKILL.md": b"# old route\n",
+        }
+        lock_files_map: dict[str, str] = {}
+        for rel, raw in dual_files.items():
+            fp = self.repo / rel
+            fp.parent.mkdir(parents=True, exist_ok=True)
+            fp.write_bytes(raw)
+            lock_files_map[rel] = hashlib.sha256(raw).hexdigest()
+
+        legacy_lock = self.repo / ".agents/jstack.lock.json"
+        legacy_lock.write_text(
+            json.dumps(
+                {
+                    "schema": 1,
+                    "jstack": {"version": "7.1.0", "commit": "a62fc40"},
+                    "sources": {},
+                    "files": lock_files_map,
+                },
+                indent=2,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        r_mig = self.run_jstack("update", "--project", str(self.repo), "--harnesses", "claude-code")
+        self.assertEqual(r_mig.returncode, 0, r_mig.stderr)
+        self.assertFalse((self.repo / ".agents").exists())
+        self.assertFalse((self.repo / ".claude/skills/jstack-project").exists())
+        self.assertFalse((self.repo / ".pi").exists())
+        self.assertTrue((self.repo / ".claude/jstack.lock.json").is_file())
+
+        # 2. Simulate v7.2 `0644` executable script + stale `.claude/README.md` healed on `update --project`
+        log_sh = self.repo / ".claude/skills/show-me-your-work/scripts/log.sh"
+        if os.name != "nt":
+            log_sh.chmod(0o644)
+            self.assertEqual(self.run_jstack("doctor", "--project", str(self.repo)).returncode, 1)
+        stale_readme = self.repo / ".claude/README.md"
+        stale_readme.write_bytes(b"# old pstack readme\n")
+        cur_lock_p = self.repo / ".claude/jstack.lock.json"
+        cur_lock = json.loads(cur_lock_p.read_text(encoding="utf-8"))
+        cur_lock["files"][".claude/README.md"] = hashlib.sha256(b"# old pstack readme\n").hexdigest()
+        cur_lock_p.write_text(json.dumps(cur_lock, indent=2) + "\n", encoding="utf-8")
+
+        r_heal = self.run_jstack("update", "--project", str(self.repo))
+        self.assertEqual(r_heal.returncode, 0, r_heal.stderr)
+        self.assertFalse(stale_readme.exists())
+        if os.name != "nt":
+            self.assertTrue(bool(log_sh.stat().st_mode & 0o100))
+        self.assertEqual(self.run_jstack("doctor", "--project", str(self.repo)).returncode, 0)
 
 
 if __name__ == "__main__":
