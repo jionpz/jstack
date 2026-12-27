@@ -15,7 +15,7 @@ from jstack_core import CoreError, JSTACK_VERSION, load_jstack_json, parse_sourc
 
 ROOT = Path(__file__).resolve().parent.parent
 PLUGINS = ("pstack", "matt", "jstack")
-STANDARD_HARNESSES = ("claude-code", "codex", "pi", "omp", "cursor", "opencode")
+STANDARD_HARNESSES = ("claude-code", "codex", "pi", "omp", "cursor", "opencode", "agents")
 SUPPORTED_HARNESSES = (*STANDARD_HARNESSES, "generic")
 
 
@@ -67,7 +67,7 @@ STATE_LABELS = {
 REMOVED_FLAGS = {"--repo", "--updates", "--probe-mcp", "--no-fail"}
 
 USAGE = """用法：
-  jstack doctor [--harness <claude-code|codex|pi|omp|cursor|opencode|generic>] [--dest <目录>] [--json]
+  jstack doctor [--harness <claude-code|codex|pi|omp|cursor|opencode|agents|generic>] [--dest <目录>] [--json]
 
 说明：
   - 不传 --harness 时检查全部宿主（若 config.json 配了 generic 也一并检查）。
@@ -835,6 +835,142 @@ def _collect_opencode(home: Path) -> tuple[bool, dict[str, list[dict[str, Any]]]
     return cli_ok, sources, route_dir
 
 
+def _agents_home_dir(home: Path) -> Path:
+    if val := os.environ.get("AGENTS_HOME"):
+        return Path(val)
+    return home / ".agents"
+
+
+def _collect_agents(home: Path) -> tuple[bool, dict[str, list[dict[str, Any]]], Path | None]:
+    ag_home = _agents_home_dir(home)
+    sources: dict[str, list[dict[str, Any]]] = {p: [] for p in PLUGINS}
+    jstack_base = ag_home / "jstack"
+    receipts_dir = jstack_base / ".receipts"
+    skills_dir = ag_home / "skills"
+    docs_link = ag_home / "docs"
+    mapping = {
+        "pstack": jstack_base / "pstack",
+        "matt": jstack_base / "matt",
+        "jstack": jstack_base / "route",
+    }
+
+    cfg_data = _read_json(_user_config_path())
+    registered_in_cfg = isinstance(cfg_data, dict) and isinstance(cfg_data.get("harnesses"), dict) and ("agents" in cfg_data["harnesses"])
+
+    ag_is_dir = ag_home.is_dir()
+    links_by_plugin: dict[str, list[str]] = {p: [] for p in PLUGINS}
+    if ag_is_dir and skills_dir.is_dir() and not skills_dir.is_symlink():
+        jbase_resolved = _safe_resolve(jstack_base)
+        for entry in sorted(skills_dir.iterdir()):
+            if not entry.is_symlink():
+                continue
+            raw_tgt = os.readlink(entry).replace("\\", "/")
+            resolved_tgt = _safe_resolve(entry)
+            if raw_tgt.startswith("../jstack/pstack/") or (jbase_resolved and resolved_tgt and _is_within(resolved_tgt, jbase_resolved / "pstack")):
+                links_by_plugin["pstack"].append(entry.name)
+            elif raw_tgt.startswith("../jstack/matt/") or (jbase_resolved and resolved_tgt and _is_within(resolved_tgt, jbase_resolved / "matt")):
+                links_by_plugin["matt"].append(entry.name)
+            elif raw_tgt == "../jstack/route" or raw_tgt.startswith("../jstack/route/") or (jbase_resolved and resolved_tgt and _is_within(resolved_tgt, jbase_resolved / "route")):
+                links_by_plugin["jstack"].append(entry.name)
+
+    has_docs_footprint = (
+        ag_is_dir
+        and os.path.lexists(docs_link)
+        and docs_link.is_symlink()
+        and os.readlink(docs_link).replace("\\", "/") == "jstack/pstack/docs"
+    )
+    has_footprint = (
+        registered_in_cfg
+        or (ag_is_dir and os.path.lexists(jstack_base))
+        or any(links_by_plugin.values())
+        or has_docs_footprint
+    )
+    if not has_footprint:
+        return True, sources, None
+
+    if ag_home.parent.is_symlink():
+        for p, cand in mapping.items():
+            sources[p].append(_inspect_plugin_dir(p, "agents:symlink-parent", cand, active=False, broken_force=True, reason=f"Agents 父目录是符号链接：{ag_home.parent}"))
+        return True, sources, None
+
+    if ag_home.is_symlink():
+        for p, cand in mapping.items():
+            sources[p].append(_inspect_plugin_dir(p, "agents:symlink", cand, active=False, broken_force=True, reason=f"Agents 目录是符号链接：{ag_home}"))
+        return True, sources, None
+
+    if ag_home.exists() and not ag_home.is_dir():
+        for p, cand in mapping.items():
+            sources[p].append(_inspect_plugin_dir(p, "agents:not-dir", cand, active=False, broken_force=True, reason=f"Agents 路径不是普通目录：{ag_home}"))
+        return True, sources, None
+
+    if jstack_base.is_symlink():
+        for p, cand in mapping.items():
+            sources[p].append(_inspect_plugin_dir(p, "agents:symlink", cand, active=False, broken_force=True, reason=f"Agents jstack 目录是符号链接：{jstack_base}"))
+        return True, sources, None
+
+    if jstack_base.exists() and not jstack_base.is_dir():
+        for p, cand in mapping.items():
+            sources[p].append(_inspect_plugin_dir(p, "agents:not-dir", cand, active=False, broken_force=True, reason=f"Agents jstack 路径不是普通目录：{jstack_base}"))
+        return True, sources, None
+
+    if skills_dir.is_symlink():
+        for p, cand in mapping.items():
+            sources[p].append(_inspect_plugin_dir(p, "agents:symlink", cand, active=False, broken_force=True, reason=f"Agents skills 目录是符号链接：{skills_dir}"))
+        return True, sources, None
+
+    if skills_dir.exists() and not skills_dir.is_dir():
+        for p, cand in mapping.items():
+            sources[p].append(_inspect_plugin_dir(p, "agents:not-dir", cand, active=False, broken_force=True, reason=f"Agents skills 路径不是普通目录：{skills_dir}"))
+        return True, sources, None
+
+    route_dir: Path | None = None
+    for p, cand in mapping.items():
+        rec_obj = _read_json(receipts_dir / f"{p}.json")
+        has_rec = isinstance(rec_obj, dict)
+        if not cand.exists() and not cand.is_symlink() and not has_rec and not links_by_plugin[p]:
+            continue
+        if cand.is_symlink():
+            sources[p].append(_inspect_plugin_dir(p, "agents:symlink", cand, active=False, broken_force=True, reason="安装目录是符号链接"))
+            continue
+        ver = (rec_obj.get("version") if (has_rec and isinstance(rec_obj.get("version"), str) and rec_obj["version"]) else None) or _manifest_version(cand) or (JSTACK_VERSION if p == "jstack" else "unknown")
+        info = _inspect_plugin_dir(p, f"agents:{cand}", cand, active=True, version_hint=ver, owned_by_jstack=True)
+        if not info["readable"]:
+            sources[p].append(info)
+            continue
+
+        cand_skills = _find_skill_files(cand)
+        bad_links: list[str] = []
+        for sname, sm_path in sorted(cand_skills.items()):
+            lp = skills_dir / sname
+            if p == "jstack":
+                want_rel_tgt = "../jstack/route"
+            else:
+                want_rel_tgt = f"../jstack/{p}/{sm_path.parent.relative_to(cand).as_posix()}"
+            if not lp.is_symlink():
+                bad_links.append(sname)
+            elif os.readlink(lp).replace("\\", "/") != want_rel_tgt or not (lp / "SKILL.md").is_file():
+                bad_links.append(sname)
+        for sname in links_by_plugin[p]:
+            if sname not in cand_skills and sname not in bad_links:
+                bad_links.append(sname)
+
+        if p == "pstack" and has_rec and rec_obj.get("docs_link") == "jstack/pstack/docs":
+            if not docs_link.is_symlink() or os.readlink(docs_link).replace("\\", "/") != "jstack/pstack/docs" or not (docs_link / "harness/claude-code.md").is_file():
+                bad_links.append("../docs")
+
+        if bad_links:
+            sources[p].append(_inspect_plugin_dir(
+                p, f"agents:{cand}", cand, active=False, version_hint=ver,
+                broken_force=True, reason=f"~/.agents/skills 软链缺失或损坏：{', '.join(bad_links[:5])}",
+            ))
+            continue
+
+        sources[p].append(info)
+        if p == "jstack" and info["active"]:
+            route_dir = cand
+    return True, sources, route_dir
+
+
 def _collect_generic(dest_dir: Path) -> tuple[bool, dict[str, list[dict[str, Any]]], Path | None]:
     sources: dict[str, list[dict[str, Any]]] = {p: [] for p in PLUGINS}
     receipts_dir = dest_dir / ".jstack-receipts"
@@ -903,6 +1039,8 @@ def check_one_harness(harness: str, *, dest_override: str | None = None) -> tupl
         cli_ok, raw_sources, route_dir = _collect_cursor(home)
     elif harness == "opencode":
         cli_ok, raw_sources, route_dir = _collect_opencode(home)
+    elif harness == "agents":
+        cli_ok, raw_sources, route_dir = _collect_agents(home)
     else:
         if dest_override is not None:
             raw_dest = dest_override.strip()
@@ -1008,6 +1146,21 @@ def check_one_harness(harness: str, *, dest_override: str | None = None) -> tupl
         "not_installed" if all(plugins_report[p]["state"] == "not_installed" for p in PLUGINS)
         else ("ok" if ok and installed_count == len(PLUGINS) else "issues_found")
     )
+    if harness == "agents" and installed_count > 0:
+        codex_home = Path(os.environ.get("CODEX_HOME") or home / ".codex")
+        codex_toml = _codex_toml_plugin_states(codex_home)
+        has_codex_jstack = (
+            (codex_home / "plugins/cache/jstack").is_dir()
+            or (codex_home / "plugins/.jstack-receipts/jstack.json").is_file()
+            or any(codex_toml.get(f"{p}@jstack") is True for p in PLUGINS)
+        )
+        if has_codex_jstack:
+            diagnostics.append({
+                "code": "CODEX_AGENTS_OVERLAP",
+                "severity": "warning",
+                "plugin": None,
+                "message": "提示：检测到同时安装了 codex 与 agents 个人宿主，Codex 会同时加载插件缓存与 ~/.agents/skills/ 导致技能重复；仅需单份时可运行 ./jstack uninstall --harness codex",
+            })
     return (0 if ok else 1), {
         "ok": ok,
         "harness": harness,
@@ -1045,7 +1198,8 @@ def _render_one_human(rep: dict[str, Any]) -> str:
 
     lines = [f"- {h}（{cli_tag}）：{'，'.join(p_parts)} | {here_tag}"]
     for d in rep.get("diagnostics", []):
-        lines.append(f"  ! [{d['code']}] {d['message']}")
+        mark = "?" if d.get("severity") == "warning" else "!"
+        lines.append(f"  {mark} [{d['code']}] {d['message']}")
     return "\n".join(lines)
 
 

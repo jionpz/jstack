@@ -92,6 +92,7 @@ class ProjectInstallTests(unittest.TestCase):
         self.env["CURSOR_HOME"] = str(cursor_home)
         self.env["CURSOR_PLUGINS_DIR"] = str(cursor_home / "plugins")
         self.env["OPENCODE_CONFIG_DIR"] = str(xdg_cfg / "opencode")
+        self.env["AGENTS_HOME"] = str(home / ".agents")
         self.env["PYTHONDONTWRITEBYTECODE"] = "1"
         subprocess.run(["git", "-C", str(self.repo), "-c", "init.defaultBranch=main", "init", "-q"], check=True)
         subprocess.run(["git", "-C", str(self.repo), "config", "user.name", "Test"], check=True)
@@ -116,8 +117,12 @@ class ProjectInstallTests(unittest.TestCase):
         res = self.run_jstack("install", "--project", str(self.repo))
         self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
 
-        symlinks = [str(p.relative_to(self.repo)) for p in self.repo.rglob("*") if p.is_symlink() and ".git" not in p.parts]
-        self.assertEqual(symlinks, [])
+        non_agents_symlinks = [
+            str(p.relative_to(self.repo))
+            for p in self.repo.rglob("*")
+            if p.is_symlink() and ".git" not in p.parts and p.relative_to(self.repo).parts[0] != ".agents"
+        ]
+        self.assertEqual(non_agents_symlinks, [])
 
         for rel in (
             ".claude/skills/route/SKILL.md",
@@ -140,8 +145,11 @@ class ProjectInstallTests(unittest.TestCase):
         ):
             self.assertTrue((self.repo / rel).is_file(), f"missing {rel}")
 
-        for forbidden in (".agents", ".claude/README.md", ".claude/skills/jstack", ".claude/skills/jstack-project"):
+        for forbidden in (".agents/jstack.lock.json", ".claude/README.md", ".claude/skills/jstack", ".claude/skills/jstack-project"):
             self.assertFalse((self.repo / forbidden).exists(), f"should not create {forbidden}")
+
+        self.assertTrue((self.repo / ".agents/docs").is_symlink())
+        self.assertEqual(os.readlink(self.repo / ".agents/docs").replace("\\", "/"), "../.claude/docs")
 
         if os.name != "nt":
             for exec_rel in (
@@ -157,6 +165,14 @@ class ProjectInstallTests(unittest.TestCase):
         self.assertEqual(expected_n, 57)
         skills = sorted(d.name for d in (self.repo / ".claude/skills").iterdir() if (d / "SKILL.md").is_file())
         self.assertEqual(len(skills), expected_n)
+        agent_skill_links = sorted(
+            d.name
+            for d in (self.repo / ".agents/skills").iterdir()
+            if d.is_symlink()
+            and os.readlink(d).replace("\\", "/") == f"../../.claude/skills/{d.name}"
+            and (d / "SKILL.md").is_file()
+        )
+        self.assertEqual(agent_skill_links, skills)
 
         claude_rule = (self.repo / ".claude/rules/jstack.md").read_text(encoding="utf-8").strip()
         agents = (self.repo / "AGENTS.md").read_text(encoding="utf-8")
@@ -187,6 +203,7 @@ class ProjectInstallTests(unittest.TestCase):
         self.assertIn("`<pstack>`：../..", here)
 
         self.assertEqual(_check_skill_relative_links(self.repo / ".claude/skills"), [])
+        self.assertEqual(_check_skill_relative_links(self.repo / ".agents/skills"), [])
         self.assertFalse(Path(self.env["JSTACK_CONFIG"]).exists())
 
     def test_reinstall_is_idempotent(self) -> None:
@@ -435,12 +452,12 @@ class ProjectInstallTests(unittest.TestCase):
         self.assertEqual(r_un.returncode, 1)
         self.assertIn("旧版布局", r_un.stderr)
 
-        # install/update migrates cleanly and removes empty .agents/
+        # install/update migrates cleanly: removes legacy lock & old plain file, creates .claude/ + .agents/ symlinks
         r_up = self.run_jstack("update", "--project", str(self.repo))
         self.assertEqual(r_up.returncode, 0, r_up.stderr + r_up.stdout)
-        self.assertFalse(old_file.exists())
         self.assertFalse(legacy_lock.exists())
-        self.assertFalse((self.repo / ".agents").exists())
+        self.assertTrue((self.repo / ".agents/skills/route").is_symlink())
+        self.assertNotEqual(old_file.read_bytes(), old_bytes)
         self.assertTrue((self.repo / ".claude/jstack.lock.json").is_file())
         self.assertTrue((self.repo / ".claude/skills/route/here.md").is_file())
 
@@ -764,6 +781,158 @@ class ProjectInstallTests(unittest.TestCase):
         if os.name != "nt":
             self.assertTrue(bool(log_sh.stat().st_mode & 0o100))
         self.assertEqual(self.run_jstack("doctor", "--project", str(self.repo)).returncode, 0)
+
+    def test_project_agents_symlinks_custom_coexistence_conflict_tamper_and_personal_overlap(self) -> None:
+        # 1. Pre-existing unowned .agents/skills/route blocks install with zero writes.
+        unowned_route = self.repo / ".agents/skills/route/SKILL.md"
+        unowned_route.parent.mkdir(parents=True)
+        unowned_route.write_text("# user route\n", encoding="utf-8")
+        r_blk = self.run_jstack("install", "--project", str(self.repo))
+        self.assertEqual(r_blk.returncode, 1)
+        self.assertIn(".agents/skills/route", r_blk.stderr)
+        self.assertFalse((self.repo / ".claude").exists())
+        unowned_route.unlink()
+        unowned_route.parent.rmdir()
+
+        # 2. Team's custom .agents/skills/team-own/SKILL.md coexists across install, shrink, expand, and uninstall.
+        team_sk = self.repo / ".agents/skills/team-own/SKILL.md"
+        team_sk.parent.mkdir(parents=True, exist_ok=True)
+        team_sk.write_text("---\nname: team-own\n---\n# team\n", encoding="utf-8")
+
+        self.assertEqual(self.run_jstack("install", "--project", str(self.repo), "--harnesses", "codex").returncode, 0)
+        self.assertTrue((self.repo / ".agents/skills/poteto-mode").is_symlink())
+        self.assertTrue(team_sk.is_file())
+
+        # Personal `agents` overlap warns when codex is enabled, and stays quiet when shrunk to claude-code only.
+        self.assertEqual(self.run_jstack("install", "--harness", "agents").returncode, 0)
+        doc_codex = self.run_jstack("doctor", "--project", str(self.repo))
+        self.assertEqual(doc_codex.returncode, 0)
+        self.assertIn("agents", doc_codex.stdout)
+
+        self.assertEqual(self.run_jstack("update", "--project", str(self.repo), "--harnesses", "claude-code").returncode, 0)
+        self.assertFalse((self.repo / ".agents/skills/poteto-mode").exists())
+        self.assertFalse((self.repo / ".agents/docs").exists())
+        self.assertTrue(team_sk.is_file())
+        doc_cc = self.run_jstack("doctor", "--project", str(self.repo))
+        self.assertEqual(doc_cc.returncode, 0)
+        self.assertNotIn("检测到个人安装", doc_cc.stdout)
+
+        # Expand back to codex, then tamper a managed symlink -> doctor & update fail, uninstall preserves tampered link!
+        self.assertEqual(self.run_jstack("update", "--project", str(self.repo), "--harnesses", "codex").returncode, 0)
+        tampered = self.repo / ".agents/skills/poteto-mode"
+        tampered.unlink()
+        tampered.symlink_to("../team-own")
+
+        self.assertEqual(self.run_jstack("doctor", "--project", str(self.repo)).returncode, 1)
+        self.assertEqual(self.run_jstack("update", "--project", str(self.repo)).returncode, 1)
+
+        r_pu = self.run_jstack("uninstall", "--project", str(self.repo))
+        self.assertEqual(r_pu.returncode, 1)
+        self.assertTrue(tampered.is_symlink())
+        self.assertEqual(os.readlink(tampered).replace("\\", "/"), "../team-own")
+        self.assertTrue(team_sk.is_file())
+        pu_lock = json.loads((self.repo / ".claude/jstack.lock.json").read_text(encoding="utf-8"))
+        self.assertEqual(pu_lock["state"], "partial_uninstall")
+        self.assertEqual(list(pu_lock["symlinks"].keys()), [".agents/skills/poteto-mode"])
+
+        tampered.unlink()
+        self.assertEqual(self.run_jstack("uninstall", "--project", str(self.repo)).returncode, 0)
+        self.assertFalse((self.repo / ".claude").exists())
+        self.assertTrue(team_sk.is_file())
+
+    def test_legacy_migration_rollback_empty_subdirs_ds_store_nondir_parent_and_v73_hint(self) -> None:
+        import importlib.util
+        import shutil
+        import sys as _sys
+        from unittest import mock
+
+        scripts_dir = str(ROOT / "scripts")
+        if scripts_dir not in _sys.path:
+            _sys.path.insert(0, scripts_dir)
+        spec = importlib.util.spec_from_file_location("pi_mod_mig", ROOT / "scripts/project-install.py")
+        assert spec and spec.loader
+        mod = importlib.util.module_from_spec(spec)
+        _sys.modules["pi_mod_mig"] = mod
+        spec.loader.exec_module(mod)
+
+        # 1. Non-directory regular file at .agents is rejected in preflight with zero disk writes.
+        (self.repo / ".agents").write_text("plain file\n", encoding="utf-8")
+        r_nondir = self.run_jstack("install", "--project", str(self.repo))
+        self.assertEqual(r_nondir.returncode, 1)
+        self.assertIn("非目录文件", r_nondir.stderr)
+        self.assertFalse((self.repo / ".claude").exists())
+        (self.repo / ".agents").unlink()
+
+        # 2. Failed symlink_to (e.g. Windows WinError 1314) rolls back cleanly without leaking empty .agents/.
+        with mock.patch.object(Path, "symlink_to", side_effect=OSError("WinError 1314")):
+            rc_sym_fail = mod.main(["install", "--project", str(self.repo)])
+        self.assertEqual(rc_sym_fail, 1)
+        self.assertFalse((self.repo / ".agents").exists())
+        self.assertFalse((self.repo / ".claude").exists())
+
+        # 3. Unrelated user .agents symlink does not block --harnesses claude-code.
+        (self.repo / "custom_ag").mkdir()
+        (self.repo / ".agents").symlink_to("custom_ag")
+        self.assertEqual(self.run_jstack("install", "--project", str(self.repo), "--harnesses", "claude-code").returncode, 0)
+        self.assertEqual(self.run_jstack("doctor", "--project", str(self.repo)).returncode, 0)
+        self.assertEqual(self.run_jstack("uninstall", "--project", str(self.repo)).returncode, 0)
+        (self.repo / ".agents").unlink()
+        (self.repo / "custom_ag").rmdir()
+
+        # 4. Legacy .agents/ migration with empty subdir & .DS_Store survives OSError rollback intact, then migrates cleanly.
+        leg_here = self.repo / ".agents/skills/route/here.md"
+        (self.repo / ".agents/skills/route/empty_sub").mkdir(parents=True)
+        leg_here.write_bytes(b"- legacy here\n")
+        (self.repo / ".agents/skills/route/.DS_Store").write_bytes(b"ds")
+        leg_lock = self.repo / ".agents/jstack.lock.json"
+        leg_lock.write_text(
+            json.dumps(
+                {
+                    "schema": 1,
+                    "jstack": {"version": "7.1.0", "commit": "old"},
+                    "sources": {},
+                    "files": {".agents/skills/route/here.md": hashlib.sha256(b"- legacy here\n").hexdigest()},
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        real_awb = mod.atomic_write_bytes
+
+        def fail_new_lock(path: Path, data: bytes, **kwargs: object) -> None:
+            if path == (self.repo.resolve() / ".claude/jstack.lock.json"):
+                raise OSError("disk full on lock")
+            real_awb(path, data, **kwargs)  # type: ignore[arg-type]
+
+        with mock.patch.object(mod, "atomic_write_bytes", side_effect=fail_new_lock):
+            rc_mig_fail = mod.main(["update", "--project", str(self.repo)])
+        self.assertEqual(rc_mig_fail, 1)
+        self.assertFalse((self.repo / ".agents/skills/route").is_symlink())
+        self.assertEqual(leg_here.read_bytes(), b"- legacy here\n")
+        self.assertFalse((self.repo / ".claude").exists())
+
+        # Retry update -> succeeds cleanly, doctor reports both file & symlink counts, and v7.3.0 lock without symlinks gets upgrade hint.
+        self.assertEqual(self.run_jstack("update", "--project", str(self.repo)).returncode, 0)
+        doc_out = self.run_jstack("doctor", "--project", str(self.repo)).stdout
+        self.assertIn("软链 58 个", doc_out)
+
+        shutil.rmtree(self.repo / ".agents")
+        lock_p = self.repo / ".claude/jstack.lock.json"
+        lock_obj = json.loads(lock_p.read_text(encoding="utf-8"))
+        lock_obj.pop("symlinks", None)
+        lock_p.write_text(json.dumps(lock_obj, indent=2) + "\n", encoding="utf-8")
+
+        # Dotfiles symlinked $AGENTS_HOME without personal install does not cause false overlap warning, while missing symlinks emits hint.
+        ag_home = Path(self.env["AGENTS_HOME"])
+        if ag_home.exists():
+            shutil.rmtree(ag_home)
+        dot_ag = self.tmp / "dotfiles-ag"
+        dot_ag.mkdir(parents=True)
+        ag_home.symlink_to(dot_ag)
+        doc_v73 = self.run_jstack("doctor", "--project", str(self.repo))
+        self.assertEqual(doc_v73.returncode, 0)
+        self.assertIn("尚未建立 .agents/ 技能软链", doc_v73.stdout)
+        self.assertNotIn("检测到个人安装", doc_v73.stdout)
 
 
 if __name__ == "__main__":

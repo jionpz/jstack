@@ -17,6 +17,7 @@ export OMP_PLUGINS_DIR="${HOME}/.omp/plugins"
 export CURSOR_HOME="${HOME}/.cursor"
 export CURSOR_PLUGINS_DIR="${CURSOR_HOME}/plugins"
 export OPENCODE_CONFIG_DIR="${XDG_CONFIG_HOME}/opencode"
+export AGENTS_HOME="${HOME}/.agents"
 export JSTACK_NO_PULL=1
 mkdir -p "${HOME}" "${T}/bin"
 
@@ -41,11 +42,14 @@ export PATH="${T}/bin:${PATH}"
 "${ROOT}/jstack" install --harness cursor | grep -q '无变化'
 "${ROOT}/jstack" doctor --harness cursor | grep -q 'here.md 路径齐全'
 "${ROOT}/jstack" install --harness opencode >/dev/null
+"${ROOT}/jstack" install --harness agents >/dev/null
+"${ROOT}/jstack" doctor --harness agents | grep -q 'here.md 路径齐全'
 "${ROOT}/jstack" install --harness generic --dest "${T}/exported" >/dev/null
 "${ROOT}/jstack" update >/dev/null
 "${ROOT}/jstack" doctor >/dev/null
 "${ROOT}/jstack" uninstall --harness cursor >/dev/null
 "${ROOT}/jstack" uninstall --harness opencode >/dev/null
+"${ROOT}/jstack" uninstall --harness agents >/dev/null
 "${ROOT}/jstack" uninstall --harness generic >/dev/null
 "${ROOT}/jstack" doctor --harness cursor | grep -q '未安装'
 printf '✓ bash32-compat: jstack v7 CLI, doctor, update, and cursor/opencode/generic lifecycle pass on %s\n' "${BASH_VERSION:-bash}"

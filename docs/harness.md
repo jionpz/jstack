@@ -14,22 +14,24 @@ jstack 分发 `pstack`、`matt` 和 `jstack` 三个插件或对应目录。`jsta
 | OMP | `OMP_PLUGINS_DIR/cache/plugins/jstack___<插件>___<版本>` | CLI 19.8.14，包含本地 marketplace |
 | Cursor | `CURSOR_PLUGINS_DIR/local/<插件>` | 本地目录、清单与回执。桌面端原生加载器未验证 |
 | OpenCode 2 | `OPENCODE_CONFIG_DIR` 下的 `skills/route`、`jstack/{pstack,matt}` 与 `agents/*.md` | CLI 2.6.7，包含代理文件头与 `opencode.json` 保护。1.x 由安装器拒绝 |
+| agents | `AGENTS_HOME`（默认 `~/.agents`）下的 `jstack/{pstack,matt,route}`、`skills/<名>` 平铺软链与可选 `docs` 软链 | 全部 57 个技能软链、用户自有技能保护及与 Pi/OMP/OpenCode 共存去重已实测；与个人 `codex` 插件同时启用时 Codex 会双份加载（`doctor` 提示）；Antigravity/Amp 等其它 `.agents` 客户端新会话推理行为未验证 |
 | generic | `<目录>/route/` 内含 `upstream/{pstack,matt}` | 整目录搬移后运行 `doctor`，验证相对路径 |
 
 ## 项目级安装实测范围
 
-项目级安装按需路由由 `AGENTS.md` 受管块和 `.claude/rules/jstack.md`（包含 Claude 裸名布局与模型映射补充提示）引导。当前 `v7.3.0` 分发 57 个技能（46 `pstack` + 10 `matt` + `route`），并支持 `--harnesses` 按宿主裁剪受管代理与规则目录（Codex 代理定义投影在 `.claude/docs/agents/`）。下表保留历次 CLI 实测基线；各宿主对按需分流、显式跳过和追问复用的真实推理效果在未运行 `./jstack smoke live` 验收前仍标为未验证。
+项目级安装按需路由由 `AGENTS.md` 受管块和 `.claude/rules/jstack.md`（包含 Claude 裸名布局与模型映射补充提示）引导。当前 `v7.4.0` 分发 57 个技能（46 `pstack` + 10 `matt` + `route`），并支持 `--harnesses` 按宿主裁剪受管代理与规则目录（Codex 代理定义投影在 `.claude/docs/agents/`）。下表保留历次 CLI 实测基线；各宿主对按需分流、显式跳过和追问复用的真实推理效果在未运行 `./jstack smoke live` 验收前仍标为未验证。
 
-项目级安装（`--project <仓库> [--harnesses ...]`）将共享技能、文档与回执放在 `.claude/` 下（单份共享、裸名技能、不使用符号链接、保留脚本可执行位），启用对应宿主时维护 `.claude/agents/`（Claude Code）、`.claude/docs/agents/`（Codex）、`.cursor/agents/`（Cursor）、`.omp/agents/`、`.opencode/agents/`、`.pi/agents/` 与 `.pi/settings.json`。
+项目级安装（`--project <仓库> [--harnesses ...]`）将共享技能、文档与回执以普通文件单份放在 `.claude/` 下（保留脚本可执行位），启用任一非 `claude-code` 宿主时同步在 `.agents/skills/<名>` 与 `.agents/docs` 建立指向 `.claude/` 的相对软链，启用对应宿主时维护 `.claude/agents/`（Claude Code）、`.claude/docs/agents/`（Codex）、`.cursor/agents/`（Cursor）、`.omp/agents/`、`.opencode/agents/`、`.pi/agents/` 与 `.pi/settings.json`。
 
 | 宿主 | 读取位置 | 实测范围 |
 |---|---|---|
-| Codex | `AGENTS.md` 指向 `.claude/skills/route/SKILL.md`，代理定义在 `.claude/docs/agents/` | CLI 0.180.0，冷克隆下 `debug prompt-input` 完整包含项目按需路由规则。按路径读取，不要求个人插件。裸名技能自动发现未验证 |
-| OMP | `.claude/skills/` 与 `.omp/agents/` | CLI 19.8.14 冷克隆实测精确发现全部 57 个精选技能且无重复（v7.2 基线 CLI 19.4.9 为 71 个） |
-| Pi | `.pi/settings.json`（`../.claude/skills`）与 `.pi/agents/` | CLI 1.12.0 冷克隆实测通过 `.pi/settings.json` 精确发现全部 57 个精选技能且无重复（v7.2 基线 CLI 1.8.0 为 71 个） |
-| OpenCode 2 | `.claude/skills/` 与 `.opencode/agents/` | 冷克隆实测精确发现全部 57 个精选技能且无重复（均来自 `.claude/skills/`），`poteto-agent` 唯一（v7.2 基线 CLI 2.5.0 为 71 个） |
-| Claude Code | `.claude/skills/`、`.claude/agents/` 与 `.claude/rules/jstack.md` | CLI 2.1.358 冷克隆实测含 `.claude/docs/agents/` 布局的 `claude plugin validate` 通过（v7.2 基线 CLI 2.1.347 经信任对话框后 `init` 事件加载常驻技能 70/71 与 2 个子代理） |
-| Cursor | `.claude/skills/` 与 `.cursor/agents/` | 个人安装已通过本机原生 `plugins-loader.cjs` 实测加载；项目级已从 Cursor 3.32.25 源码确认扫描 `.claude/skills/`、监视 `.cursor/agents/`，`thirdPartyExtensibility` 默认为 `true`，项目级桌面运行时加载未验证 |
+| Codex | `.agents/skills/` 自动发现裸名技能，`AGENTS.md` 指向 `.claude/skills/route/SKILL.md`，代理定义在 `.claude/docs/agents/` | 冷克隆下 `debug prompt-input` 完整包含项目按需路由规则并经 `.agents/skills/` 自动发现裸名技能，不要求个人插件 |
+| OMP | `.agents/skills/`、`.claude/skills/` 与 `.omp/agents/` | CLI 19.8.14 冷克隆实测双目录共存时精确去重并发现全部 57 个精选技能（v7.2 基线 CLI 19.4.9 为 71 个） |
+| Pi | `.agents/skills/`、`.pi/settings.json`（`../.claude/skills`）与 `.pi/agents/` | CLI 1.12.0 冷克隆实测精确去重并发现全部 57 个精选技能（v7.2 基线 CLI 1.8.0 为 71 个） |
+| OpenCode 2 | `.agents/skills/`、`.claude/skills/` 与 `.opencode/agents/` | 冷克隆实测精确去重并发现全部 57 个精选技能，`poteto-agent` 唯一（v7.2 基线 CLI 2.5.0 为 71 个） |
+| Claude Code | `.claude/skills/`、`.claude/agents/` 与 `.claude/rules/jstack.md` | CLI 2.1.358 冷克隆实测含 `.claude/docs/agents/` 布局的 `claude plugin validate` 零警告通过 |
+| Cursor | `.agents/skills/`、`.claude/skills/` 与 `.cursor/agents/` | 个人安装已通过本机原生 `plugins-loader.cjs` 实测加载；项目级已从 Cursor 3.32.25 源码确认扫描 `.agents/skills/` 与 `.claude/skills/`、监视 `.cursor/agents/`，`thirdPartyExtensibility` 默认为 `true`，项目级桌面运行时加载未验证 |
+| Antigravity 等 `.agents` 宿主 | `.agents/skills/` 与 `AGENTS.md` | 目录规范匹配 `.agents/skills/*/SKILL.md` 与 `AGENTS.md`，项目级真实会话加载未验证 |
 
 ## 项目路由验收
 
@@ -50,4 +52,4 @@ jstack 分发 `pstack`、`matt` 和 `jstack` 三个插件或对应目录。`jsta
 - `here.md` 记录宿主、对照表和两家上游路径。模型角色配置由上游和宿主管理。旧版全局规则的处理见[迁移说明](scope.md)。
 - 每个插件在 `.jstack-receipts/` 记录文件摘要。Pi 与 OpenCode 2 使用 `jstack/.receipts/`。用户修改过的安装文件受回执保护。
 - 个人安装不向业务仓写文件，不修改全局说明或 `opencode.json`。宿主 CLI 可能更新插件登记，安装器不改用户设置的模型、推理档位和权限。
-- 项目级安装按已启用宿主（记录于 `.claude/jstack.lock.json` 的 `harnesses`）仅维护目标仓库的受管子树（`.claude/`、`.cursor/agents/`、`.omp/agents/`、`.opencode/agents/`、`.pi/agents/`、`.pi/settings.json` 条目级合并与 `AGENTS.md` 受管块），保护手改文件并在异常中断时支持回滚与恢复；不登记到本机配置。`doctor --project` 按启用宿主检测个人安装重叠（含 `~/.claude` 对 Cursor 的兼容读取）与 Codex 指令覆盖/截断风险。
+- 项目级安装按已启用宿主（记录于 `.claude/jstack.lock.json` 的 `harnesses`）仅维护目标仓库的受管子树（`.claude/`、`.agents/skills/<名>` 与 `.agents/docs` 相对软链、`.cursor/agents/`、`.omp/agents/`、`.opencode/agents/`、`.pi/agents/`、`.pi/settings.json` 条目级合并与 `AGENTS.md` 受管块），保护手改文件、手改软链与用户自有 `.agents/skills/` 技能，并在异常中断时支持回滚与恢复；不登记到本机配置。`doctor --project` 按启用宿主检测个人安装重叠（含 `~/.agents/skills/` 与 `~/.claude` 对 Cursor 的兼容读取）与 Codex 指令覆盖/截断风险。

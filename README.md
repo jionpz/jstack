@@ -16,12 +16,13 @@ jstack 把锁定版本的 [pstack 精选集](https://github.com/cursor/plugins/t
 在 jstack 仓库中运行以下命令。宿主名和导出目录按需替换。
 
 ```bash
+./jstack install --harness agents
 ./jstack install --harness codex
 ./jstack install --harness generic --dest /path/to/skills
 ./jstack doctor
 ```
 
-支持 `claude-code`、`codex`、`pi`、`omp`、`cursor`、`opencode`（2.x）和 `generic`。安装路径与实测情况见 [宿主说明](docs/harness.md)。
+支持 `claude-code`、`codex`、`pi`、`omp`、`cursor`、`opencode`（2.x）、`agents`（在 `~/.agents/skills/` 下平铺软链全部技能供多宿主共享）和 `generic`。安装路径与实测情况见 [宿主说明](docs/harness.md)。
 
 安装器在 `route/` 中生成 `here.md`，列出宿主、工具对照表和两个上游目录。通用导出使用相对路径，可以整个搬走。个人安装不修改全局说明或业务仓库；项目级安装只写入目标仓库的受管路径（见下节）。
 
@@ -37,10 +38,10 @@ jstack 把锁定版本的 [pstack 精选集](https://github.com/cursor/plugins/t
 ./jstack uninstall --project /path/to/repo
 ```
 
-- **目录结构与按宿主裁剪**：共享技能与许可证只放一份在 `.claude/` 下（`skills/`、`docs/harness/`、`LICENSE-*`、`jstack.lock.json`，共 57 个裸名技能）；可用 `--harnesses`（可选 `claude-code`、`codex`、`cursor`、`omp`、`opencode`、`pi` 或 `all`，首次默认 `all`，后续 `update` 自动继承锁中已选集合）只生成团队需要的宿主文件——启用 `claude-code` 时写 `.claude/agents/` 与 `.claude/rules/jstack.md`；启用 `codex` 时写 `.claude/docs/agents/`（已去除 Cursor 专属模型头）；启用 `cursor`、`omp`、`opencode` 时写各自 `.<宿主>/agents/`；启用 `pi` 时写 `.pi/agents/` 并在 `.pi/settings.json` 合并 `"../.claude/skills"`；启用任一非 `claude-code` 宿主时在 `AGENTS.md` 维护受管块。全程只写普通文件并保留脚本可执行位，不使用符号链接，兼容 Windows。（注：`.claude/skills/` 作为共享目录仍可能被同目录其他兼容宿主自动发现。）
-- **体积、选集边界与更新**：全宿主安装共 146 个普通受管文件、约 0.5M，随仓库提交，不登记到 `~/.config/jstack/config.json`。精选集剔除了上游 `docs/guide/` 图文教程、TLA+/Lean 形式化验证链（`statechart` / `create-formal-verification-skill`）及 Cursor 私有自动化技能。项目升级由维护者运行 `./jstack update --project` 并提 PR（从 v7.1/v7.2 或旧 `.agents/` 布局升级时会自动清理已剔除的旧文件并升级至 `schema: 2` 锁，建议统一使用 v7.3.0+ 客户端维护子集项目）。
+- **目录结构与按宿主裁剪**：共享技能与许可证以普通文件单份存放在 `.claude/` 下（`skills/`、`docs/harness/`、`LICENSE-*`、`jstack.lock.json`，共 57 个裸名技能）；可用 `--harnesses`（可选 `claude-code`、`codex`、`cursor`、`omp`、`opencode`、`pi` 或 `all`，首次默认 `all`，后续 `update` 自动继承锁中已选集合）只生成团队需要的宿主文件——启用 `claude-code` 时写 `.claude/agents/` 与 `.claude/rules/jstack.md`；启用 `codex` 时写 `.claude/docs/agents/`（已去除 Cursor 专属模型头）；启用 `cursor`、`omp`、`opencode` 时写各自 `.<宿主>/agents/`；启用 `pi` 时写 `.pi/agents/` 并在 `.pi/settings.json` 合并 `"../.claude/skills"`；启用任一非 `claude-code` 宿主时，在 `AGENTS.md` 维护受管块，并在 `.agents/skills/<name>` 与 `.agents/docs` 建立指向 `.claude/` 的相对软链，使 Codex、Pi、OMP、OpenCode、Cursor、Antigravity 等扫描 `.agents/skills/` 的宿主均可直接发现全部技能且不破坏用户自有的 `.agents/skills/` 条目。
+- **体积、选集边界与更新**：全宿主安装共 147 个普通受管文件与 58 个 `.agents/` 相对软链、约 0.5M，随仓库提交，不登记到 `~/.config/jstack/config.json`。精选集剔除了上游 `docs/guide/` 图文教程、TLA+/Lean 形式化验证链（`statechart` / `create-formal-verification-skill`）及 Cursor 私有自动化技能。项目升级由维护者运行 `./jstack update --project` 并提 PR（从 v7.1–v7.3 或旧 `.agents/` 布局升级时会自动清理已剔除的旧文件、补齐 `.agents/` 软链并升级至 `schema: 2` 锁，建议统一使用 v7.4.0+ 客户端维护项目）。
 - **成员首次打开**：在 Claude Code 中，信任对话框默认选中 `No, exit`，需按方向键选到 `Yes, I trust this folder`；在 Pi 中需确认项目信任。
-- **与个人安装共存**：Claude Code 中个人安装使用 `pstack:`、`matt:`、`jstack:` 前缀，项目安装使用裸名，两者可并存；`doctor --project` 会检测当前项目已启用宿主的个人安装并给出警告。Cursor 默认开启 `thirdPartyExtensibility`，会读取 `~/.claude` 下的插件，用 Cursor 时不要同时给 Claude 和 Cursor 装个人 jstack；Cursor 询问是否导入 Claude Code 代理（`importClaudeCodeAgents`）时选“不导入”。
+- **与个人安装共存**：Claude Code 中个人安装使用 `pstack:`、`matt:`、`jstack:` 前缀，项目安装使用裸名，两者可并存；`doctor --project` 会检测当前项目已启用宿主的个人安装并给出警告。个人级 `--harness agents` 与 `pi`、`omp`、`opencode`、`cursor` 共存时宿主会自动按技能名去重，但与个人 `--harness codex` 同时启用时 Codex 会重复加载两处技能（`doctor` 会给出提示，卸载 `--harness codex` 即可由 `~/.agents/skills/` 单份提供）。Cursor 默认开启 `thirdPartyExtensibility`，会读取 `~/.claude` 下的插件，用 Cursor 时不要同时给 Claude 和 Cursor 装个人 jstack；Cursor 询问是否导入 Claude Code 代理（`importClaudeCodeAgents`）时选“不导入”。
 
 ## 更新和卸载
 
@@ -52,9 +53,9 @@ jstack 把锁定版本的 [pstack 精选集](https://github.com/cursor/plugins/t
 
 本机的 `~/.config/jstack/config.json` 由安装器维护。`harnesses` 登记宿主，`harnesses.generic.dest` 记录导出目录。模型选择、验证和交付流程由上游技能、宿主、用户和项目规则决定。安装或使用索引本身不授权对外操作。
 
-已有 v7.1/v7.2 项目升级到 v7.3.0 时，由维护者在 v7.3.0 的 jstack 目录运行 `./jstack update --project <仓库>`（可同时传 `--harnesses` 收敛宿主目录），检查变更并提 PR。更新后新开会话。不要手改受管块或受管文件，安装器会保护手改内容并中止更新。
+已有 v7.1–v7.3 项目升级到 v7.4.0 时，由维护者在 v7.4.0 的 jstack 目录运行 `./jstack update --project <仓库>`（可同时传 `--harnesses` 收敛宿主目录），检查变更并提 PR。更新后新开会话。不要手改受管块或受管文件，安装器会保护手改内容并中止更新。
 
-从 v6 升级到 v7 时，运行 `./jstack update v7.3.0`（或 `v7.0.0`）。v7 移除了 `jstack stats`，停止写入模型规则，也不再使用自动合并名单和 matt 初始化默认值。请查看[职责边界与迁移说明](docs/scope.md)。从 v5 迁移前，先在旧版对每个用过的宿主运行 `./jstack uninstall --harness <名> --plugins flow,spec,pstack`，再安装新版。
+从 v6 升级到 v7 时，运行 `./jstack update v7.4.0`（或 `v7.0.0`）。v7 移除了 `jstack stats`，停止写入模型规则，也不再使用自动合并名单和 matt 初始化默认值。请查看[职责边界与迁移说明](docs/scope.md)。从 v5 迁移前，先在旧版对每个用过的宿主运行 `./jstack uninstall --harness <名> --plugins flow,spec,pstack`，再安装新版。
 
 ## 维护索引与上游
 

@@ -22,6 +22,7 @@ from jstack_core import (
     compute_build_stamp,
     is_dist_fresh_and_intact,
     load_jstack_json,
+    parse_source_picks,
     read_build_stamp,
     sync_route_workflow_table,
 )
@@ -32,7 +33,7 @@ _DIST_SCAN_CACHE: dict[tuple[str, bool, tuple[str, ...]], dict[str, dict[str, An
 MARKETPLACE = "jstack"
 ALL_PLUGINS = ("pstack", "matt", "jstack")
 LEGACY_V5_PLUGINS = ("flow", "spec")
-SUPPORTED_HARNESSES = ("claude-code", "codex", "pi", "omp", "cursor", "opencode", "generic")
+SUPPORTED_HARNESSES = ("claude-code", "codex", "pi", "omp", "cursor", "opencode", "agents", "generic")
 IGNORED_NAMES = {".DS_Store"}
 IGNORED_DIRS = {"node_modules", "__pycache__"}
 REMOVED_FLAGS = {
@@ -44,12 +45,13 @@ REMOVED_FLAGS = {
 INSTALL_HINT = '需要查找 pstack 或 matt 技能时，可使用 `route` 索引。'
 
 USAGE = """用法：
-  jstack install --harness <claude-code|codex|pi|omp|cursor|opencode|generic> [--dest <目录>]
+  jstack install --harness <claude-code|codex|pi|omp|cursor|opencode|agents|generic> [--dest <目录>]
   jstack update [版本]
-  jstack uninstall --harness <claude-code|codex|pi|omp|cursor|opencode|generic> [--dest <目录>]
+  jstack uninstall --harness <claude-code|codex|pi|omp|cursor|opencode|agents|generic> [--dest <目录>]
 
 说明：
   - install 把该宿主记进 ~/.config/jstack/config.json，装入 pstack、matt、jstack（内含 route）。
+  - agents 在 ~/.agents/jstack/ 存放实体，并在 ~/.agents/skills/ 下平铺软链全部技能供多宿主共享。
   - generic 通过 --dest <目录> 导出自包含的 <目录>/route/（含相对路径 here.md 与 upstream/）。
   - update 不带参数更新到最新 main，带版本/提交可退回，按 config.json 重装已列出的宿主。
   - uninstall 只删 jstack 安装且未被用户改动的文件，并从 config.json 去掉该宿主。
@@ -170,6 +172,11 @@ def omp_plugins_dir() -> Path:
 def codex_home_dir() -> Path:
     val = os.environ.get("CODEX_HOME")
     return Path(val) if val else Path.home() / ".codex"
+
+
+def agents_home_dir() -> Path:
+    val = os.environ.get("AGENTS_HOME")
+    return Path(val) if val else Path.home() / ".agents"
 
 
 def verify_opencode_v2() -> None:
@@ -498,7 +505,7 @@ def replace_dir_atomic(src_tree: Path, target: Path, *, extra_files: dict[str, b
 
 
 def dist_harness_name(harness: str) -> str:
-    return "opencode" if harness == "generic" else harness
+    return "opencode" if harness in ("generic", "agents") else harness
 
 
 def ensure_dist_ready() -> dict[str, Any]:
@@ -869,6 +876,373 @@ def opencode_uninstall() -> None:
     remove_if_empty(receipts_dir)
     remove_if_empty(jstack_base)
     remove_if_empty(skills_dir)
+
+
+# ---- Agents Universal User Skills (~/.agents/jstack/{pstack,matt,route} + ~/.agents/skills/<name> symlinks) ----
+AGENTS_DOCS_LINK_TARGET = "jstack/pstack/docs"
+
+
+def _validate_agents_containers(ag_home: Path) -> None:
+    if ag_home.parent.is_symlink():
+        raise InstallError(f"Agents 父目录是符号链接，拒绝操作：{ag_home.parent}")
+    if ag_home.is_symlink():
+        raise InstallError(f"Agents 目录是符号链接，拒绝操作：{ag_home}")
+    if ag_home.exists() and not ag_home.is_dir():
+        raise InstallError(f"Agents 路径不是普通目录：{ag_home}")
+    jstack_base = ag_home / "jstack"
+    if jstack_base.is_symlink():
+        raise InstallError(f"Agents jstack 目录是符号链接，拒绝操作：{jstack_base}")
+    if jstack_base.exists() and not jstack_base.is_dir():
+        raise InstallError(f"Agents jstack 路径不是普通目录：{jstack_base}")
+
+
+def _scan_existing_jstack_skill_links(skills_dir: Path) -> dict[str, dict[str, str]]:
+    found: dict[str, dict[str, str]] = {"pstack": {}, "matt": {}, "jstack": {}}
+    if not skills_dir.is_dir() or skills_dir.is_symlink():
+        return found
+    for entry in sorted(skills_dir.iterdir()):
+        if not entry.is_symlink():
+            continue
+        raw_tgt = os.readlink(entry).replace("\\", "/")
+        if raw_tgt.startswith("../jstack/pstack/"):
+            found["pstack"][entry.name] = raw_tgt
+        elif raw_tgt.startswith("../jstack/matt/"):
+            found["matt"][entry.name] = raw_tgt
+        elif raw_tgt == "../jstack/route" or raw_tgt.startswith("../jstack/route/"):
+            found["jstack"][entry.name] = raw_tgt
+    return found
+
+
+def _desired_agents_skill_links(pstack_sdir: Path | None, matt_sdir: Path | None) -> dict[str, dict[str, str]]:
+    p_links: dict[str, str] = {}
+    if pstack_sdir is not None and (pstack_sdir / "skills").is_dir():
+        for entry in sorted((pstack_sdir / "skills").iterdir()):
+            if entry.name in IGNORED_NAMES or entry.name in IGNORED_DIRS:
+                continue
+            if entry.is_dir() and not entry.is_symlink() and (entry / "SKILL.md").is_file():
+                p_links[entry.name] = f"../jstack/pstack/skills/{entry.name}"
+    elif (ROOT / "upstream/pstack/skills").is_dir():
+        try:
+            p_picks = parse_source_picks(load_jstack_json(ROOT), "pstack")
+        except CoreError:
+            p_picks = ["*"]
+        up_p = ROOT / "upstream/pstack"
+        for entry in sorted((up_p / "skills").iterdir()):
+            if entry.name in IGNORED_NAMES or entry.name in IGNORED_DIRS or not entry.is_dir() or entry.is_symlink():
+                continue
+            rel = (entry / "SKILL.md").relative_to(up_p).as_posix()
+            if (entry / "SKILL.md").is_file() and (p_picks == ["*"] or any(rel == p or rel.startswith(p + "/") for p in p_picks)):
+                p_links[entry.name] = f"../jstack/pstack/skills/{entry.name}"
+
+    m_links: dict[str, str] = {}
+    if matt_sdir is not None and (matt_sdir / "skills").is_dir():
+        for cat in sorted((matt_sdir / "skills").iterdir()):
+            if cat.name in IGNORED_NAMES or cat.name in IGNORED_DIRS or not cat.is_dir() or cat.is_symlink():
+                continue
+            for entry in sorted(cat.iterdir()):
+                if entry.name in IGNORED_NAMES or entry.name in IGNORED_DIRS:
+                    continue
+                if entry.is_dir() and not entry.is_symlink() and (entry / "SKILL.md").is_file():
+                    if entry.name in p_links or entry.name in m_links:
+                        raise InstallError(f"Agents 技能重名：{entry.name}")
+                    m_links[entry.name] = f"../jstack/matt/skills/{cat.name}/{entry.name}"
+    elif (ROOT / "upstream/matt/skills").is_dir():
+        try:
+            m_picks = parse_source_picks(load_jstack_json(ROOT), "matt")
+        except CoreError:
+            m_picks = ["*"]
+        up_m = ROOT / "upstream/matt"
+        for cat in sorted((up_m / "skills").iterdir()):
+            if cat.name in IGNORED_NAMES or cat.name in IGNORED_DIRS or not cat.is_dir() or cat.is_symlink():
+                continue
+            for entry in sorted(cat.iterdir()):
+                if entry.name in IGNORED_NAMES or entry.name in IGNORED_DIRS or not entry.is_dir() or entry.is_symlink():
+                    continue
+                rel = (entry / "SKILL.md").relative_to(up_m).as_posix()
+                if (entry / "SKILL.md").is_file() and (m_picks == ["*"] or any(rel == p or rel.startswith(p + "/") for p in m_picks)):
+                    if entry.name in p_links or entry.name in m_links:
+                        raise InstallError(f"Agents 技能重名：{entry.name}")
+                    m_links[entry.name] = f"../jstack/matt/skills/{cat.name}/{entry.name}"
+
+    if "route" in p_links or "route" in m_links:
+        raise InstallError("Agents 技能重名：route")
+    return {
+        "pstack": p_links,
+        "matt": m_links,
+        "jstack": {"route": "../jstack/route"},
+    }
+
+
+def _check_agents_docs_link_ownership(ag_home: Path, p_receipt: dict[str, Any] | None) -> bool:
+    """Validate optional ~/.agents/docs -> jstack/pstack/docs symlink. Returns True if jstack should manage it."""
+    docs_p = ag_home / "docs"
+    recorded_docs = (p_receipt or {}).get("docs_link")
+    if recorded_docs is not None:
+        if not isinstance(recorded_docs, str):
+            raise InstallError("Agents pstack 回执 docs_link 字段无效")
+        if os.path.lexists(docs_p):
+            if not docs_p.is_symlink() or os.readlink(docs_p).replace("\\", "/") != recorded_docs:
+                raise InstallError(f"Agents docs 软链已被用户修改，停止操作：{docs_p}")
+        return True
+    if not os.path.lexists(docs_p):
+        return True
+    if docs_p.is_symlink() and os.readlink(docs_p).replace("\\", "/") == AGENTS_DOCS_LINK_TARGET:
+        return True
+    return False
+
+
+def _check_agents_skill_links_ownership(
+    skills_dir: Path,
+    receipt: dict[str, Any] | None,
+    desired_links: dict[str, str],
+    label: str,
+    *,
+    recorded_only: bool = False,
+) -> None:
+    if skills_dir.parent.is_symlink():
+        raise InstallError(f"{label} 父目录是符号链接，拒绝写入或删除：{skills_dir.parent}")
+    if skills_dir.is_symlink():
+        raise InstallError(f"{label} 技能目录是符号链接，拒绝写入或删除：{skills_dir}")
+    if skills_dir.exists() and not skills_dir.is_dir():
+        raise InstallError(f"{label} 技能目录不是普通目录：{skills_dir}")
+    raw_rec = (receipt or {}).get("skill_links")
+    if raw_rec is not None and not isinstance(raw_rec, dict):
+        raise InstallError(f"{label} 回执 skill_links 字段无效")
+    recorded: dict[str, Any] = dict(raw_rec or {})
+    names = sorted(recorded.keys()) if recorded_only else sorted(set(recorded.keys()) | set(desired_links.keys()))
+    for name in names:
+        lp = skills_dir / name
+        if not lp.exists() and not lp.is_symlink():
+            continue
+        if not lp.is_symlink():
+            raise InstallError(f"{label} 技能路径已存在非软链文件或目录，拒绝覆盖或删除：{lp}")
+        actual_target = os.readlink(lp).replace("\\", "/")
+        expected_target = recorded.get(name) if name in recorded else desired_links.get(name)
+        if not isinstance(expected_target, str) or actual_target != expected_target:
+            raise InstallError(f"{label} 技能软链已被用户修改或非 JStack 创建，停止操作：{lp}")
+
+
+def _atomic_symlink(link_path: Path, target_rel: str) -> None:
+    link_path.parent.mkdir(parents=True, exist_ok=True)
+    if link_path.is_symlink() and os.readlink(link_path).replace("\\", "/") == target_rel:
+        return
+    tmp_path = link_path.parent / f".{link_path.name}.tmp-{os.getpid()}-{os.urandom(4).hex()}"
+    try:
+        tmp_path.symlink_to(target_rel)
+        os.replace(tmp_path, link_path)
+    except BaseException:
+        try:
+            if tmp_path.is_symlink() or tmp_path.exists():
+                tmp_path.unlink()
+        except OSError:
+            pass
+        raise
+
+
+def agents_sync(repo_cfg: dict[str, Any]) -> bool:
+    ag_home = agents_home_dir()
+    _validate_agents_containers(ag_home)
+
+    jstack_base = ag_home / "jstack"
+    receipts_dir = jstack_base / ".receipts"
+    skills_dir = ag_home / "skills"
+
+    pstack_sdir = ROOT / "dist/claude-code/pstack"
+    matt_sdir = dist_plugin_dir("agents", "matt")
+    route_sdir = dist_plugin_dir("agents", "jstack") / "skills/route"
+
+    pstack_target = jstack_base / "pstack"
+    matt_target = jstack_base / "matt"
+    route_target = jstack_base / "route"
+
+    p_receipt = load_receipt(receipts_dir / "pstack.json")
+    m_receipt = load_receipt(receipts_dir / "matt.json")
+    r_receipt = load_receipt(receipts_dir / "jstack.json")
+
+    desired_links = _desired_agents_skill_links(pstack_sdir, matt_sdir)
+    manage_docs = _check_agents_docs_link_ownership(ag_home, p_receipt)
+
+    for target, rec, sdir, lbl, ign_nm, fb_h, p_key in (
+        (pstack_target, p_receipt, pstack_sdir, "Agents pstack", True, None, "pstack"),
+        (matt_target, m_receipt, matt_sdir, "Agents matt", False, None, "matt"),
+        (route_target, r_receipt, route_sdir, "Agents jstack", False, ("agents", "here.md"), "jstack"),
+    ):
+        ok, errs = check_target_ownership(target, rec, sdir, lbl, ignore_node_modules=ign_nm, fallback_here=fb_h)
+        if not ok:
+            raise InstallError("；".join(errs))
+        _check_agents_skill_links_ownership(skills_dir, rec, desired_links[p_key], lbl)
+
+    existing_jstack_links = _scan_existing_jstack_skill_links(skills_dir)
+    fresh_any = False
+    here_bytes = render_here_md(
+        "agents",
+        str(pstack_target.resolve(strict=False)),
+        str(matt_target.resolve(strict=False)),
+    )
+
+    for p, sdir, target, rec, ign_nm in (
+        ("pstack", pstack_sdir, pstack_target, p_receipt, True),
+        ("matt", matt_sdir, matt_target, m_receipt, False),
+        ("jstack", route_sdir, route_target, r_receipt, False),
+    ):
+        ver = JSTACK_VERSION if p == "jstack" else plugin_version(repo_cfg, p)
+        expected_files = scan_tree_files(sdir, ignore_node_modules=ign_nm)
+        if p == "jstack":
+            expected_files["here.md"] = _here_file_entry(here_bytes)
+        want_links = desired_links[p]
+        recorded_links = dict((rec or {}).get("skill_links") or {})
+        stale_links = sorted((set(recorded_links.keys()) | set(existing_jstack_links[p].keys())) - set(want_links.keys()))
+        docs_ok = True
+        if p == "pstack" and manage_docs:
+            docs_p = ag_home / "docs"
+            docs_ok = (
+                docs_p.is_symlink()
+                and os.readlink(docs_p).replace("\\", "/") == AGENTS_DOCS_LINK_TARGET
+                and (rec is not None and rec.get("docs_link") == AGENTS_DOCS_LINK_TARGET)
+            )
+        links_ok = (
+            not stale_links
+            and docs_ok
+            and (rec is None or set(recorded_links.keys()) == set(want_links.keys()))
+            and all(
+                (skills_dir / n).is_symlink()
+                and os.readlink(skills_dir / n).replace("\\", "/") == t
+                for n, t in want_links.items()
+            )
+        )
+        tree_ok = target.is_dir() and not diff_trees(scan_tree_files(target, ignore_node_modules=ign_nm), expected_files)
+
+        if tree_ok and links_ok and rec is not None and rec.get("version") == ver and rec.get("files") == expected_files:
+            print(f"✓ Agents {p} 已是当前版本 {ver}（无变化）")
+            continue
+
+        if not tree_ok:
+            if p == "jstack":
+                base_only = scan_tree_files(sdir)
+                actual_no_here = scan_tree_files(target, ignore_rel_paths={"here.md"}) if target.is_dir() else None
+                if actual_no_here is not None and not diff_trees(actual_no_here, base_only):
+                    atomic_write_bytes(target / "here.md", here_bytes, mode=0o644)
+                else:
+                    replace_dir_atomic(sdir, target, extra_files={"here.md": here_bytes})
+            else:
+                replace_dir_atomic(sdir, target)
+
+        for name, rel_tgt in sorted(want_links.items()):
+            _atomic_symlink(skills_dir / name, rel_tgt)
+        for old_name in stale_links:
+            lp_old = skills_dir / old_name
+            if lp_old.is_symlink():
+                lp_old.unlink()
+        if p == "pstack" and manage_docs:
+            _atomic_symlink(ag_home / "docs", AGENTS_DOCS_LINK_TARGET)
+        remove_if_empty(skills_dir)
+
+        rec_payload: dict[str, Any] = {
+            "harness": "agents",
+            "plugin": p,
+            "version": ver,
+            "install_path": str(target),
+            "files": expected_files,
+            "skill_links": want_links,
+        }
+        if p == "pstack" and manage_docs:
+            rec_payload["docs_link"] = AGENTS_DOCS_LINK_TARGET
+        write_receipt(receipts_dir / f"{p}.json", rec_payload)
+        action = "已更新" if rec is not None else "已安装"
+        fresh_any = fresh_any or (rec is None)
+        print(f"✓ Agents {p} {action}至 {target}（{ver}）")
+
+    verify_here_paths_exist(route_target, "agents", pstack_target, matt_target)
+    missing_links = [
+        str(skills_dir / name)
+        for p_links in desired_links.values()
+        for name in p_links
+        if not (skills_dir / name / "SKILL.md").is_file()
+    ]
+    if missing_links:
+        raise InstallError(f"agents 安装后技能软链校验失败，缺失：{', '.join(missing_links[:5])}")
+    return fresh_any
+
+
+def agents_uninstall() -> None:
+    ag_home = agents_home_dir()
+    _validate_agents_containers(ag_home)
+    jstack_base = ag_home / "jstack"
+    receipts_dir = jstack_base / ".receipts"
+    skills_dir = ag_home / "skills"
+
+    pstack_sdir = (ROOT / "dist/claude-code/pstack") if (ROOT / "dist/claude-code/pstack").is_dir() else None
+    matt_sdir = dist_plugin_dir("agents", "matt") if dist_plugin_dir("agents", "matt").is_dir() else None
+    route_sdir = (dist_plugin_dir("agents", "jstack") / "skills/route") if (dist_plugin_dir("agents", "jstack") / "skills/route").is_dir() else None
+    desired_links = _desired_agents_skill_links(pstack_sdir, matt_sdir)
+    existing_jstack_links = _scan_existing_jstack_skill_links(skills_dir)
+
+    p_rec_for_docs = load_receipt(receipts_dir / "pstack.json")
+    _check_agents_docs_link_ownership(ag_home, p_rec_for_docs)
+
+    items = [
+        ("jstack", jstack_base / "route", route_sdir, False),
+        ("matt", jstack_base / "matt", matt_sdir, False),
+        ("pstack", jstack_base / "pstack", pstack_sdir, True),
+    ]
+    plans: list[tuple[str, Path, Path, dict[str, Any] | None, bool, list[str]]] = []
+    for p, target, sdir, ign_nm in items:
+        rpath = receipts_dir / f"{p}.json"
+        receipt = load_receipt(rpath)
+        existed = target.exists() or target.is_symlink()
+        if existed:
+            fb_sdir = sdir
+            if fb_sdir is None and p in ("pstack", "matt") and (ROOT / "upstream" / p).is_dir():
+                fb_sdir = ROOT / "upstream" / p
+            elif fb_sdir is None and p == "jstack" and (ROOT / "skills/route").is_dir():
+                fb_sdir = ROOT / "skills/route"
+            ok, errs = check_target_ownership(
+                target, receipt, fb_sdir, f"Agents {p}",
+                ignore_node_modules=ign_nm,
+                fallback_here=("agents", "here.md") if p == "jstack" else None,
+            )
+            if not ok:
+                raise InstallError("；".join(errs))
+
+        rec_only = receipt is not None and isinstance(receipt.get("skill_links"), dict)
+        _check_agents_skill_links_ownership(
+            skills_dir, receipt, desired_links[p], f"Agents {p}", recorded_only=rec_only,
+        )
+        base_names = (
+            set((receipt.get("skill_links") or {}).keys())
+            if rec_only
+            else set(desired_links[p].keys())
+        )
+        all_names = sorted(base_names | set(existing_jstack_links[p].keys()))
+        present_links = [n for n in all_names if (skills_dir / n).is_symlink()]
+        plans.append((p, target, rpath, receipt, existed, present_links))
+
+    for p, target, rpath, _receipt, existed, present_links in plans:
+        removed_any = False
+        for name in present_links:
+            lp = skills_dir / name
+            if lp.is_symlink():
+                lp.unlink()
+                removed_any = True
+        if p == "pstack":
+            docs_p = ag_home / "docs"
+            if docs_p.is_symlink() and os.readlink(docs_p).replace("\\", "/") == AGENTS_DOCS_LINK_TARGET:
+                docs_p.unlink()
+                removed_any = True
+        if existed:
+            shutil.rmtree(target)
+            removed_any = True
+        if rpath.exists():
+            rpath.unlink()
+        if removed_any:
+            print(f"✓ 已卸载 Agents {p}")
+        else:
+            print(f"- Agents 未安装 {p}，无需卸载")
+
+    remove_if_empty(receipts_dir)
+    remove_if_empty(jstack_base)
+    remove_if_empty(skills_dir)
+    remove_if_empty(ag_home)
 
 
 # ---- Generic Self-Contained Export (<dest>/route/ + <dest>/route/upstream/{pstack,matt}) ----
@@ -2399,6 +2773,30 @@ def preflight_harness_for_update(harness: str, user_cfg: dict[str, Any]) -> None
         _check_custom_agent_ownership(oc_cfg / "agents", p_rec, _opt_sdir("opencode", "pstack"), "OpenCode")
         return
 
+    if harness == "agents":
+        ag_home = agents_home_dir()
+        _validate_agents_containers(ag_home)
+        jstack_base = ag_home / "jstack"
+        rdir = jstack_base / ".receipts"
+        sk_dir = ag_home / "skills"
+        p_sdir = (ROOT / "dist/claude-code/pstack") if (ROOT / "dist/claude-code/pstack").is_dir() else None
+        m_sdir = _opt_sdir("agents", "matt")
+        j_sdir = _opt_sdir("agents", "jstack")
+        r_sdir = (j_sdir / "skills/route") if (j_sdir and (j_sdir / "skills/route").is_dir()) else None
+        desired_links = _desired_agents_skill_links(p_sdir, m_sdir)
+        p_rec = load_receipt(rdir / "pstack.json")
+        _check_agents_docs_link_ownership(ag_home, p_rec)
+        for tgt, rec, sd, lbl, ign, fb_h, p_key in (
+            (jstack_base / "pstack", p_rec, p_sdir, "Agents pstack", True, None, "pstack"),
+            (jstack_base / "matt", load_receipt(rdir / "matt.json"), m_sdir, "Agents matt", False, None, "matt"),
+            (jstack_base / "route", load_receipt(rdir / "jstack.json"), r_sdir, "Agents jstack", False, ("agents", "here.md"), "jstack"),
+        ):
+            ok, errs = check_target_ownership(tgt, rec, sd, lbl, ignore_node_modules=ign, fallback_here=fb_h)
+            if not ok:
+                raise InstallError("；".join(errs))
+            _check_agents_skill_links_ownership(sk_dir, rec, desired_links[p_key], lbl)
+        return
+
     if harness == "generic":
         dest_dir = resolve_generic_dest(None, user_cfg)
         label_h = f"Generic ({dest_dir})"
@@ -2617,6 +3015,36 @@ def _snapshot_harness_for_tx(harness: str, user_cfg: dict[str, Any], h_slot: Pat
         sdir = dist_plugin_dir("opencode", "pstack")
         for aname in sorted(set((p_rec or {}).get("agent_files") or {}) | set(_available_agent_names(sdir if sdir.is_dir() else None))):
             add(ag_dir / f"{aname}.md")
+    elif harness == "agents":
+        ag_home = agents_home_dir()
+        sk_dir = ag_home / "skills"
+        extra["agents_home"] = str(ag_home)
+        extra["had_agents_home"] = os.path.lexists(ag_home)
+        extra["skills_dir"] = str(sk_dir)
+        extra["pre_skills"] = sorted(x.name for x in sk_dir.iterdir()) if (sk_dir.is_dir() and not sk_dir.is_symlink() and not ag_home.is_symlink()) else None
+        if not ag_home.is_symlink() and (not ag_home.exists() or ag_home.is_dir()):
+            jbase = ag_home / "jstack"
+            if not os.path.lexists(jbase) or (jbase.is_dir() and not jbase.is_symlink()):
+                add(jbase)
+            docs_p = ag_home / "docs"
+            if not os.path.lexists(docs_p) or docs_p.is_symlink():
+                add(docs_p)
+            if not sk_dir.is_symlink() and (not sk_dir.exists() or sk_dir.is_dir()):
+                p_sdir = (ROOT / "dist/claude-code/pstack") if (ROOT / "dist/claude-code/pstack").is_dir() else None
+                m_sdir = dist_plugin_dir("agents", "matt") if dist_plugin_dir("agents", "matt").is_dir() else None
+                desired_links = _desired_agents_skill_links(p_sdir, m_sdir)
+                existing_j_links = _scan_existing_jstack_skill_links(sk_dir)
+                tracked_skills: set[str] = set()
+                for p in ALL_PLUGINS:
+                    tracked_skills.update(desired_links[p].keys())
+                    tracked_skills.update(existing_j_links[p].keys())
+                    rec = load_receipt(ag_home / "jstack/.receipts" / f"{p}.json")
+                    if rec and isinstance(rec.get("skill_links"), dict):
+                        tracked_skills.update(rec["skill_links"].keys())
+                for sname in sorted(tracked_skills):
+                    lp = sk_dir / sname
+                    if not os.path.lexists(lp) or lp.is_symlink():
+                        add(lp)
     elif harness == "generic":
         ddir = resolve_generic_dest(None, user_cfg)
         add(ddir / "route")
@@ -2695,6 +3123,16 @@ def _restore_harness_from_tx(h_meta: dict[str, Any], h_slot: Path) -> None:
                 if child.suffix == ".md" and child.name not in allowed and (child.is_file() or child.is_symlink()):
                     child.unlink()
 
+    if harness == "agents" and extra.get("skills_dir"):
+        sk_dir = Path(extra["skills_dir"])
+        pre_sk = extra.get("pre_skills")
+        if sk_dir.is_dir():
+            allowed_sk = set(pre_sk or [])
+            for child in list(sk_dir.iterdir()):
+                if child.name not in allowed_sk and child.is_symlink():
+                    if os.readlink(child).replace("\\", "/").startswith("../jstack/"):
+                        child.unlink()
+
     if harness == "omp" and extra.get("omp_pdir"):
         pdir = Path(extra["omp_pdir"])
         c_root = pdir / "cache/plugins"
@@ -2725,6 +3163,11 @@ def _restore_harness_from_tx(h_meta: dict[str, Any], h_slot: Path) -> None:
 
     if harness in ("opencode", "pi") and extra.get("agents_dir") and extra.get("pre_agents") is None:
         remove_if_empty(Path(extra["agents_dir"]))
+    if harness == "agents" and extra.get("skills_dir"):
+        if extra.get("pre_skills") is None:
+            remove_if_empty(Path(extra["skills_dir"]))
+        if not extra.get("had_agents_home") and extra.get("agents_home"):
+            remove_if_empty(Path(extra["agents_home"]))
     if harness == "omp" and extra.get("omp_pdir"):
         pdir = Path(extra["omp_pdir"])
         remove_if_empty(pdir / "node_modules")
@@ -2872,6 +3315,8 @@ def sync_harness(harness: str, repo_cfg: dict[str, Any], user_cfg: dict[str, Any
         return codex_sync(repo_cfg)
     if harness == "opencode":
         return opencode_sync(repo_cfg)
+    if harness == "agents":
+        return agents_sync(repo_cfg)
     if harness == "generic":
         ddir = resolve_generic_dest(dest_override, user_cfg)
         return generic_sync(ddir, repo_cfg)
@@ -2980,6 +3425,7 @@ def main(argv: list[str] | None = None) -> int:
                 entry["dest"] = str(resolved_dest)
 
             repo_cfg = ensure_dist_ready()
+            preflight_harness_for_update(harness, user_cfg)
             with tempfile.TemporaryDirectory(prefix="jstack-inst-tx-") as td_inst:
                 h_slot = Path(td_inst) / harness
                 h_slot.mkdir(parents=True, exist_ok=True)
@@ -3072,6 +3518,8 @@ def main(argv: list[str] | None = None) -> int:
             codex_uninstall()
         elif harness == "opencode":
             opencode_uninstall()
+        elif harness == "agents":
+            agents_uninstall()
         elif harness == "generic":
             ddir_resolved = resolve_generic_dest(dest, user_cfg)
             generic_uninstall(ddir_resolved)
