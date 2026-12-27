@@ -6,9 +6,58 @@
       "ref": "main",
       "sha": "517abfc0311ccf5c1270b638da08229cf3bf140b",
       "version": "0.15.51",
-      "tree": "cf152d157305f897f9e277eefae2ff542ec6955c302e968a8fc1d4dd2bdaa007",
+      "tree": "5c9ca3c61e13f5d202463ebf0f0a4c857694210dcdbd7fd8ebff3afd9d4f693c",
       "pick": [
-        "*"
+        ".claude-plugin",
+        "LICENSE",
+        "agents",
+        "docs/harness",
+        "skills/architect",
+        "skills/arena",
+        "skills/benchmark-checklist",
+        "skills/blast-radius",
+        "skills/bro",
+        "skills/create-verification-skill",
+        "skills/figure-it-out",
+        "skills/how",
+        "skills/in-your-own-words",
+        "skills/interrogate",
+        "skills/ketchup",
+        "skills/maintain-verification-skill",
+        "skills/no-comments",
+        "skills/poteto-mode",
+        "skills/principle-attack-the-premise",
+        "skills/principle-boundary-discipline",
+        "skills/principle-build-the-lever",
+        "skills/principle-encode-lessons-in-structure",
+        "skills/principle-exhaust-the-design-space",
+        "skills/principle-experience-first",
+        "skills/principle-explain-the-number",
+        "skills/principle-fix-root-causes",
+        "skills/principle-foundational-thinking",
+        "skills/principle-guard-the-context-window",
+        "skills/principle-laziness-protocol",
+        "skills/principle-make-operations-idempotent",
+        "skills/principle-migrate-callers-then-delete-legacy-apis",
+        "skills/principle-minimize-reader-load",
+        "skills/principle-model-the-domain",
+        "skills/principle-never-block-on-the-human",
+        "skills/principle-outcome-oriented-execution",
+        "skills/principle-prove-it-works",
+        "skills/principle-redesign-from-first-principles",
+        "skills/principle-separate-before-serializing-shared-state",
+        "skills/principle-sequence-verifiable-units",
+        "skills/principle-subtract-before-you-add",
+        "skills/principle-test-behavior-not-implementation",
+        "skills/principle-type-system-discipline",
+        "skills/setup-pstack",
+        "skills/show-me-your-work",
+        "skills/swarm",
+        "skills/tdd",
+        "skills/technical-writing",
+        "skills/typescript-best-practices",
+        "skills/unslop",
+        "skills/why"
       ]
     },
     "matt": {
@@ -34,12 +83,6 @@
     }
   },
   "workflow": [
-    {
-      "when": "了解 pstack 的用法或查找剧本",
-      "use": [
-        "pstack:skills/poteto-help/SKILL.md"
-      ]
-    },
     {
       "when": "配置 pstack 模型和预算",
       "use": [

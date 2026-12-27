@@ -1,15 +1,15 @@
 # jstack
 
-jstack 把锁定版本的 [pstack](upstream/pstack/README.md) 和 [Matt Pocock 技能选集](https://github.com/mattpocock/skills) 装到多个宿主。项目级安装后，每个新任务默认先经过 [route](skills/route/SKILL.md)。说“这次不用 jstack”可以跳过当前任务。个人安装不写全局说明，按宿主能力发现技能，也可以显式调用。
+jstack 把锁定版本的 [pstack 精选集](https://github.com/cursor/plugins/tree/main/pstack) 和 [Matt Pocock 技能选集](https://github.com/mattpocock/skills) 装到多个宿主。项目级安装后，不改变程序行为的低风险轻任务直接完成；涉及程序行为、架构与规格设计、对抗性评审、正式技术文档和多轮需求推敲的任务按需经 [route](skills/route/SKILL.md) 选路。说“这次不用 jstack”可以跳过当前任务。个人安装不写全局说明，按宿主能力发现技能，也可以显式调用。
 
-| 请求 | route 如何处理 |
+| 请求 | 处理方式 |
 |---|---|
-| 翻译一句话、改错字 | 直接处理并核对，无需加载上游技能 |
-| 把会议记录整理成周报 | 区分已定事项与建议，回查人名和时间，需要润色时用 pstack 的 `unslop` |
-| 和我分轮推敲方案，确定后写成 RFC | 用 matt 的 `grilling` 讨论决策，再用 pstack 的 `technical-writing` 写文档 |
-| 修 bug | 进入 pstack 的 `poteto-mode`，由它选择剧本 |
+| 翻译一句话、单纯查定义、改文档错字 | 不改变程序行为的轻任务，直接处理并核对，无需读取 `route` 或上游技能 |
+| 润色技术说明或撰写 RFC | 按需定位 pstack 的 `unslop` 或 `technical-writing` |
+| 和我分轮推敲方案，确定后写成文档 | 先用 matt 的 `grilling` 讨论决策，再用 pstack 的 `technical-writing` 写文档 |
+| 修 bug、重构或改一行权限判断 | 涉及程序行为，经 `route` 进入 pstack 的 `poteto-mode`，由它选择剧本 |
 
-同一任务的追问沿用当前流程。点名技能时直接选中该入口。“直接回答”只调整表达，“本次会话不用 jstack”会在会话内跳过路由。
+同一任务的追问沿用当前流程。点名技能时直接选中该入口。“直接说”“快点”只调整表达与耗时，“不用子代理”只限制执行方式。只读分析或草稿请求不自动扩大为改代码或向外部系统建单。
 
 ## 安装
 
@@ -31,15 +31,16 @@ jstack 把锁定版本的 [pstack](upstream/pstack/README.md) 和 [Matt Pocock �
 
 ```bash
 ./jstack install --project /path/to/repo
+./jstack install --project /path/to/repo --harnesses claude-code,codex
 ./jstack update --project /path/to/repo
 ./jstack doctor --project /path/to/repo
 ./jstack uninstall --project /path/to/repo
 ```
 
-- **目录结构**：全部内容只放一份在 `.claude/` 下（`skills/`、`docs/`、`README.md`、`LICENSE-*`、`agents/`、`rules/jstack.md`、`jstack.lock.json`），所有宿主共享同一份裸名技能；Pi 不读 `.claude/skills/`，在 `.pi/settings.json` 中合并 `"../.claude/skills"`；子代理定义分别写入 `.claude/agents/`（Claude Code）、`.cursor/agents/`（Cursor）、`.omp/agents/`、`.opencode/agents/`、`.pi/agents/`；`AGENTS.md` 追加受管块。全程只写普通文件，不使用符号链接，兼容 Windows。
-- **体积与更新**：共约 7.7M，随仓库提交，不登记到 `~/.config/jstack/config.json`。个人 `./jstack update` 不会修改项目；项目升级由维护者重跑 `./jstack update --project` 并提 PR。从旧版 `.agents/` 布局升级时，重跑 `./jstack update --project` 会自动迁移并清理空目录。
+- **目录结构与按宿主裁剪**：共享技能与许可证只放一份在 `.claude/` 下（`skills/`、`docs/harness/`、`LICENSE-*`、`jstack.lock.json`，共 57 个裸名技能）；可用 `--harnesses`（可选 `claude-code`、`codex`、`cursor`、`omp`、`opencode`、`pi` 或 `all`，首次默认 `all`，后续 `update` 自动继承锁中已选集合）只生成团队需要的宿主文件——启用 `claude-code` 时写 `.claude/agents/` 与 `.claude/rules/jstack.md`；启用 `codex` 时写 `.claude/docs/agents/`（已去除 Cursor 专属模型头）；启用 `cursor`、`omp`、`opencode` 时写各自 `.<宿主>/agents/`；启用 `pi` 时写 `.pi/agents/` 并在 `.pi/settings.json` 合并 `"../.claude/skills"`；启用任一非 `claude-code` 宿主时在 `AGENTS.md` 维护受管块。全程只写普通文件并保留脚本可执行位，不使用符号链接，兼容 Windows。（注：`.claude/skills/` 作为共享目录仍可能被同目录其他兼容宿主自动发现。）
+- **体积、选集边界与更新**：全宿主安装共 146 个普通受管文件、约 0.5M，随仓库提交，不登记到 `~/.config/jstack/config.json`。精选集剔除了上游 `docs/guide/` 图文教程、TLA+/Lean 形式化验证链（`statechart` / `create-formal-verification-skill`）及 Cursor 私有自动化技能。项目升级由维护者运行 `./jstack update --project` 并提 PR（从 v7.1/v7.2 或旧 `.agents/` 布局升级时会自动清理已剔除的旧文件并升级至 `schema: 2` 锁，建议统一使用 v7.3.0+ 客户端维护子集项目）。
 - **成员首次打开**：在 Claude Code 中，信任对话框默认选中 `No, exit`，需按方向键选到 `Yes, I trust this folder`；在 Pi 中需确认项目信任。
-- **与个人安装共存**：Claude Code 中个人安装使用 `pstack:`、`matt:`、`jstack:` 前缀，项目安装使用裸名，两者可并存；`doctor --project` 会直接检测各宿主的个人安装并给出警告。Cursor 默认开启 `thirdPartyExtensibility`，会读取 `~/.claude` 下的插件，所以用 Cursor 时不要同时给 Claude 和 Cursor 装个人 jstack；Cursor 询问是否导入 Claude Code 代理（`importClaudeCodeAgents`）时选“不导入”，子代理就只从 `.cursor/agents/` 读一份。
+- **与个人安装共存**：Claude Code 中个人安装使用 `pstack:`、`matt:`、`jstack:` 前缀，项目安装使用裸名，两者可并存；`doctor --project` 会检测当前项目已启用宿主的个人安装并给出警告。Cursor 默认开启 `thirdPartyExtensibility`，会读取 `~/.claude` 下的插件，用 Cursor 时不要同时给 Claude 和 Cursor 装个人 jstack；Cursor 询问是否导入 Claude Code 代理（`importClaudeCodeAgents`）时选“不导入”。
 
 ## 更新和卸载
 
@@ -51,13 +52,13 @@ jstack 把锁定版本的 [pstack](upstream/pstack/README.md) 和 [Matt Pocock �
 
 本机的 `~/.config/jstack/config.json` 由安装器维护。`harnesses` 登记宿主，`harnesses.generic.dest` 记录导出目录。模型选择、验证和交付流程由上游技能、宿主、用户和项目规则决定。安装或使用索引本身不授权对外操作。
 
-已有 v7.1.0 项目启用默认路由时，由维护者在 v7.2.0 的 jstack 目录运行 `./jstack update --project <仓库>`，检查变更并提 PR。更新后新开会话。不要手改受管块或规则文件，安装器会保护手改内容并中止更新。
+已有 v7.1/v7.2 项目升级到 v7.3.0 时，由维护者在 v7.3.0 的 jstack 目录运行 `./jstack update --project <仓库>`（可同时传 `--harnesses` 收敛宿主目录），检查变更并提 PR。更新后新开会话。不要手改受管块或受管文件，安装器会保护手改内容并中止更新。
 
-从 v6 升级到 v7 时，运行 `./jstack update v7.0.0`。v7 移除了 `jstack stats`，停止写入模型规则，也不再使用自动合并名单和 matt 初始化默认值。请查看[职责边界与迁移说明](docs/scope.md)。从 v5 迁移前，先在旧版对每个用过的宿主运行 `./jstack uninstall --harness <名> --plugins flow,spec,pstack`，再安装新版。
+从 v6 升级到 v7 时，运行 `./jstack update v7.3.0`（或 `v7.0.0`）。v7 移除了 `jstack stats`，停止写入模型规则，也不再使用自动合并名单和 matt 初始化默认值。请查看[职责边界与迁移说明](docs/scope.md)。从 v5 迁移前，先在旧版对每个用过的宿主运行 `./jstack uninstall --harness <名> --plugins flow,spec,pstack`，再安装新版。
 
 ## 维护索引与上游
 
-[jstack.json](jstack.json) 的 `sources` 锁定来源、提交和收录路径。`workflow` 的每一行用 `when` 描述需求，`use` 列出一个上游 `SKILL.md`。修改后运行 `./jstack build` 生成索引和各宿主安装包，再运行 `./jstack check`。改安装或适配时再跑 `./jstack smoke`。
+[jstack.json](jstack.json) 的 `sources` 锁定来源、提交和收录路径。`workflow` 的每一行用 `when` 描述需求，`use` 列出一个上游 `SKILL.md`。修改后运行 `./jstack build` 生成索引和各宿主安装包，再运行 `./jstack check`。改安装或适配时再跑 `./jstack smoke`（具备宿主凭据时可手动运行 `./jstack smoke live` 做真实会话行为探针验收）。
 
 调整 `pick` 后先用 `./jstack upgrade <pstack|matt> <当前锁定提交>` 同步上游目录。升级到上游最新版本用 `./jstack upgrade [pstack|matt]`。每周一的 `upgrade.yml` 只开升级 PR，留给维护者审阅。
 

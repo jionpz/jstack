@@ -306,6 +306,7 @@ def _inspect_plugin_dir(
     version_hint: str = "",
     reason: str = "",
     broken_force: bool = False,
+    owned_by_jstack: bool = False,
 ) -> dict[str, Any]:
     ver = version_hint or _manifest_version(pdir) or "unknown"
     core_skills = _expected_plugin_skills(plugin)
@@ -318,13 +319,22 @@ def _inspect_plugin_dir(
             "readable": False,
             "skills_readable": 0,
             "missing_core_skills": list(core_skills),
+            "extra_skills": [],
             "reason": reason or "插件安装损坏",
         }
     skill_map = _find_skill_files(pdir, ignore_top_dirs={"upstream"} if plugin == "jstack" else None) if pdir.is_dir() else {}
     missing_core = [s for s in core_skills if s not in skill_map]
-    readable = bool(pdir.is_dir() and (not core_skills or (skill_map and not missing_core)))
+    extra_skills = sorted(set(skill_map) - set(core_skills)) if (owned_by_jstack and pdir.is_dir()) else []
+    readable = bool(pdir.is_dir() and (not core_skills or (skill_map and not missing_core)) and not extra_skills)
     if not readable and not reason:
-        reason = (f"缺少核心技能：{', '.join(missing_core)}" if missing_core else "缺少技能文件") if pdir.is_dir() else "安装路径不存在"
+        if not pdir.is_dir():
+            reason = "安装路径不存在"
+        elif missing_core:
+            reason = f"缺少核心技能：{', '.join(missing_core)}"
+        elif extra_skills:
+            reason = f"存在当前选集外残留技能（请运行 ./jstack update 同步）：{', '.join(extra_skills[:5])}"
+        else:
+            reason = "缺少技能文件"
     return {
         "source": source,
         "path": str(pdir),
@@ -333,6 +343,7 @@ def _inspect_plugin_dir(
         "readable": readable,
         "skills_readable": len(skill_map),
         "missing_core_skills": missing_core,
+        "extra_skills": extra_skills,
         "reason": reason,
     }
 
@@ -417,6 +428,7 @@ def _collect_claude(home: Path) -> tuple[bool, dict[str, list[dict[str, Any]]], 
                 active=not disabled,
                 version_hint=str(it.get("version") or ""),
                 reason="已禁用" if disabled else "",
+                owned_by_jstack=(str(pid).partition("@")[2] == "jstack"),
             )
             sources[name].append(entry)
             if name == "jstack" and entry["active"]:
@@ -447,7 +459,7 @@ def _collect_claude(home: Path) -> tuple[bool, dict[str, list[dict[str, Any]]], 
                 if settings_err is not None:
                     sources[p].append(_inspect_plugin_dir(p, "claude-disk:settings-error", vd, active=False, broken_force=True, reason=settings_err))
                 else:
-                    sources[p].append(_inspect_plugin_dir(p, "claude-disk:unregistered", vd, active=False, reason="未在 installed_plugins.json 中登记"))
+                    sources[p].append(_inspect_plugin_dir(p, "claude-disk:unregistered", vd, active=False, reason="未在 installed_plugins.json 中登记", owned_by_jstack=True))
         elif has_rec:
             sources[p].append(_inspect_plugin_dir(p, "claude-receipt:unregistered", p_cache, active=False, broken_force=True, reason="存在 JStack 回执但未在 installed_plugins.json 或缓存中找到"))
 
@@ -530,6 +542,7 @@ def _collect_codex(home: Path) -> tuple[bool, dict[str, list[dict[str, Any]]], P
                     sources[p].append(_inspect_plugin_dir(
                         p, f"codex-disk:no-cli", v_dir,
                         active=False, reason="未找到 codex CLI，无法核实插件启用状态",
+                        owned_by_jstack=(mp_name == "jstack"),
                     ))
                 continue
 
@@ -546,6 +559,7 @@ def _collect_codex(home: Path) -> tuple[bool, dict[str, list[dict[str, Any]]], P
                             p, f"codex-cache:{mp_name}/{p}", v_dir,
                             active=is_enabled,
                             reason="已在 Codex 中禁用" if not is_enabled else "",
+                            owned_by_jstack=(mp_name == "jstack"),
                         )
                         sources[p].append(entry)
                         if p == "jstack" and entry["active"]:
@@ -555,6 +569,7 @@ def _collect_codex(home: Path) -> tuple[bool, dict[str, list[dict[str, Any]]], P
                         p, f"codex-plugin:{pid}", p_dir,
                         active=is_enabled,
                         version_hint=str(reg_it.get("version") or ""),
+                        owned_by_jstack=(mp_name == "jstack"),
                     ))
             else:
                 if v_dirs:
@@ -562,6 +577,7 @@ def _collect_codex(home: Path) -> tuple[bool, dict[str, list[dict[str, Any]]], P
                         sources[p].append(_inspect_plugin_dir(
                             p, f"codex-disk:unregistered", v_dir,
                             active=False, reason="未在 Codex 插件列表中登记",
+                            owned_by_jstack=(mp_name == "jstack"),
                         ))
                 elif toml_en is True:
                     sources[p].append(_inspect_plugin_dir(
@@ -608,7 +624,8 @@ def _collect_pi(home: Path) -> tuple[bool, dict[str, list[dict[str, Any]]], Path
         plugin = pkg_name[len("jstack-"):] if pkg_name.startswith("jstack-") else (cand.name if cand.parent.name == "jstack" else "")
         if plugin in sources:
             seen.add(rp)
-            info = _inspect_plugin_dir(plugin, f"pi-package:{raw}", cand, active=True)
+            is_jstack_pkg = pkg_name.startswith("jstack-") or cand.parent.name == "jstack"
+            info = _inspect_plugin_dir(plugin, f"pi-package:{raw}", cand, active=True, owned_by_jstack=is_jstack_pkg)
             sources[plugin].append(info)
             if plugin == "jstack" and info["active"]:
                 route_dir = cand / "skills/route"
@@ -616,7 +633,7 @@ def _collect_pi(home: Path) -> tuple[bool, dict[str, list[dict[str, Any]]], Path
     for p in PLUGINS:
         cand = agent_dir / "jstack" / p
         if (cand.is_dir() or cand.is_symlink()) and (_safe_resolve(cand) or cand) not in seen:
-            sources[p].append(_inspect_plugin_dir(p, "pi-disk:unregistered", cand, active=False, reason="未在 settings.json 的 packages 中登记"))
+            sources[p].append(_inspect_plugin_dir(p, "pi-disk:unregistered", cand, active=False, reason="未在 settings.json 的 packages 中登记", owned_by_jstack=True))
     return cli_ok, sources, route_dir
 
 
@@ -710,7 +727,7 @@ def _collect_omp(home: Path) -> tuple[bool, dict[str, list[dict[str, Any]]], Pat
 
         if not cli_ok:
             for mp, ver, entry in c_items:
-                sources[p].append(_inspect_plugin_dir(p, f"omp-disk:no-cli", entry, active=False, version_hint=ver, reason="未找到 omp CLI，无法核实插件启用状态"))
+                sources[p].append(_inspect_plugin_dir(p, f"omp-disk:no-cli", entry, active=False, version_hint=ver, reason="未找到 omp CLI，无法核实插件启用状态", owned_by_jstack=(mp == "jstack")))
             continue
 
         regs = reg_by_plugin[p]
@@ -740,6 +757,7 @@ def _collect_omp(home: Path) -> tuple[bool, dict[str, list[dict[str, Any]]], Pat
                     active=not disabled,
                     version_hint=ver,
                     reason="已在 OMP 中禁用" if disabled else "",
+                    owned_by_jstack=(str(pid).partition("@")[2] == "jstack"),
                 )
                 sources[p].append(info)
                 if p == "jstack" and info["active"]:
@@ -747,7 +765,7 @@ def _collect_omp(home: Path) -> tuple[bool, dict[str, list[dict[str, Any]]], Pat
         else:
             if c_items:
                 for mp, ver, entry in c_items:
-                    sources[p].append(_inspect_plugin_dir(p, f"omp-disk:unregistered", entry, active=False, version_hint=ver, reason="未在 OMP 插件列表中登记"))
+                    sources[p].append(_inspect_plugin_dir(p, f"omp-disk:unregistered", entry, active=False, version_hint=ver, reason="未在 OMP 插件列表中登记", owned_by_jstack=(mp == "jstack")))
             elif has_rec or has_link or (isinstance(lock_plugins.get(p), dict) and lock_plugins[p].get("enabled") is not False):
                 sources[p].append(_inspect_plugin_dir(p, f"omp-orphan:{p}", pdir / "cache/plugins" / p, active=False, broken_force=True, reason=lock_err or "存在残留配置或软链但未在 OMP 插件列表中登记"))
 
@@ -776,7 +794,8 @@ def _collect_cursor(home: Path) -> tuple[bool, dict[str, list[dict[str, Any]]], 
             elif not (cand / ".cursor-plugin/plugin.json").is_file():
                 sources[p].append(_inspect_plugin_dir(p, "cursor-local", cand, active=False, reason="缺少 .cursor-plugin/plugin.json"))
             else:
-                info = _inspect_plugin_dir(p, "cursor-local", cand, active=True)
+                has_cur_rec = (pdir / ".jstack-receipts" / f"{p}.json").is_file()
+                info = _inspect_plugin_dir(p, "cursor-local", cand, active=True, owned_by_jstack=has_cur_rec)
                 sources[p].append(info)
                 if p == "jstack" and info["active"]:
                     route_dir = cand / "skills/route"
@@ -808,7 +827,8 @@ def _collect_opencode(home: Path) -> tuple[bool, dict[str, list[dict[str, Any]]]
             if missing_agents:
                 broken_agents = True
                 reason = f"缺少 agents：{', '.join(missing_agents)}"
-        info = _inspect_plugin_dir(p, f"opencode:{cand}", cand, active=True, version_hint=ver, reason=reason, broken_force=broken_agents)
+        oc_owned = p in ("pstack", "matt") or (receipts_dir / "jstack.json").is_file()
+        info = _inspect_plugin_dir(p, f"opencode:{cand}", cand, active=True, version_hint=ver, reason=reason, broken_force=broken_agents, owned_by_jstack=oc_owned)
         sources[p].append(info)
         if p == "jstack" and info["active"]:
             route_dir = cand
@@ -832,7 +852,7 @@ def _collect_generic(dest_dir: Path) -> tuple[bool, dict[str, list[dict[str, Any
             sources[p].append(_inspect_plugin_dir(p, "generic:symlink", cand, active=False, broken_force=True, reason="导出目录是符号链接"))
             continue
         ver = _receipt_version(receipts_dir / f"{p}.json") or _manifest_version(cand) or (JSTACK_VERSION if p == "jstack" else "unknown")
-        info = _inspect_plugin_dir(p, f"generic:{cand}", cand, active=True, version_hint=ver)
+        info = _inspect_plugin_dir(p, f"generic:{cand}", cand, active=True, version_hint=ver, owned_by_jstack=True)
         sources[p].append(info)
         if p == "jstack" and info["active"]:
             route_dir = cand

@@ -1,6 +1,6 @@
 # OMP 对照表
 
-`pstack` 和 `matt` 原文使用 Cursor 的工具与字段名。在 OMP（`@oh-my-pi/pi-coding-agent`）中按本表映射；`<pstack>`、`<matt>` 路径见 `here.md`。可用参数以宿主工具声明为准。
+`pstack` 和 `matt` 原文使用 Cursor 的工具与字段名。在 OMP（`@oh-my-pi/pi-coding-agent`）中按本表映射；`<pstack>`、`<matt>` 路径见 `here.md`。项目级安装时，两家技能均平铺在 `.claude/skills/<name>/SKILL.md`，子代理定义位于 `.omp/agents/`（同名冲突时优先核对项目 `.claude/skills/`）。可用参数以宿主工具声明为准。
 
 ## Tools
 
@@ -18,7 +18,7 @@
 | Cursor | OMP |
 | --- | --- |
 | `subagent_type: generalPurpose` | 省略 `agent`（默认即为 `task`）。 |
-| `poteto-agent`, `comment-sicko` | 已装 `pstack` 插件时直接传 `agent: "poteto-agent"` 或 `"comment-sicko"`（`comment-sicko` 也可用 `"reviewer"`）；若未识别，省略 `agent` 并把读取对应文件的绝对路径写进 `task`。 |
+| `poteto-agent`, `comment-sicko` | 已装个人 `pstack` 插件或项目 `.omp/agents/` 存在定义时直接传 `agent: "poteto-agent"` 或 `"comment-sicko"`（`comment-sicko` 也可用 `"reviewer"`）；若未识别，省略 `agent` 并把读取对应文件的绝对路径写进 `task`。 |
 | The `model:` line in `poteto-agent`'s file | 安装器构建 OMP 插件时已去掉固定 `model`；OMP 的 `task` 无每次调用的 `model` 参数（schema 提供 `effort` 时按 `lo`/`med`/`hi` 映射），子代理跟随宿主角色或当前会话模型。 |
 | `readonly: true` | `agent: "scout"` 为只读角色。其他角色的权限以实际配置为准。 |
 | `readonly: false` | 省略 `agent`（默认 `task`）。 |

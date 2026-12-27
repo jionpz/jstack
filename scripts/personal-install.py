@@ -1530,6 +1530,8 @@ def claude_sync(repo_cfg: dict[str, Any]) -> bool:
             raise InstallError(f"Claude Code {pid} 安装后版本为 {actual_v}，预期 {ver}")
         ip = Path(after["installPath"])
         files = scan_tree_files(ip)
+        if diffs := diff_trees(files, src_files):
+            raise InstallError(f"Claude Code {pid} 安装后内容与当前选集不一致：{'；'.join(diffs[:5])}")
         write_receipt(rpath, {"harness": "claude-code", "plugin": p, "version": ver, "install_path": str(ip), "files": files})
         installed_paths[p] = ip
         action = "已更新" if receipt is not None else "已安装"
@@ -1591,6 +1593,8 @@ def claude_sync(repo_cfg: dict[str, Any]) -> bool:
         j_ip = Path(j_after["installPath"])
         atomic_write_bytes(j_ip / "skills/route/here.md", here_bytes, mode=0o644)
         files = scan_tree_files(j_ip)
+        if diffs := diff_trees(files, expected_j_files):
+            raise InstallError(f"Claude Code {j_pid} 安装后内容与当前选集不一致：{'；'.join(diffs[:5])}")
         write_receipt(j_rpath, {"harness": "claude-code", "plugin": "jstack", "version": j_ver, "install_path": str(j_ip), "files": files})
         action = "已更新" if j_receipt is not None else "已安装"
         fresh_any = fresh_any or (j_receipt is None)
@@ -1822,6 +1826,8 @@ def omp_sync(repo_cfg: dict[str, Any]) -> bool:
         if not _omp_runtime_link_ok(pdir, p, ip):
             raise InstallError(f"OMP {pid} 安装后运行时链接损坏：{pdir / 'node_modules' / p}")
         files = scan_tree_files(ip)
+        if diffs := diff_trees(files, src_files):
+            raise InstallError(f"OMP {pid} 安装后内容与当前选集不一致：{'；'.join(diffs[:5])}")
         write_receipt(rpath, {"harness": "omp", "plugin": p, "version": ver, "install_path": str(ip), "files": files})
         installed_paths[p] = ip
         action = "已更新" if receipt is not None else "已安装"
@@ -1879,6 +1885,8 @@ def omp_sync(repo_cfg: dict[str, Any]) -> bool:
             raise InstallError(f"OMP {j_pid} 安装后运行时链接损坏：{pdir / 'node_modules/jstack'}")
         atomic_write_bytes(j_ip / "skills/route/here.md", here_bytes, mode=0o644)
         files = scan_tree_files(j_ip)
+        if diffs := diff_trees(files, expected_j_files):
+            raise InstallError(f"OMP {j_pid} 安装后内容与当前选集不一致：{'；'.join(diffs[:5])}")
         write_receipt(j_rpath, {"harness": "omp", "plugin": "jstack", "version": j_ver, "install_path": str(j_ip), "files": files})
         action = "已更新" if j_receipt is not None else "已安装"
         fresh_any = fresh_any or (j_receipt is None)
@@ -2188,6 +2196,8 @@ def codex_sync(repo_cfg: dict[str, Any]) -> bool:
             raise InstallError(f"Codex {p} 缓存未发现版本 {ver}")
         ip = matched[0]
         files = scan_tree_files(ip)
+        if diffs := diff_trees(files, src_files):
+            raise InstallError(f"Codex {pid} 安装后内容与当前选集不一致：{'；'.join(diffs[:5])}")
         write_receipt(rpath, {"harness": "codex", "plugin": p, "version": ver, "install_path": str(ip), "files": files})
         installed_paths[p] = ip
         action = "已更新" if receipt is not None else "已安装"
@@ -2248,6 +2258,8 @@ def codex_sync(repo_cfg: dict[str, Any]) -> bool:
         j_ip = matched[0]
         atomic_write_bytes(j_ip / "skills/route/here.md", here_bytes, mode=0o644)
         files = scan_tree_files(j_ip)
+        if diffs := diff_trees(files, expected_j_files):
+            raise InstallError(f"Codex {j_pid} 安装后内容与当前选集不一致：{'；'.join(diffs[:5])}")
         write_receipt(j_rpath, {"harness": "codex", "plugin": "jstack", "version": j_ver, "install_path": str(j_ip), "files": files})
         action = "已更新" if j_receipt is not None else "已安装"
         fresh_any = fresh_any or (j_receipt is None)
@@ -2968,7 +2980,15 @@ def main(argv: list[str] | None = None) -> int:
                 entry["dest"] = str(resolved_dest)
 
             repo_cfg = ensure_dist_ready()
-            fresh = sync_harness(harness, repo_cfg, user_cfg, dest_override=dest)
+            with tempfile.TemporaryDirectory(prefix="jstack-inst-tx-") as td_inst:
+                h_slot = Path(td_inst) / harness
+                h_slot.mkdir(parents=True, exist_ok=True)
+                h_meta = _snapshot_harness_for_tx(harness, user_cfg, h_slot)
+                try:
+                    fresh = sync_harness(harness, repo_cfg, user_cfg, dest_override=dest)
+                except BaseException:
+                    _restore_harness_from_tx(h_meta, h_slot)
+                    raise
             save_user_config(user_cfg)
             if fresh:
                 print(INSTALL_HINT)
