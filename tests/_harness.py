@@ -101,6 +101,7 @@ class IsolatedEnv:
             "CURSOR_PLUGINS_DIR": str(self.home / ".cursor/plugins"),
             "CODEX_HOME": str(self.home / ".codex"),
             "CLAUDE_CONFIG_DIR": str(self.home / ".claude"),
+            "AGENTS_HOME": str(self.home / ".agents"),
             "TMPDIR": str(self.base),
             "PYTHONDONTWRITEBYTECODE": "1",
             "JSTACK_NO_PULL": "1",

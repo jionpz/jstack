@@ -28,7 +28,7 @@ class DoctorV6Tests(unittest.TestCase):
         self.assertEqual(r0.returncode, 0, r0.stderr)
         d0 = json.loads(r0.stdout)
         self.assertTrue(d0["ok"])
-        for h in ("claude-code", "codex", "pi", "omp", "cursor", "opencode"):
+        for h in ("claude-code", "codex", "pi", "omp", "cursor", "opencode", "agents"):
             self.assertEqual(d0["harnesses"][h]["status"], "not_installed")
 
         # Install cursor -> ok=True, here.ok=True.
@@ -239,3 +239,77 @@ class DoctorV6Tests(unittest.TestCase):
         self.assertIn("poteto-help", json.dumps(rep_drift, ensure_ascii=False))
         shutil.rmtree(stale_sk.parent)
         self.assertEqual(run_cmd([str(JSTACK), "doctor", "--harness", "claude-code"], env=self.env).returncode, 0)
+
+    def test_doctor_agents_ignores_user_skills_and_detects_broken_symlinks(self) -> None:
+        import shutil
+        ag_home = Path(self.env["AGENTS_HOME"])
+        user_sk = ag_home / "skills/user-custom-skill/SKILL.md"
+        user_sk.parent.mkdir(parents=True, exist_ok=True)
+        user_sk.write_text("---\nname: user-custom-skill\n---\n", encoding="utf-8")
+
+        # User-owned ~/.agents/skills/* without jstack installed reports not_installed (ok=True).
+        r_clean = run_cmd([str(JSTACK), "doctor", "--harness", "agents", "--json"], env=self.env)
+        self.assertEqual(r_clean.returncode, 0, r_clean.stdout + r_clean.stderr)
+        rep_clean = json.loads(r_clean.stdout)
+        self.assertTrue(rep_clean["ok"])
+        self.assertEqual(rep_clean["status"], "not_installed")
+
+        # Install agents harness -> healthy.
+        self.assertEqual(run_cmd([str(JSTACK), "install", "--harness", "agents"], env=self.env).returncode, 0)
+        r_ok = run_cmd([str(JSTACK), "doctor", "--harness", "agents", "--json"], env=self.env)
+        self.assertEqual(r_ok.returncode, 0, r_ok.stdout)
+        self.assertEqual(json.loads(r_ok.stdout)["status"], "ok")
+
+        # Remove one managed skill symlink -> PLUGIN_BROKEN (exit 1).
+        pm_link = ag_home / "skills/poteto-mode"
+        target = pm_link.readlink()
+        pm_link.unlink()
+        r_miss = run_cmd([str(JSTACK), "doctor", "--harness", "agents", "--json"], env=self.env)
+        self.assertEqual(r_miss.returncode, 1)
+        rep_miss = json.loads(r_miss.stdout)
+        self.assertIn("PLUGIN_BROKEN", {d["code"] for d in rep_miss["diagnostics"]})
+        self.assertIn("poteto-mode", json.dumps(rep_miss, ensure_ascii=False))
+
+        # Restore symlink -> healthy again, and user skill untouched.
+        pm_link.symlink_to(target)
+        self.assertEqual(run_cmd([str(JSTACK), "doctor", "--harness", "agents"], env=self.env).returncode, 0)
+        self.assertTrue(user_sk.is_file())
+
+        # Absolute symlink target (instead of relative ../jstack/route) is flagged PLUGIN_BROKEN consistently with update/uninstall.
+        route_link = ag_home / "skills/route"
+        orig_route_tgt = route_link.readlink()
+        route_link.unlink()
+        route_link.symlink_to(ag_home / "jstack/route")
+        r_abs = run_cmd([str(JSTACK), "doctor", "--harness", "agents", "--json"], env=self.env)
+        self.assertEqual(r_abs.returncode, 1)
+        self.assertIn("PLUGIN_BROKEN", {d["code"] for d in json.loads(r_abs.stdout)["diagnostics"]})
+        route_link.unlink()
+        route_link.symlink_to(orig_route_tgt)
+
+        # Codex + agents coexistence emits CODEX_AGENTS_OVERLAP warning while keeping ok=True (exit 0).
+        from test_personal_install import _fake_codex_shim
+        self.iso.write_shim("codex", _fake_codex_shim())
+        self.assertEqual(run_cmd([str(JSTACK), "install", "--harness", "codex"], env=self.env).returncode, 0)
+        r_coex = run_cmd([str(JSTACK), "doctor", "--harness", "agents", "--json"], env=self.env)
+        self.assertEqual(r_coex.returncode, 0)
+        rep_coex = json.loads(r_coex.stdout)
+        self.assertTrue(rep_coex["ok"])
+        self.assertIn("CODEX_AGENTS_OVERLAP", {d["code"] for d in rep_coex["diagnostics"]})
+
+        # Uninstalling agents, then making ~/.agents a dotfiles symlink without jstack footprint -> global doctor exits 0 (not_installed).
+        self.assertEqual(run_cmd([str(JSTACK), "uninstall", "--harness", "agents"], env=self.env).returncode, 0)
+        self.assertEqual(run_cmd([str(JSTACK), "uninstall", "--harness", "codex"], env=self.env).returncode, 0)
+        dotfiles_ag = self.iso.base / "dotfiles-agents"
+        shutil.move(str(ag_home), str(dotfiles_ag))
+        ag_home.symlink_to(dotfiles_ag)
+        r_dot = run_cmd([str(JSTACK), "doctor", "--json"], env=self.env)
+        self.assertEqual(r_dot.returncode, 0, r_dot.stdout + r_dot.stderr)
+        self.assertEqual(json.loads(r_dot.stdout)["harnesses"]["agents"]["status"], "not_installed")
+
+        # Regular file at ~/.agents/jstack is flagged PLUGIN_BROKEN (exit 1).
+        ag_home.unlink()
+        ag_home.mkdir(parents=True)
+        (ag_home / "jstack").write_text("not a dir\n", encoding="utf-8")
+        r_file = run_cmd([str(JSTACK), "doctor", "--harness", "agents", "--json"], env=self.env)
+        self.assertEqual(r_file.returncode, 1)
+        self.assertIn("PLUGIN_BROKEN", {d["code"] for d in json.loads(r_file.stdout)["diagnostics"]})

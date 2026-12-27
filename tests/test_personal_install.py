@@ -361,6 +361,7 @@ class PersonalInstallV6Tests(unittest.TestCase):
             ("omp", []),
             ("cursor", []),
             ("opencode", []),
+            ("agents", []),
             ("generic", ["--dest", str(export_dir)]),
         ]
         here_before = {}
@@ -406,6 +407,14 @@ class PersonalInstallV6Tests(unittest.TestCase):
             self.assertIn("\nmode: subagent\n", atxt)
             self.assertNotIn("\nmodel:", atxt)
 
+        # Agents layout checks: all 57 skills symlinked flat under ~/.agents/skills/<name>, backing store in ~/.agents/jstack/.
+        ag_home = Path(self.env["AGENTS_HOME"])
+        self.assertTrue((ag_home / "jstack/route/here.md").is_file())
+        self.assertTrue((ag_home / "skills/route").is_symlink())
+        self.assertTrue((ag_home / "skills/poteto-mode").is_symlink())
+        self.assertTrue((ag_home / "skills/grilling").is_symlink())
+        self.assertEqual(len([p for p in (ag_home / "skills").iterdir() if p.is_symlink() and (p / "SKILL.md").is_file()]), 57)
+
         # Generic self-contained portability: copy <dest>/route to a brand-new folder and run doctor there.
         relocated = self.iso.base / "moved-generic"
         relocated.mkdir()
@@ -448,10 +457,10 @@ class PersonalInstallV6Tests(unittest.TestCase):
         self.assertFalse((self.iso.home / ".claude/rules/pstack-models.md").exists())
         self.assertFalse((self.iso.home / ".cursor/rules/pstack-models.mdc").exists())
 
-        # Global doctor across all 7 registered harnesses passes.
+        # Global doctor across all 8 registered harnesses passes.
         all_doc = run_cmd([str(JSTACK), "doctor", "--json"], env=self.env)
         self.assertEqual(all_doc.returncode, 0, all_doc.stdout + all_doc.stderr)
-        self.assertEqual(set(json.loads(all_doc.stdout)["harnesses"].keys()), {"claude-code", "codex", "pi", "omp", "cursor", "opencode", "generic"})
+        self.assertEqual(set(json.loads(all_doc.stdout)["harnesses"].keys()), {"claude-code", "codex", "pi", "omp", "cursor", "opencode", "agents", "generic"})
 
         # Uninstall all 7 cleanly and verify post-uninstall doctor reports not_installed (ok=True).
         for h, extra in cases:
@@ -492,6 +501,7 @@ class PersonalInstallV6Tests(unittest.TestCase):
             self.iso.home / ".pi",
             self.iso.home / ".omp",
             Path(self.env["OPENCODE_CONFIG_DIR"]),
+            Path(self.env["AGENTS_HOME"]),
         ):
             self.assertFalse(untouched.exists(), f"unexpected write to unlisted harness dir: {untouched}")
 
@@ -1405,3 +1415,90 @@ sys.exit(2)
         self.assertIn("当前选集不一致", r_stale_cli.stderr)
         self.assertFalse(stale_cfg.exists())
         self.assertFalse((stale_cc / "plugins/.jstack-receipts/pstack.json").exists())
+
+    def test_agents_harness_protects_user_skills_conflicts_and_modified_symlinks(self) -> None:
+        mini_jstack = get_shared_mini_jstack()
+        ag_home = Path(self.env["AGENTS_HOME"])
+        cfg_path = Path(self.env["JSTACK_CONFIG"])
+
+        # 1. Pre-existing user skill with colliding name (including node_modules & __pycache__) blocks install without wiping ignored dirs!
+        colliding = ag_home / "skills/poteto-mode/SKILL.md"
+        nm_file = ag_home / "skills/poteto-mode/node_modules/pkg/index.js"
+        pyc_file = ag_home / "skills/poteto-mode/__pycache__/mod.pyc"
+        nm_file.parent.mkdir(parents=True, exist_ok=True)
+        pyc_file.parent.mkdir(parents=True, exist_ok=True)
+        colliding.write_text("# user poteto\n", encoding="utf-8")
+        nm_file.write_text("module.exports = 1;\n", encoding="utf-8")
+        pyc_file.write_bytes(b"pyc")
+        r_blk = run_cmd([str(mini_jstack), "install", "--harness", "agents"], env=self.env)
+        self.assertNotEqual(r_blk.returncode, 0)
+        self.assertIn("poteto-mode", r_blk.stderr)
+        self.assertTrue(nm_file.is_file())
+        self.assertTrue(pyc_file.is_file())
+        self.assertFalse(cfg_path.exists())
+        self.assertFalse((ag_home / "jstack").exists())
+        shutil.rmtree(colliding.parent)
+
+        # 2. Non-colliding user skill & stale ../jstack/... symlink: install prunes stale link, creates ~/.agents/docs lexical bridge, and keeps user skill.
+        user_sk = ag_home / "skills/my-own-skill/SKILL.md"
+        user_sk.parent.mkdir(parents=True, exist_ok=True)
+        user_sk.write_text("# keep me\n", encoding="utf-8")
+        (ag_home / "skills/statechart").symlink_to("../jstack/pstack/skills/statechart")
+
+        self.assertEqual(run_cmd([str(mini_jstack), "install", "--harness", "agents"], env=self.env).returncode, 0)
+        self.assertTrue(user_sk.is_file())
+        self.assertFalse(os.path.lexists(ag_home / "skills/statechart"))
+        self.assertTrue((ag_home / "skills/route").is_symlink())
+        self.assertTrue((ag_home / "docs").is_symlink())
+        # Lexical normpath from ~/.agents/skills/poteto-mode to ../../docs/harness/claude-code.md resolves cleanly.
+        lex_cc = Path(os.path.normpath(os.path.join(str(ag_home / "skills/poteto-mode"), "../../docs/harness/claude-code.md")))
+        self.assertTrue(lex_cc.is_file())
+        self.assertEqual(run_cmd([str(mini_jstack), "doctor", "--harness", "agents"], env=self.env).returncode, 0)
+
+        # 3. Repointing a managed symlink blocks uninstall to protect user changes.
+        route_lnk = ag_home / "skills/route"
+        orig_tgt = os.readlink(route_lnk)
+        route_lnk.unlink()
+        route_lnk.symlink_to("my-own-skill")
+        r_bad_un = run_cmd([str(mini_jstack), "uninstall", "--harness", "agents"], env=self.env)
+        self.assertNotEqual(r_bad_un.returncode, 0)
+        self.assertIn("route", r_bad_un.stderr)
+        self.assertEqual(os.readlink(route_lnk), "my-own-skill")
+
+        # 4. Restoring original target allows clean uninstall while keeping user's own skill intact.
+        route_lnk.unlink()
+        route_lnk.symlink_to(orig_tgt)
+        self.assertEqual(run_cmd([str(mini_jstack), "uninstall", "--harness", "agents"], env=self.env).returncode, 0)
+        self.assertFalse((ag_home / "jstack").exists())
+        self.assertFalse(os.path.lexists(ag_home / "docs"))
+        self.assertFalse((ag_home / "skills/route").exists())
+        self.assertTrue(user_sk.is_file())
+
+        # 5. Clean-repo uninstall without dist/ after ~/.agents/jstack was deleted still removes all 57 orphan ../jstack/... symlinks.
+        no_dist_ws = self.iso.base / "no-dist-ws"
+        make_mini_workspace(no_dist_ws, include_scripts=True, include_dist=False)
+        self.assertEqual(run_cmd([str(mini_jstack), "install", "--harness", "agents"], env=self.env).returncode, 0)
+        shutil.rmtree(ag_home / "jstack")
+        (ag_home / "docs").unlink()
+        self.assertEqual(run_cmd([str(no_dist_ws / "jstack"), "uninstall", "--harness", "agents"], env=self.env).returncode, 0)
+        self.assertEqual(run_cmd([str(no_dist_ws / "jstack"), "doctor", "--harness", "agents", "--json"], env=self.env).returncode, 0)
+        self.assertEqual(
+            json.loads(run_cmd([str(no_dist_ws / "jstack"), "doctor", "--harness", "agents", "--json"], env=self.env).stdout)["status"],
+            "not_installed",
+        )
+
+        # 6. Pre-existing user-owned ~/.agents/docs directory coexists peacefully (jstack skips docs_link) and regular file at ~/.agents/jstack blocks update preflight.
+        (ag_home / "docs").mkdir(parents=True, exist_ok=True)
+        (ag_home / "docs/mine.md").write_text("# user docs\n", encoding="utf-8")
+        self.assertEqual(run_cmd([str(mini_jstack), "install", "--harness", "agents"], env=self.env).returncode, 0)
+        self.assertFalse((ag_home / "docs").is_symlink())
+        self.assertTrue((ag_home / "docs/mine.md").is_file())
+        self.assertEqual(run_cmd([str(mini_jstack), "uninstall", "--harness", "agents"], env=self.env).returncode, 0)
+        self.assertTrue((ag_home / "docs/mine.md").is_file())
+
+        (ag_home / "jstack").write_text("regular file\n", encoding="utf-8")
+        cfg_path.parent.mkdir(parents=True, exist_ok=True)
+        cfg_path.write_text('{"harnesses":{"agents":{}}}\n', encoding="utf-8")
+        r_upd_blk = run_cmd([str(mini_jstack), "update"], env=self.env)
+        self.assertNotEqual(r_upd_blk.returncode, 0)
+        self.assertIn("不是普通目录", r_upd_blk.stderr)

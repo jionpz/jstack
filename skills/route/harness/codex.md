@@ -2,7 +2,7 @@
 
 `pstack` 和 `matt` 原文使用 Cursor 的工具与字段名。在 Codex（`codex` CLI）中按本表映射；`<pstack>`、`<matt>` 路径见 `here.md`。可用参数以宿主工具声明为准。
 
-项目级安装时，从项目 `AGENTS.md` 指向的 `.claude/skills/route/` 开始。按项目的 `here.md` 解析路径：两个上游的技能均平铺在 `../<name>/SKILL.md`（即 `.claude/skills/<name>/SKILL.md`），经 Codex 头部清洗的代理定义位于 `../../docs/agents/<agent-name>.md`（即 `.claude/docs/agents/<agent-name>.md`）。直接读取本地文件，不假定安装了个人插件或能调用带前缀的命令。下表中的插件命令用于个人安装。
+项目级安装时，Codex 可直接自动发现 `.agents/skills/<name>` 下的裸名技能，并从项目 `AGENTS.md` 指向的 `.claude/skills/route/` 开始。按项目的 `here.md` 解析路径：两个上游的技能均平铺在 `.claude/skills/<name>/SKILL.md`（并软链至 `.agents/skills/<name>`），经 Codex 头部清洗的代理定义位于 `../../docs/agents/<agent-name>.md`（即 `.claude/docs/agents/<agent-name>.md`）。直接读取本地文件，不假定安装了个人插件或能调用带前缀的命令。下表中的插件命令用于个人 `--harness codex` 安装。
 
 ## Tools
 
@@ -45,7 +45,7 @@
 
 | Cursor | Codex |
 | --- | --- |
-| `.cursor/skills/`, `~/.cursor/skills/` | 项目级 `.claude/skills/`、`.agents/skills/`，用户级 `~/.agents/skills/` 及已安装插件内的 `skills/`。 |
+| `.cursor/skills/`, `~/.cursor/skills/` | 项目级 `.agents/skills/`（软链指向 `.claude/skills/`），用户级 `~/.agents/skills/` 及已安装插件内的 `skills/`（Codex 不自动扫描 `.claude/skills/`）。 |
 | `~/.cursor/plugins/`, `.cursor-plugin/plugin.json` | 个人安装为 `$CODEX_HOME/plugins/cache/jstack/<插件>/<版本>/`（清单 `.claude-plugin/plugin.json`）；项目级为 `.claude/`；真实路径见 `here.md`。 |
 | `.cursor/rules/*.mdc`, always-applied rules | 仓库 `AGENTS.md` 与用户 `~/.codex/AGENTS.md`；Codex 不读 `.mdc`。 |
 | `https://github.com/cursor/plugins/blob/main/pstack/<path>` | 本地 `<pstack>/<path>` 存在时直接读本地文件，不要联网抓取（精选集不含 `docs/guide/`、`README.md` 与形式化验证链）；给用户贴链接时保留原 URL。 |

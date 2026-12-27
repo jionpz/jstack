@@ -9,7 +9,7 @@ harness_present() {
 	omp) command -v omp >/dev/null 2>&1 ;;
 	cursor) command -v cursor >/dev/null 2>&1 || [ -d "${CURSOR_HOME:-${HOME}/.cursor}" ] || [ -d /Applications/Cursor.app ] ;;
 	opencode) command -v opencode >/dev/null 2>&1 ;;
-	generic) return 0 ;;
+	agents | generic) return 0 ;;
 	*) return 1 ;;
 	esac
 }
@@ -303,6 +303,47 @@ smoke_opencode() {
 	_smoke_check_clean_repo "OpenCode" "${repo}" || return 1
 }
 
+smoke_agents() {
+	local dir="${WORK}/smoke/agents"
+	local repo="${dir}/repo"
+	local -x HOME="${dir}/home"
+	local -x XDG_CONFIG_HOME="${HOME}/.config"
+	local -x JSTACK_CONFIG="${XDG_CONFIG_HOME}/jstack/config.json"
+	local -x AGENTS_HOME="${HOME}/.agents"
+	local skills_dir="${AGENTS_HOME}/skills"
+	mkdir -p "${dir}" "${skills_dir}/user-own-skill"
+	printf '# user skill\n' >"${skills_dir}/user-own-skill/SKILL.md"
+	_smoke_make_clean_repo "${repo}" || return 1
+	(cd "${repo}" && _smoke_lifecycle "Agents" agents "${dir}/ag") || return 1
+	python3 - "${ROOT}" "${AGENTS_HOME}" <<'PY' || { say "✗ Agents: ~/.agents/skills 软链集合校验失败"; return 1; }
+import os, pathlib, sys
+root = pathlib.Path(sys.argv[1])
+ag_home = pathlib.Path(sys.argv[2])
+sys.path.insert(0, str(root / "scripts"))
+import jstack_core as core
+cfg = core.load_jstack_json(root)
+want = {"route"}
+for src in ("pstack", "matt"):
+    picks = core.parse_source_picks(cfg, src)
+    up = root / "upstream" / src
+    for sm in (up / "skills").rglob("SKILL.md"):
+        rel = sm.relative_to(up).as_posix()
+        if picks == ["*"] or any(rel == p or rel.startswith(p + "/") for p in picks):
+            want.add(sm.parent.name)
+sk_dir = ag_home / "skills"
+for name in sorted(want):
+    lp = sk_dir / name
+    if not lp.is_symlink() or not (lp / "SKILL.md").is_file():
+        print(f"missing or broken agents symlink: {lp}")
+        sys.exit(1)
+PY
+	"${ROOT}/jstack" uninstall --harness agents >"${dir}/uninstall.log" 2>&1 || { say "✗ Agents: 卸载失败"; return 1; }
+	_smoke_verify_uninstalled "Agents" agents "${dir}/post-uninstall.doctor" || return 1
+	[ -f "${skills_dir}/user-own-skill/SKILL.md" ] || { say "✗ Agents: 用户自有技能被误删"; return 1; }
+	[ ! -e "${AGENTS_HOME}/jstack" ] && [ ! -L "${skills_dir}/route" ] && [ ! -L "${skills_dir}/poteto-mode" ] || { say "✗ Agents: 卸载残留文件或软链"; return 1; }
+	_smoke_check_clean_repo "Agents" "${repo}" || return 1
+}
+
 smoke_generic() {
 	local dir="${WORK}/smoke/generic"
 	local repo="${dir}/repo"
@@ -349,10 +390,10 @@ smoke_project() {
 	git -C "${src}" commit -qm "add jstack project" || return 1
 	git clone -q "${src}" "${clone}" || { say "✗ Project: 冷克隆失败"; return 1; }
 
-	local symlinks
-	symlinks=$(find "${clone}" -path "${clone}/.git" -prune -o -type l -print)
-	if [ -n "${symlinks}" ]; then
-		say "✗ Project: 冷克隆包含符号链接：${symlinks}"
+	local non_agents_symlinks
+	non_agents_symlinks=$(find "${clone}" \( -path "${clone}/.git" -o -path "${clone}/.agents" \) -prune -o -type l -print)
+	if [ -n "${non_agents_symlinks}" ]; then
+		say "✗ Project: 冷克隆在 .agents/ 之外包含符号链接：${non_agents_symlinks}"
 		return 1
 	fi
 	"${ROOT}/jstack" doctor --project "${clone}" >"${dir}/doctor.log" 2>&1 || {
@@ -363,7 +404,7 @@ smoke_project() {
 
 	local expected_skills_file="${dir}/expected-skills.json"
 	python3 - "${ROOT}" "${clone}" "${expected_skills_file}" <<'PY' || { say "✗ Project: 技能集合校验失败"; return 1; }
-import json, pathlib, sys
+import json, os, pathlib, sys
 root = pathlib.Path(sys.argv[1])
 clone = pathlib.Path(sys.argv[2])
 out_p = pathlib.Path(sys.argv[3])
@@ -378,9 +419,17 @@ for src in ("pstack", "matt"):
         rel = sm.relative_to(up).as_posix()
         if picks == ["*"] or any(rel == p or rel.startswith(p + "/") for p in picks):
             want.add(sm.parent.name)
-got = {d.name for d in (clone / ".claude/skills").iterdir() if d.is_dir() and (d / "SKILL.md").is_file()}
+got = {d.name for d in (clone / ".claude/skills").iterdir() if d.is_dir() and not d.is_symlink() and (d / "SKILL.md").is_file()}
 if got != want or not want:
-    print(f"skill set mismatch: missing={sorted(want - got)} unexpected={sorted(got - want)}")
+    print(f".claude/skills set mismatch: missing={sorted(want - got)} unexpected={sorted(got - want)}")
+    sys.exit(1)
+got_ag = {d.name for d in (clone / ".agents/skills").iterdir() if d.is_symlink() and os.readlink(d).replace("\\", "/") == f"../../.claude/skills/{d.name}" and (d / "SKILL.md").is_file()}
+if got_ag != want:
+    print(f".agents/skills symlink mismatch: missing={sorted(want - got_ag)} unexpected={sorted(got_ag - want)}")
+    sys.exit(1)
+docs_lnk = clone / ".agents/docs"
+if not docs_lnk.is_symlink() or os.readlink(docs_lnk).replace("\\", "/") != "../.claude/docs" or not (docs_lnk / "harness/claude-code.md").is_file():
+    print(".agents/docs symlink invalid")
     sys.exit(1)
 out_p.write_text(json.dumps(sorted(want), ensure_ascii=False) + "\n", encoding="utf-8")
 PY
@@ -412,7 +461,11 @@ PY
 			say "✗ Project/Codex: 会话输入中缺少项目路由规则"
 			return 1
 		}
-		say "✓ Project/Codex: 会话输入包含项目路由规则"
+		jq -er '.[] | select(.role=="developer") | .content[]?.text // empty' "${dir}/project-input.json" | grep -q 'poteto-mode' || {
+			say "✗ Project/Codex: 未通过 .agents/skills 自动发现裸名技能 poteto-mode"
+			return 1
+		}
+		say "✓ Project/Codex: 会话输入包含项目路由规则并经 .agents/skills 自动发现裸名技能"
 	else
 		say "- Project/Codex: 未安装 codex，跳过"
 	fi
@@ -522,7 +575,7 @@ d = json.load(open(sys.argv[1], encoding="utf-8")).get("data") or []
 mine = [x for x in d if clone_path in json.dumps(x, ensure_ascii=False)]
 names = [x.get("name") for x in mine]
 dups = [k for k, v in collections.Counter(names).items() if v > 1]
-bad_dirs = [x.get("path") for x in mine if "/.claude/skills/" not in str(x.get("path", ""))]
+bad_dirs = [x.get("path") for x in mine if "/.claude/skills/" not in str(x.get("path", "")) and "/.agents/skills/" not in str(x.get("path", ""))]
 got = set(names)
 if got != want or dups or bad_dirs:
     print(f"OpenCode mismatch: missing={sorted(want - got)} unexpected={sorted(got - want)} dups={dups} bad_dirs={bad_dirs[:5]}")
@@ -534,7 +587,7 @@ pa_hits = [a for a in agents if isinstance(a, dict) and (a.get("name") == "potet
 if len(pa_hits) != 1:
     print(f"OpenCode poteto-agent count={len(pa_hits)} (expected 1): {pa_hits}")
     sys.exit(1)
-print(f"✓ Project/OpenCode: {len(names)} 个技能精确匹配，无重复，均来自 .claude/skills；poteto-agent 唯一")
+print(f"✓ Project/OpenCode: {len(names)} 个技能精确匹配，无重复；poteto-agent 唯一")
 PY
 		) || { say "✗ Project: OpenCode 技能探测失败"; return 1; }
 	else
@@ -586,12 +639,12 @@ cmd_smoke() {
 	command -v jq >/dev/null 2>&1 || die "smoke 需要 jq"
 	mkdir -p "${WORK}/smoke"
 	case ${which} in
-	all) harnesses="claude-code codex pi omp cursor opencode generic project" ;;
-	claude-code | codex | pi | omp | cursor | opencode | generic | project) harnesses=${which} ;;
-	*) die "用法：./jstack smoke [claude-code|codex|pi|omp|cursor|opencode|generic|project|all|live]" ;;
+	all) harnesses="claude-code codex pi omp cursor opencode agents generic project" ;;
+	claude-code | codex | pi | omp | cursor | opencode | agents | generic | project) harnesses=${which} ;;
+	*) die "用法：./jstack smoke [claude-code|codex|pi|omp|cursor|opencode|agents|generic|project|all|live]" ;;
 	esac
 	for harness in ${harnesses}; do
-		if [ "${harness}" != cursor ] && [ "${harness}" != generic ] && [ "${harness}" != project ] && ! harness_present "${harness}"; then
+		if [ "${harness}" != cursor ] && [ "${harness}" != agents ] && [ "${harness}" != generic ] && [ "${harness}" != project ] && ! harness_present "${harness}"; then
 			case ${which}:${harness} in
 			all:omp | all:codex | all:opencode | all:pi)
 				say "- ${harness} 未安装，跳过 smoke"

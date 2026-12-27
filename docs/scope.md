@@ -30,6 +30,11 @@
 
 团队需要的验收或交付流程应在项目内维护。例如，只需本地修改时，可以在任务中明确这一范围。上游的[开 PR 剧本](../upstream/pstack/skills/poteto-mode/playbooks/opening-a-pr.md) 包含对外操作，索引本身不授权这些动作。
 
+## v7.4.0 个人与项目级 `.agents` 技能软链
+
+1. **个人级 `--harness agents`**：在 `AGENTS_HOME`（默认 `~/.agents`）下集中存放受管实体 `jstack/{pstack,matt,route}` 与 `.receipts/`，并在 `~/.agents/skills/<名>` 下平铺软链全部 57 个技能（未占用 `~/.agents/docs` 时同步建立词法相对路径桥接），供 Antigravity、Amp、Codex、Pi、OMP、OpenCode 2 等扫描 `~/.agents/skills/` 的宿主共享读取，保护用户自有技能并在 `doctor` 中提示与个人 `codex` 插件的重叠。
+2. **项目级 `.agents/skills/` 与 `.agents/docs` 相对软链**：保持 `.claude/` 为唯一普通文件主目录，启用任一非 `claude-code` 宿主时同步在 `.agents/skills/<名>` 与 `.agents/docs` 建立指向 `.claude/` 的相对软链并写入 `jstack.lock.json` 的 `symlinks` 回执，使 Codex、Pi、OMP、OpenCode 2、Cursor、Antigravity 等可直接发现项目技能且不与用户自有 `.agents/skills/` 条目冲突。
+
 ## v7.3.0 选集瘦身、按宿主裁剪与按需路由
 
 1. **pstack 50 项显式 `pick` 瘦身**：在锁定提交不变的前提下，移除上游 `docs/guide/` 图文配图、TLA+/Lean 形式化验证孤岛（`statechart` / `create-formal-verification-skill` / `maintain-formal-verification-skill`）、`poteto-help` 及 Cursor 私有 webhook/转写类技能，保留完整 `poteto-mode` 剧本与原则闭环（46 个 pstack 技能 + 10 个 matt 技能 + `route`，共 57 个技能），项目接入体积从约 7.7M 降至约 0.5M。

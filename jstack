@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
 # JStack v7 — pstack 与 matt 的技能索引和多宿主安装工具。
-#   ./jstack install --harness <claude-code|codex|pi|omp|cursor|opencode|generic> [--dest <目录>]
+#   ./jstack install --harness <claude-code|codex|pi|omp|cursor|opencode|agents|generic> [--dest <目录>]
 #   ./jstack install --project <仓库目录> [--harnesses <宿主列表|all>]
 #   ./jstack update [版本]
 #   ./jstack update --project <仓库目录> [--harnesses <宿主列表|all>]
-#   ./jstack uninstall --harness <claude-code|codex|pi|omp|cursor|opencode|generic> [--dest <目录>]
+#   ./jstack uninstall --harness <claude-code|codex|pi|omp|cursor|opencode|agents|generic> [--dest <目录>]
 #   ./jstack uninstall --project <仓库目录>
 #   ./jstack upgrade [pstack|matt] [提交]
 #   ./jstack build
 #   ./jstack check [--smoke]
-#   ./jstack smoke [claude-code|codex|pi|omp|cursor|opencode|generic|project|all|live]
+#   ./jstack smoke [claude-code|codex|pi|omp|cursor|opencode|agents|generic|project|all|live]
 #   ./jstack doctor [--harness <名>] [--dest <目录>] [--json]
 #   ./jstack doctor --project <仓库目录>
 set -euo pipefail
