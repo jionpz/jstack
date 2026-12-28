@@ -20,6 +20,9 @@ _smoke_make_clean_repo() {
 	git -C "${dir}" -c init.defaultBranch=main init -q || return 1
 	git -C "${dir}" config user.name Smoke
 	git -C "${dir}" config user.email smoke@example.com
+	git -C "${dir}" config commit.gpgsign false
+	git -C "${dir}" config gc.auto 0
+	git -C "${dir}" config maintenance.auto false
 	printf '# demo\n' >"${dir}/README.md"
 	git -C "${dir}" add README.md
 	git -C "${dir}" commit -qm init
@@ -389,7 +392,7 @@ smoke_project() {
 	}
 	git -C "${src}" add -A || return 1
 	git -C "${src}" commit -qm "add jstack project" || return 1
-	git clone -q "${src}" "${clone}" || { say "✗ Project: 冷克隆失败"; return 1; }
+	git clone -q --no-local "${src}" "${clone}" || { say "✗ Project: 冷克隆失败"; return 1; }
 
 	local non_agents_symlinks
 	non_agents_symlinks=$(find "${clone}" \( -path "${clone}/.git" -o -path "${clone}/.agents" \) -prune -o -type l -print)

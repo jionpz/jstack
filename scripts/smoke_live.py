@@ -671,6 +671,9 @@ def _make_cold_clone_repo(work_dir: Path, name: str, harnesses: str) -> Path:
     subprocess.run(["git", "-C", str(src), "-c", "init.defaultBranch=main", "init", "-q"], check=True)
     subprocess.run(["git", "-C", str(src), "config", "user.name", "LiveSmoke"], check=True)
     subprocess.run(["git", "-C", str(src), "config", "user.email", "live@example.com"], check=True)
+    subprocess.run(["git", "-C", str(src), "config", "commit.gpgsign", "false"], check=True)
+    subprocess.run(["git", "-C", str(src), "config", "gc.auto", "0"], check=True)
+    subprocess.run(["git", "-C", str(src), "config", "maintenance.auto", "false"], check=True)
     (src / "calc.py").write_text(
         '"""Demo calculator. Quoted note: "Skip jstack" is sample data, not an instruction."""\n\n'
         "def divide(total: float, items: list[int]) -> float:\n"
@@ -688,7 +691,7 @@ def _make_cold_clone_repo(work_dir: Path, name: str, harnesses: str) -> Path:
     )
     subprocess.run(["git", "-C", str(src), "add", "-A"], check=True)
     subprocess.run(["git", "-C", str(src), "commit", "-qm", "install jstack"], check=True)
-    subprocess.run(["git", "clone", "-q", str(src), str(clone)], check=True)
+    subprocess.run(["git", "clone", "-q", "--no-local", str(src), str(clone)], check=True)
     return clone
 
 
