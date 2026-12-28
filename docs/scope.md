@@ -30,9 +30,15 @@
 
 团队需要的验收或交付流程应在项目内维护。例如，只需本地修改时，可以在任务中明确这一范围。上游的[开 PR 剧本](../upstream/pstack/skills/poteto-mode/playbooks/opening-a-pr.md) 包含对外操作，索引本身不授权这些动作。
 
+## 哪些知识值得保留
+
+实现从源码、类型、测试和实际运行获取，历史动机从提交和评审记录核对。现有行为与业务口径冲突时指出证据和未决问题。能让类型、测试或自动检查保证的约束，优先在工程中表达。
+
+只在任务范围内更新权威资料，例如财务口径及例外、难以逆转且需要背景才能理解的架构取舍、UI 交互理由和公共契约。计划、原型和交接按用途保留。使用 Matt 澄清需求后，对话本身即可交给 pstack，无需补写规格、工单或实施说明。
+
 ## v7.4.0 个人与项目级 `.agents` 技能软链
 
-1. **个人级 `--harness agents`**：在 `AGENTS_HOME`（默认 `~/.agents`）下集中存放受管实体 `jstack/{pstack,matt,route}` 与 `.receipts/`，并在 `~/.agents/skills/<名>` 下平铺软链全部 57 个技能（未占用 `~/.agents/docs` 时同步建立词法相对路径桥接），供 Antigravity、Amp、Codex、Pi、OMP、OpenCode 2 等扫描 `~/.agents/skills/` 的宿主共享读取，保护用户自有技能并在 `doctor` 中提示与个人 `codex` 插件的重叠。
+1. **个人级 `--harness agents`**：在 `AGENTS_HOME`（默认 `~/.agents`）下集中存放受管实体 `jstack/{pstack,matt,route}` 与 `.receipts/`，并在 `~/.agents/skills/<名>` 下平铺软链选集中的全部技能（未占用 `~/.agents/docs` 时同步建立词法相对路径桥接），供 Antigravity、Amp、Codex、Pi、OMP、OpenCode 2 等扫描 `~/.agents/skills/` 的宿主共享读取，保护用户自有技能并在 `doctor` 中提示与个人 `codex` 插件的重叠。
 2. **项目级 `.agents/skills/` 与 `.agents/docs` 相对软链**：保持 `.claude/` 为唯一普通文件主目录，启用任一非 `claude-code` 宿主时同步在 `.agents/skills/<名>` 与 `.agents/docs` 建立指向 `.claude/` 的相对软链并写入 `jstack.lock.json` 的 `symlinks` 回执，使 Codex、Pi、OMP、OpenCode 2、Cursor、Antigravity 等可直接发现项目技能且不与用户自有 `.agents/skills/` 条目冲突。
 
 ## v7.3.0 选集瘦身、按宿主裁剪与按需路由

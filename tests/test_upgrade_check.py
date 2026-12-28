@@ -92,7 +92,10 @@ class UpgradeAndCheckGatesTests(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertIn("检查 4", out)
         core.sync_route_workflow_table(ws)
-        self.assertIn("`<matt>/skills/engineering/research/SKILL.md`", (ws / "skills/route/SKILL.md").read_text(encoding="utf-8"))
+        self.assertIn(
+            f"| {cfg['workflow'][0]['when']} | `<matt>/skills/engineering/research/SKILL.md` |",
+            (ws / "skills/route/SKILL.md").read_text(encoding="utf-8"),
+        )
         rc, out = self._run_check_capture(ws)
         self.assertEqual(rc, 0, out)
         (ws / "jstack.json").write_text(orig_cfg_text, encoding="utf-8")
@@ -270,11 +273,11 @@ class UpgradeAndCheckGatesTests(unittest.TestCase):
         star_cfg["sources"]["matt"]["pick"] = ["*"]
         (ws / "jstack.json").write_text(json.dumps(star_cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         core.build_dist(ws)
+        matt_dir = ws / "upstream/matt"
+        expected_skills = sorted(f"./{skill.parent.relative_to(matt_dir).as_posix()}" for skill in (matt_dir / "skills").glob("*/*/SKILL.md"))
         for mf_rel in ("dist/claude-code/matt/.claude-plugin/plugin.json", "dist/cursor/matt/.cursor-plugin/plugin.json"):
             mf_skills = json.loads((ws / mf_rel).read_text(encoding="utf-8"))["skills"]
-            self.assertNotIn("./skills", mf_skills)
-            self.assertIn("./skills/productivity/grilling", mf_skills)
-            self.assertEqual(len(mf_skills), 10)
+            self.assertEqual(sorted(mf_skills), expected_skills)
 
         # 3. Subset `pstack.pick` without `.claude-plugin/plugin.json` still generates a valid Claude manifest with `"name": "pstack"`.
         (ws / "upstream/pstack/.claude-plugin/plugin.json").unlink()
@@ -411,7 +414,6 @@ class UpgradeAndCheckGatesTests(unittest.TestCase):
             "reframe",
             "sharpen",
             "statechart",
-            "teach",
         }
         # Documented optional prompt in setup-pstack step 8 (noted in local adapter/docs).
         documented_optional_refs = {

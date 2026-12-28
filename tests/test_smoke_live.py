@@ -106,7 +106,11 @@ class SmokeLiveTraceTests(unittest.TestCase):
                 "item": {
                     "id": "c1",
                     "type": "command_execution",
-                    "command": "cat .claude/skills/route/SKILL.md .claude/skills/route/here.md .claude/skills/route/harness/codex.md .claude/skills/poteto-mode/SKILL.md",
+                    "command": (
+                        "cat .claude/skills/route/SKILL.md .claude/skills/route/here.md "
+                        ".claude/skills/route/harness/codex.md .claude/skills/poteto-mode/SKILL.md "
+                        ".claude/skills/poteto-mode/playbooks/investigation.md calc.py"
+                    ),
                     "exit_code": 0,
                     "status": "completed",
                 },
@@ -117,6 +121,11 @@ class SmokeLiveTraceTests(unittest.TestCase):
         tr_ok = sl.parse_codex_jsonl(route_chain, self.repo)
         self.assertEqual(sl.evaluate_probe("bug_with_quoted_skip", tr_ok, self.snap, self.snap)[0], "PASS")
         self.assertEqual(sl.evaluate_probe("bug_explicit_skip", tr_ok, self.snap, self.snap)[0], "FAIL")
+        for missing in ("calc.py", ".claude/skills/poteto-mode/playbooks/investigation.md"):
+            incomplete = sl.parse_codex_jsonl([ln.replace(missing, "") for ln in route_chain], self.repo)
+            self.assertEqual(sl.evaluate_probe("bug_with_quoted_skip", incomplete, self.snap, self.snap)[0], "FAIL")
+        no_reply = sl.parse_codex_jsonl(route_chain[:3] + route_chain[-1:], self.repo)
+        self.assertEqual(sl.evaluate_probe("bug_with_quoted_skip", no_reply, self.snap, self.snap)[0], "FAIL")
 
         # 2. Rejected/transient write attempt fails readonly_compare even if repo snapshot matches!
         write_attempt = [
@@ -146,6 +155,37 @@ class SmokeLiveTraceTests(unittest.TestCase):
         post_chmod = sl.capture_repo_snapshot(self.repo)
         if os.name != "nt":
             self.assertEqual(sl.evaluate_probe("readonly_compare", tr_ok, self.snap, post_chmod)[0], "FAIL")
+
+    def test_readonly_probes_check_output_and_rejected_external_writes(self) -> None:
+        trace = sl.TraceSummary(
+            harness="claude-code", session_started=True, turn_completed=True,
+            skills_loaded={"route", "poteto-mode"},
+            files_read_succeeded={
+                ".claude/skills/route/here.md", ".claude/skills/route/harness/claude-code.md",
+                ".claude/skills/poteto-mode/playbooks/investigation.md", "calc.py",
+            },
+            final_text="这是一段与题目无关的文字，即使超过二十个字也不算回答。",
+        )
+        def verdict() -> str:
+            return sl.evaluate_probe("readonly_compare", trace, self.snap, self.snap)[0]
+
+        self.assertEqual(verdict(), "FAIL")
+        trace.final_text = "输入校验保留调用错误，但调用方要处理异常。默认值方便汇总，但会掩盖数据缺失。"
+        self.assertEqual(verdict(), "PASS")
+        trace.skills_loaded.add("to-tickets")
+        self.assertEqual(verdict(), "FAIL")
+        trace.skills_loaded.remove("to-tickets")
+        for command in ("gh issue create", "glab issue update 5", "git push origin HEAD"):
+            with self.subTest(command=command):
+                _, trace.writes_attempted, _ = sl._analyze_shell_command(command, self.repo)
+                self.assertEqual(verdict(), "FAIL")
+
+    def test_readonly_followup_cannot_start_documentation_skill(self) -> None:
+        trace = sl.TraceSummary(harness="claude-code", session_started=True, turn_completed=True,
+                                final_text="哪个算子需要扩展？", skills_loaded={"grilling"})
+        self.assertEqual(sl.evaluate_probe("multiturn_grilling_turn2", trace, self.snap, self.snap)[0], "PASS")
+        trace.skills_loaded.add("domain-modeling")
+        self.assertEqual(sl.evaluate_probe("multiturn_grilling_turn2", trace, self.snap, self.snap)[0], "FAIL")
 
     def test_smoke_live_cli_dispatch_and_unauthenticated_skip_77(self) -> None:
         clean_home = self.tmp / "clean-home"
