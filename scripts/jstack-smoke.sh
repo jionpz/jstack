@@ -177,7 +177,8 @@ smoke_codex() {
 		tail -15 "${dir}/catalog.err" | sed 's/^/  /'
 		return 1
 	}
-	jq -er '.[] | select(.role=="developer") | .content[]?.text // empty' "${dir}/catalog.json" | grep -q 'jstack:route' || {
+	jq -e 'any(.[] | select(.role=="developer") | .content[]?.text // empty; contains("jstack:route"))' \
+		"${dir}/catalog.json" >/dev/null || {
 		say "✗ Codex: 未在目录中发现 jstack:route"
 		return 1
 	}
@@ -461,7 +462,8 @@ PY
 			say "✗ Project/Codex: 会话输入中缺少项目路由规则"
 			return 1
 		}
-		jq -er '.[] | select(.role=="developer") | .content[]?.text // empty' "${dir}/project-input.json" | grep -q 'poteto-mode' || {
+		jq -e 'any(.[] | select(.role=="developer") | .content[]?.text // empty; contains("poteto-mode"))' \
+			"${dir}/project-input.json" >/dev/null || {
 			say "✗ Project/Codex: 未通过 .agents/skills 自动发现裸名技能 poteto-mode"
 			return 1
 		}

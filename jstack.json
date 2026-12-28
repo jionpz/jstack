@@ -6,7 +6,7 @@
       "ref": "main",
       "sha": "517abfc0311ccf5c1270b638da08229cf3bf140b",
       "version": "0.15.51",
-      "tree": "5c9ca3c61e13f5d202463ebf0f0a4c857694210dcdbd7fd8ebff3afd9d4f693c",
+      "tree": "bd77ded481d750dfdb2079fea742126fdb4d7a70584068cb97802cb6272f2125",
       "pick": [
         ".claude-plugin",
         "LICENSE",
@@ -54,6 +54,7 @@
         "skills/show-me-your-work",
         "skills/swarm",
         "skills/tdd",
+        "skills/teach",
         "skills/technical-writing",
         "skills/typescript-best-practices",
         "skills/unslop",
@@ -66,23 +67,129 @@
       "ref": "main",
       "sha": "688f28b1fffc493a91d0d92f4a41ec1a8a853194",
       "version": "1.3.2",
-      "tree": "7a35f2a2c7f2131fb51ec428c4e25ccb7614bfd87a77f4cbb9d2d41cc8ea1e53",
+      "tree": "63917e318425b0d90cd76a57e8b2ba8dd0372a491c6bc4fa4f5db6fa909c0fef",
       "pick": [
         "LICENSE",
+        "skills/engineering/code-review",
         "skills/engineering/domain-modeling",
         "skills/engineering/grill-with-docs",
         "skills/engineering/prototype",
         "skills/engineering/research",
+        "skills/engineering/retro",
         "skills/engineering/setup-matt-pocock-skills",
         "skills/engineering/to-spec",
         "skills/engineering/to-tickets",
+        "skills/engineering/triage",
         "skills/engineering/wayfinder",
         "skills/productivity/grilling",
-        "skills/productivity/handoff"
+        "skills/productivity/handoff",
+        "skills/productivity/writing-for-agents"
       ]
     }
   },
   "workflow": [
+    {
+      "when": "走读代码、理解运行路径、定位模块归属和分层",
+      "use": [
+        "pstack:skills/how/SKILL.md"
+      ]
+    },
+    {
+      "when": "追溯设计动机、变更原因、回归历史或阈值依据",
+      "use": [
+        "pstack:skills/why/SKILL.md"
+      ]
+    },
+    {
+      "when": "带新人分步理解一个子系统的机制与历史取舍",
+      "use": [
+        "pstack:skills/teach/SKILL.md"
+      ]
+    },
+    {
+      "when": "只读工程调查、比较方案、排查故障、分析运行时或已有采样",
+      "use": [
+        "pstack:skills/poteto-mode/SKILL.md"
+      ]
+    },
+    {
+      "when": "开发、修复、重构、迁移、工程实验、分期计划、性能优化、视觉回归、评测、创建或验证技能、生成供用户自行操作的分步向导或脚本",
+      "use": [
+        "pstack:skills/poteto-mode/SKILL.md"
+      ]
+    },
+    {
+      "when": "接手已定工单、恢复或安全暂停工程任务、长时执行、清理工作树",
+      "use": [
+        "pstack:skills/poteto-mode/SKILL.md"
+      ]
+    },
+    {
+      "when": "开 PR、查询 PR 或 CI、处理评审线程、按授权合并 PR",
+      "use": [
+        "pstack:skills/poteto-mode/SKILL.md"
+      ]
+    },
+    {
+      "when": "单独设计类型、接口、模块和职责边界",
+      "use": [
+        "pstack:skills/architect/SKILL.md"
+      ]
+    },
+    {
+      "when": "评估改动对其他调用方或模块的影响",
+      "use": [
+        "pstack:skills/blast-radius/SKILL.md"
+      ]
+    },
+    {
+      "when": "对抗性或多模型评审，验证能否实际破坏设计或改动",
+      "use": [
+        "pstack:skills/interrogate/SKILL.md"
+      ]
+    },
+    {
+      "when": "核查性能测量或优化数字是否可信",
+      "use": [
+        "pstack:skills/benchmark-checklist/SKILL.md"
+      ]
+    },
+    {
+      "when": "单独核验实际产物和运行结果",
+      "use": [
+        "pstack:skills/principle-prove-it-works/SKILL.md"
+      ]
+    },
+    {
+      "when": "为项目创建可复用的真实行为验收技能",
+      "use": [
+        "pstack:skills/create-verification-skill/SKILL.md"
+      ]
+    },
+    {
+      "when": "核对或维护已有验收技能，区分只读审计和获准修订",
+      "use": [
+        "pstack:skills/maintain-verification-skill/SKILL.md"
+      ]
+    },
+    {
+      "when": "起草或审阅 README、RFC、业务规则、架构说明、UI 设计原则、操作手册、PR 说明或提交信息",
+      "use": [
+        "pstack:skills/technical-writing/SKILL.md"
+      ]
+    },
+    {
+      "when": "润色成稿，保留原意、语气和事实",
+      "use": [
+        "pstack:skills/unslop/SKILL.md"
+      ]
+    },
+    {
+      "when": "汇报本会话上次留言后的进展和待决事项",
+      "use": [
+        "pstack:skills/ketchup/SKILL.md"
+      ]
+    },
     {
       "when": "配置 pstack 模型和预算",
       "use": [
@@ -90,105 +197,87 @@
       ]
     },
     {
-      "when": "排查程序问题、修 bug、开发、重构、优化性能、接手工程任务或开 PR",
-      "use": [
-        "pstack:skills/poteto-mode/SKILL.md"
-      ]
-    },
-    {
-      "when": "单独设计类型、接口或模块结构",
-      "use": [
-        "pstack:skills/architect/SKILL.md"
-      ]
-    },
-    {
-      "when": "分析改动的影响范围",
-      "use": [
-        "pstack:skills/blast-radius/SKILL.md"
-      ]
-    },
-    {
-      "when": "请求对抗性评审或多模型评审",
-      "use": [
-        "pstack:skills/interrogate/SKILL.md"
-      ]
-    },
-    {
-      "when": "润色成稿，去掉空话并保留原意和语气",
-      "use": [
-        "pstack:skills/unslop/SKILL.md"
-      ]
-    },
-    {
-      "when": "撰写或审阅技术文档、README、RFC 或 PR 说明",
-      "use": [
-        "pstack:skills/technical-writing/SKILL.md"
-      ]
-    },
-    {
-      "when": "直接核验实际产物或运行结果",
-      "use": [
-        "pstack:skills/principle-prove-it-works/SKILL.md"
-      ]
-    },
-    {
-      "when": "初始化项目的 matt 工程技能配置",
-      "use": [
-        "matt:skills/engineering/setup-matt-pocock-skills/SKILL.md"
-      ]
-    },
-    {
-      "when": "用户希望通过多轮问答推敲想法或决策",
+      "when": "分轮澄清业务、产品、UI 或设计决策，可参考已有资料，默认不写文件",
       "use": [
         "matt:skills/productivity/grilling/SKILL.md"
       ]
     },
     {
-      "when": "结合仓库文档澄清需求和设计",
-      "use": [
-        "matt:skills/engineering/grill-with-docs/SKILL.md"
-      ]
-    },
-    {
-      "when": "梳理领域术语或记录架构决策",
+      "when": "明确要求维护领域术语或记录符合条件的架构决策",
       "use": [
         "matt:skills/engineering/domain-modeling/SKILL.md"
       ]
     },
     {
-      "when": "后台查阅一手资料并在仓库中保存研究笔记",
+      "when": "显式。分轮讨论并同步更新术语表或 ADR",
+      "use": [
+        "matt:skills/engineering/grill-with-docs/SKILL.md"
+      ]
+    },
+    {
+      "when": "明确需要后台查一手资料，并在仓库保存带出处的研究笔记",
       "use": [
         "matt:skills/engineering/research/SKILL.md"
       ]
     },
     {
-      "when": "规划跨会话的大型任务和待决问题",
-      "use": [
-        "matt:skills/engineering/wayfinder/SKILL.md"
-      ]
-    },
-    {
-      "when": "制作原型验证设计",
+      "when": "交付可交互的产品演示或状态模型，核实保存位置及后续分支和工单权限",
       "use": [
         "matt:skills/engineering/prototype/SKILL.md"
       ]
     },
     {
-      "when": "将讨论整理成规格并发布到任务系统",
+      "when": "显式。为跨会话且方向未定的工作建立并维护决策地图",
+      "use": [
+        "matt:skills/engineering/wayfinder/SKILL.md"
+      ]
+    },
+    {
+      "when": "显式。整理外部反馈、查询待处理队列或对指定工单分诊",
+      "use": [
+        "matt:skills/engineering/triage/SKILL.md"
+      ]
+    },
+    {
+      "when": "显式。将已讨论的决定整理为规格并发布到指定跟踪系统",
       "use": [
         "matt:skills/engineering/to-spec/SKILL.md"
       ]
     },
     {
-      "when": "拆分任务并写入配置的任务系统",
+      "when": "显式。将对话、计划或规格拆成带依赖的工单并写入已配置的系统",
       "use": [
         "matt:skills/engineering/to-tickets/SKILL.md"
       ]
     },
     {
-      "when": "准备会话交接",
+      "when": "独立评审分支、PR 或工作区改动，核对团队规范及已有需求，缺工单配置或规格时说明并按现有材料评审",
+      "use": [
+        "matt:skills/engineering/code-review/SKILL.md"
+      ]
+    },
+    {
+      "when": "显式。为另一会话或协作者写临时交接材料",
       "use": [
         "matt:skills/productivity/handoff/SKILL.md"
+      ]
+    },
+    {
+      "when": "编写或精简 AGENTS.md、CLAUDE.md 和代理阅读的指引",
+      "use": [
+        "matt:skills/productivity/writing-for-agents/SKILL.md"
+      ]
+    },
+    {
+      "when": "显式。复盘会话，提出导航、工具或自动检查方面的改进建议",
+      "use": [
+        "matt:skills/engineering/retro/SKILL.md"
+      ]
+    },
+    {
+      "when": "显式。初始化项目的 Matt 配置、跟踪系统、标签和领域文档位置",
+      "use": [
+        "matt:skills/engineering/setup-matt-pocock-skills/SKILL.md"
       ]
     }
   ]

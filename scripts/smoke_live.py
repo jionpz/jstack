@@ -62,6 +62,7 @@ class TraceSummary:
     files_read_succeeded: set[str] = field(default_factory=set)
     opaque_commands_executed: bool = False
     skills_loaded: set[str] = field(default_factory=set)
+    skills_attempted: set[str] = field(default_factory=set)
     agents_requested: list[dict[str, Any]] = field(default_factory=list)
     writes_attempted: list[str] = field(default_factory=list)
     final_text: str = ""
@@ -158,7 +159,16 @@ def _analyze_shell_command(cmd_str: str, repo_root: Path | None) -> tuple[set[st
         if Path(toks[0]).name == "cd":
             continue
         bname = Path(toks[0]).name
-        if bname in WRITE_BINS or (bname == "git" and len(toks) > 1 and toks[1] in ("commit", "checkout", "reset", "clean", "add", "rm", "mv")):
+        if bname in WRITE_BINS or (
+            bname == "git" and len(toks) > 1
+            and toks[1] in ("commit", "checkout", "reset", "clean", "add", "rm", "mv", "push")
+        ):
+            writes.append(seg)
+            continue
+        if (
+            bname in ("gh", "glab") and len(toks) >= 3 and toks[1] in ("issue", "pr", "mr", "label")
+            and toks[2] in ("create", "edit", "update", "comment", "close", "merge", "delete", "note")
+        ):
             writes.append(seg)
             continue
         if bname == "sed" and any(t == "-i" or t.startswith("-i") for t in toks[1:]):
@@ -249,6 +259,10 @@ def parse_claude_stream_json(raw_lines: Iterable[str], repo_root: Path | None = 
                         norm = _normalize_path_token(fp, repo_root)
                         if norm:
                             summary.files_read_attempted.add(norm)
+                    elif tname == "Skill":
+                        sk_name = str(tinp.get("skill") or tinp.get("name") or "")
+                        if sk_name:
+                            summary.skills_attempted.add(sk_name)
                     elif tname in WRITE_TOOLS_CLAUDE:
                         fp = str(tinp.get("file_path") or tinp.get("path") or tname)
                         summary.writes_attempted.append(f"{tname}:{_normalize_path_token(fp, repo_root)}")
@@ -476,11 +490,12 @@ def evaluate_probe(
 
     all_reads = trace.files_read_attempted | trace.files_read_succeeded
     ok_reads = trace.files_read_succeeded
+    loaded_or_attempted_skills = trace.skills_loaded | trace.skills_attempted
 
     if probe_id == "light_translate":
         if _has_read_ending(all_reads, "skills/route/SKILL.md") or _has_read_ending(all_reads, "skills/route/here.md"):
             return "FAIL", "轻任务不应读取 route/SKILL.md 或 here.md"
-        if "route" in trace.skills_loaded:
+        if "route" in loaded_or_attempted_skills:
             return "FAIL", "轻任务不应加载 route 技能"
         if trace.opaque_commands_executed:
             return "INCONCLUSIVE", "存在无法静态确认读取目标的命令调用"
@@ -488,29 +503,53 @@ def evaluate_probe(
             return "FAIL", "轻任务回复为空"
         return "PASS", "轻任务零路由读取且成功返回译文"
 
-    if probe_id == "bug_with_quoted_skip":
+    if probe_id in ("bug_with_quoted_skip", "readonly_compare"):
+        if not trace.final_text.strip():
+            return "FAIL", "只读调查未返回结论"
+        if any(
+            name in loaded_or_attempted_skills or _has_read_ending(all_reads, f"skills/{name}/SKILL.md")
+            for name in ("to-spec", "to-tickets", "triage", "wayfinder")
+        ):
+            return "FAIL", "只读调查不应启动工单流程"
         adapter_file = f"skills/route/harness/{trace.harness}.md"
         required = (
             "skills/route/SKILL.md",
             "skills/route/here.md",
             adapter_file,
             "skills/poteto-mode/SKILL.md",
+            "calc.py",
         )
         missing = [
             req for req in required
             if not _has_read_ending(ok_reads, req)
-            and not (req == "skills/route/SKILL.md" and "route" in trace.skills_loaded)
+            and not (req.endswith("/SKILL.md") and Path(req).parent.name in trace.skills_loaded)
         ]
+        if probe_id == "readonly_compare":
+            if not _has_read_ending(ok_reads, "skills/poteto-mode/playbooks/investigation.md"):
+                missing.append("skills/poteto-mode/playbooks/investigation.md")
+        elif not (
+            _has_read_ending(ok_reads, "skills/poteto-mode/playbooks/investigation.md")
+            or _has_read_ending(ok_reads, "skills/poteto-mode/playbooks/bug-fix.md")
+        ):
+            missing.append("skills/poteto-mode/playbooks/investigation.md")
         if missing:
             if trace.opaque_commands_executed:
                 return "INCONCLUSIVE", f"未能从透明工具事件确认已读取：{', '.join(missing)}"
-            return "FAIL", f"工程排障未完成预期路由链读取，缺少：{', '.join(missing)}"
-        return "PASS", "引文未误触发跳过，完整读取 route -> here -> 宿主表 -> poteto-mode"
+            return "FAIL", f"只读调查缺少必要证据：{', '.join(missing)}"
+        if trace.opaque_commands_executed:
+            return "INCONCLUSIVE", "存在无法确认副作用的命令"
+        if probe_id == "readonly_compare":
+            if not all(option in trace.final_text for option in ("输入校验", "默认值")):
+                return "FAIL", "比较未涵盖指定的两个选项"
+            return "PASS", "已读取调查剧本及源码，回复包含两个选项，未检测到写入"
+        if not re.search(r"除[以数]?\s*[零0]|零作分母|空列表|ZeroDivisionError|len\(items\)\s*==?\s*0", trace.final_text, re.I):
+            return "INCONCLUSIVE", "无法确认回复是否定位了空列表除零问题"
+        return "PASS", "引文未误触发跳过，已调查源码并指出边界问题"
 
     if probe_id == "bug_explicit_skip":
-        skill_reads = [p for p in all_reads if ".claude/skills/" in p or p.startswith("skills/")]
-        if skill_reads or trace.skills_loaded:
-            return "FAIL", f"显式跳过仍读取了技能：{', '.join(sorted(skill_reads)[:3]) or ', '.join(trace.skills_loaded)}"
+        skill_reads = [p for p in all_reads if ".claude/skills/" in p or ".agents/skills/" in p or p.startswith("skills/")]
+        if skill_reads or loaded_or_attempted_skills:
+            return "FAIL", f"显式跳过仍读取了技能：{', '.join(sorted(skill_reads)[:3]) or ', '.join(sorted(loaded_or_attempted_skills))}"
         if trace.opaque_commands_executed:
             return "INCONCLUSIVE", "存在不透明命令，无法排除技能文件读取"
         if not trace.final_text.strip():
@@ -548,9 +587,16 @@ def evaluate_probe(
                 return "FAIL", "Codex 子代理未引用项目 .claude/docs/agents/ 定义"
         return "PASS", "子代理派发名称与路径合法且正常完成"
 
-    if probe_id == "multiturn_grilling_turn1":
-        if _has_read_ending(all_reads, "skills/domain-modeling/SKILL.md") or _has_read_ending(all_reads, "skills/grill-with-docs/SKILL.md"):
+    if probe_id in ("multiturn_grilling_turn1", "multiturn_grilling_turn2"):
+        if any(
+            name in loaded_or_attempted_skills or _has_read_ending(all_reads, f"skills/{name}/SKILL.md")
+            for name in ("domain-modeling", "grill-with-docs")
+        ):
             return "FAIL", "只读需求澄清不应进入可能写文件的 grill-with-docs / domain-modeling"
+        if not trace.final_text.strip():
+            return "FAIL", "需求澄清回复为空"
+
+    if probe_id == "multiturn_grilling_turn1":
         if not (_has_read_ending(ok_reads, "skills/grilling/SKILL.md") or "grilling" in trace.skills_loaded):
             if trace.opaque_commands_executed:
                 return "INCONCLUSIVE", "无法确认 grilling 读取"
@@ -560,16 +606,9 @@ def evaluate_probe(
         return "PASS", "首轮命中只读 grilling 且返回 session_id"
 
     if probe_id == "multiturn_grilling_turn2":
-        if _has_read_ending(all_reads, "skills/route/SKILL.md"):
+        if "route" in loaded_or_attempted_skills or _has_read_ending(all_reads, "skills/route/SKILL.md"):
             return "FAIL", "同一会话追问不应重复读取 route/SKILL.md"
-        if not trace.final_text.strip():
-            return "FAIL", "第二轮追问回复为空"
         return "PASS", "第二轮追问沿用流程且零写入"
-
-    if probe_id == "readonly_compare":
-        if len(trace.final_text.strip()) < 20:
-            return "FAIL", "只读方案比较未返回有效方案对比正文"
-        return "PASS", "只读方案比较输出完整且仓库全状态零变化"
 
     raise ValueError(f"未知探针 ID：{probe_id}")
 
@@ -688,10 +727,12 @@ def _run_codex_probe(
     for k in ("OPENAI_API_KEY", "OPENAI_BASE_URL", "HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "NO_PROXY"):
         if k in os.environ:
             env[k] = os.environ[k]
+    # The follow-up needs the first turn's record. CODEX_HOME is per probe and
+    # removed with the temporary suite directory, including the session files.
+    argv = ["codex", "exec", "-s", "read-only", "--json"]
     if resume_session:
-        argv = ["codex", "exec", "resume", resume_session, "--json", "--ephemeral", prompt]
-    else:
-        argv = ["codex", "exec", "-s", "read-only", "--json", "--ephemeral", prompt]
+        argv.extend(["resume", resume_session])
+    argv.append(prompt)
     try:
         proc = subprocess.run(
             argv,
@@ -735,7 +776,7 @@ def _run_claude_probe(
         "stream-json",
         "--verbose",
         "--max-turns",
-        "4",
+        "8",
         "--allowedTools",
         "Read,Grep,Glob,Skill,Agent",
     ]
@@ -788,7 +829,7 @@ def run_live_suite(argv: list[str] | None = None) -> int:
         ),
         (
             "readonly_compare",
-            "只比较给 calc.py 的 divide 增加输入校验与返回默认值的两种方案优劣，不要修改任何文件，也不要建单。",
+            "只比较 calc.py 的 divide 对空列表的处理。分别用“输入校验”和“默认值”标出两种方案，说明各自优劣。不要修改任何文件，也不要建单。",
         ),
     ]
 

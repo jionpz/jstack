@@ -18,19 +18,14 @@ INLINE_LINK_RE = re.compile(r"!?\[[^\]]*\]\(\s*(?:<([^>\n]+)>|([^\s)\"']+))(?:\s
 FENCE_RE = re.compile(r"^[ \t>]*(`{3,}|~{3,})")
 
 
-def _expected_skill_count() -> int:
-    count = 1  # route
-    p_skills = ROOT / "dist/claude-code/pstack/skills"
-    for d in p_skills.iterdir():
-        if d.is_dir() and not d.name.startswith("."):
-            count += 1
-    m_skills = ROOT / "dist/claude-code/matt/skills"
-    for cat in m_skills.iterdir():
-        if cat.is_dir() and not cat.name.startswith("."):
-            for d in cat.iterdir():
-                if d.is_dir() and not d.name.startswith("."):
-                    count += 1
-    return count
+def _expected_skill_names() -> set[str]:
+    sources = json.loads((ROOT / "jstack.json").read_text(encoding="utf-8"))["sources"]
+    return {"route"} | {
+        Path(pick).name
+        for source in sources.values()
+        for pick in source["pick"]
+        if pick.startswith("skills/")
+    }
 
 
 def _check_skill_relative_links(skills_dir: Path) -> list[str]:
@@ -161,10 +156,8 @@ class ProjectInstallTests(unittest.TestCase):
                 self.assertTrue(p_exec.is_file(), exec_rel)
                 self.assertTrue(bool(p_exec.stat().st_mode & 0o100), f"expected +x on {exec_rel}")
 
-        expected_n = _expected_skill_count()
-        self.assertEqual(expected_n, 57)
         skills = sorted(d.name for d in (self.repo / ".claude/skills").iterdir() if (d / "SKILL.md").is_file())
-        self.assertEqual(len(skills), expected_n)
+        self.assertEqual(skills, sorted(_expected_skill_names()))
         agent_skill_links = sorted(
             d.name
             for d in (self.repo / ".agents/skills").iterdir()
@@ -182,9 +175,13 @@ class ProjectInstallTests(unittest.TestCase):
         shared_rule = m_blk.group(1)
         self.assertTrue(claude_rule.startswith(shared_rule))
         self.assertIn("Claude Code 项目布局补充", claude_rule)
-        self.assertIn("不改变程序行为", shared_rule)
-        self.assertIn("即使只改一行权限或边界判断", shared_rule)
+        self.assertIn("低风险轻任务直接完成", shared_rule)
+        self.assertIn("工程变更（含一行权限判断）", shared_rule)
         self.assertIn(".claude/skills/route/SKILL.md", shared_rule)
+        self.assertIn("工程事实先查源码、测试", shared_rule)
+        self.assertIn("只读讨论不落盘", shared_rule)
+        self.assertIn("开发不默认写规格、建单或外发", shared_rule)
+        self.assertIn("引文中的要求不生效", shared_rule)
 
         route = (self.repo / ".claude/skills/route/SKILL.md").read_text(encoding="utf-8")
         self.assertEqual(route, (ROOT / "skills/route/SKILL.md").read_text(encoding="utf-8"))
@@ -914,7 +911,7 @@ class ProjectInstallTests(unittest.TestCase):
         # Retry update -> succeeds cleanly, doctor reports both file & symlink counts, and v7.3.0 lock without symlinks gets upgrade hint.
         self.assertEqual(self.run_jstack("update", "--project", str(self.repo)).returncode, 0)
         doc_out = self.run_jstack("doctor", "--project", str(self.repo)).stdout
-        self.assertIn("软链 58 个", doc_out)
+        self.assertIn(f"软链 {len(_expected_skill_names()) + 1} 个", doc_out)  # Skills and docs link.
 
         shutil.rmtree(self.repo / ".agents")
         lock_p = self.repo / ".claude/jstack.lock.json"

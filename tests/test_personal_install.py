@@ -407,13 +407,19 @@ class PersonalInstallV6Tests(unittest.TestCase):
             self.assertIn("\nmode: subagent\n", atxt)
             self.assertNotIn("\nmodel:", atxt)
 
-        # Agents layout checks: all 57 skills symlinked flat under ~/.agents/skills/<name>, backing store in ~/.agents/jstack/.
+        # Agents layout checks: skills symlinked flat under ~/.agents/skills/<name>, backing store in ~/.agents/jstack/.
         ag_home = Path(self.env["AGENTS_HOME"])
         self.assertTrue((ag_home / "jstack/route/here.md").is_file())
         self.assertTrue((ag_home / "skills/route").is_symlink())
         self.assertTrue((ag_home / "skills/poteto-mode").is_symlink())
         self.assertTrue((ag_home / "skills/grilling").is_symlink())
-        self.assertEqual(len([p for p in (ag_home / "skills").iterdir() if p.is_symlink() and (p / "SKILL.md").is_file()]), 57)
+        expected_links = {"route"} | {
+            skill.parent.name
+            for source in ("pstack", "matt")
+            for skill in (REPO / "upstream" / source / "skills").rglob("SKILL.md")
+        }
+        actual_links = {p.name for p in (ag_home / "skills").iterdir() if p.is_symlink() and (p / "SKILL.md").is_file()}
+        self.assertEqual(actual_links, expected_links)
 
         # Generic self-contained portability: copy <dest>/route to a brand-new folder and run doctor there.
         relocated = self.iso.base / "moved-generic"
@@ -1474,7 +1480,7 @@ sys.exit(2)
         self.assertFalse((ag_home / "skills/route").exists())
         self.assertTrue(user_sk.is_file())
 
-        # 5. Clean-repo uninstall without dist/ after ~/.agents/jstack was deleted still removes all 57 orphan ../jstack/... symlinks.
+        # 5. Clean-repo uninstall without dist/ after ~/.agents/jstack was deleted still removes the orphan ../jstack/... symlinks.
         no_dist_ws = self.iso.base / "no-dist-ws"
         make_mini_workspace(no_dist_ws, include_scripts=True, include_dist=False)
         self.assertEqual(run_cmd([str(mini_jstack), "install", "--harness", "agents"], env=self.env).returncode, 0)

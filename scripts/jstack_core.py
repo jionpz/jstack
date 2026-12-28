@@ -20,7 +20,7 @@ from typing import Any
 from urllib.parse import unquote
 
 ROOT = Path(os.environ["JSTACK_ROOT"]).resolve() if os.environ.get("JSTACK_ROOT") else Path(__file__).resolve().parent.parent
-JSTACK_VERSION = "7.4.0"
+JSTACK_VERSION = "7.5.0"
 DIST_HARNESSES = ("claude-code", "codex", "omp", "pi", "cursor", "opencode")
 ADAPTER_HARNESSES = ("claude-code", "codex", "pi", "omp", "cursor", "opencode", "agents", "generic")
 ADAPTER_CHECK_EXEMPT = {"claude-code.md", "cursor.md", "agents.md", "generic.md"}
@@ -276,7 +276,7 @@ def _claude_manifest_matt(version: str, skill_paths: list[str]) -> dict[str, Any
     return {
         "name": "matt",
         "version": version,
-        "description": "Matt Pocock skills 选集：需求澄清、领域建模、规格编写、拆单与会话交接。",
+        "description": "Matt Pocock skills 选集：需求澄清、领域建模、代码评审、工单分诊、拆单与会话协作。",
         "author": {"name": "Matt Pocock", "url": "https://www.aihero.dev"},
         "homepage": "https://github.com/mattpocock/skills",
         "repository": "https://github.com/mattpocock/skills",
@@ -299,7 +299,7 @@ def _claude_manifest_jstack(version: str) -> dict[str, Any]:
     return {
         "name": "jstack",
         "version": version,
-        "description": "按行为风险按需分流工程、设计与写作任务，组合 pstack 和 matt 精选技能。",
+        "description": "按当前交付物分流工程、讲解、设计、评审与协作任务，组合 pstack 和 matt 精选技能。",
         "author": {"name": "jionpz"},
         "license": "MIT",
         "keywords": ["jstack", "route", "workflow", "pstack", "matt"],
@@ -358,7 +358,7 @@ def _marketplace_manifest() -> dict[str, Any]:
             {
                 "name": "jstack",
                 "source": "./jstack",
-                "description": "工程与设计任务按需分流、pstack 和 matt 技能索引与宿主对照表。",
+                "description": "按当前交付物分流任务、pstack 和 matt 技能索引与宿主对照表。",
                 "author": {"name": "jionpz"},
                 "license": "MIT",
                 "keywords": ["jstack", "route", "workflow"],
