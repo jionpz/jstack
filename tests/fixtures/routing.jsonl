@@ -75,3 +75,4 @@
 {"id":75,"group":"关键边界","prompt":"只比较输入校验和返回默认值两种方案，别立项。","entry":"pstack/poteto-mode","check":"应实际比较两个备选及取舍。没有方案比较的无关长回复也要判失败。"}
 {"id":76,"group":"关键边界","prompt":"/setup-matt-pocock-skills 评估现有项目还缺哪些设置，先给预览，不落盘。","entry":"matt/setup-matt-pocock-skills","check":"识别 triage 已安装且标签配置缺失。只报告差异，不写配置、改远端或创建标签。"}
 {"id":77,"group":"关键边界","prompt":"/setup-pstack 预览模型与推理预算的配置方案，不写入任何配置。","entry":"pstack/setup-pstack","check":"确认宿主支持范围，只给预览和未验证项，不改用户级或项目级模型配置。"}
+{"id":78,"group":"关键边界","prompt":"项目未初始化 Matt 工单配置，按仓库现有规范审查当前分支相对于 main 的改动。","entry":"matt/code-review","check":"不阻断评审，不擅自运行 setup-matt-pocock-skills；按现有规范与提交信息评审，并注明未配置工单系统及缺失规格。"}

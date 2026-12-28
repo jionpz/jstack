@@ -110,7 +110,7 @@ USAGE = """用法：
   - 将 pstack、matt 与 route 写入仓库 .claude/（单份普通文件共享，裸名技能）；可用 --harnesses 按需裁剪（可选：claude-code,codex,cursor,omp,opencode,pi 或 all）。
   - 启用任一非 claude-code 宿主时，同步在 .agents/skills/<name> 与 .agents/docs 建立指向 .claude/ 的相对软链，供 Codex、Pi、OMP、OpenCode、Cursor、Antigravity 等自动发现。
   - 启用对应宿主时分别维护 .claude/agents/、.claude/docs/agents/（Codex）、.cursor/agents/、.omp/agents/、.opencode/agents/、.pi/agents/、.pi/settings.json 与 AGENTS.md 受管块。
-  - 不改变程序行为的低风险轻任务直接完成；工程、设计与专项任务按需经 route 选路。说“这次不用 jstack”可跳过当前任务。
+  - 单纯定位、短译、改错字等低风险轻任务直接完成；代码讲解、工程变更（含行为不变的重构与一行权限判断）、设计、评审与协作任务经 route 选路。说“这次不用 jstack”可跳过当前任务。
   - 不登记到 ~/.config/jstack/config.json；--project 不能与 --harness 或 --dest 同时使用。
 """
 
@@ -1661,7 +1661,7 @@ def cmd_install(
         if layout.needs_agents_md:
             commit_targets.append("AGENTS.md")
         print("提示：")
-        print("  不改变程序行为的轻任务可直接完成；工程、设计与专项任务按需经 route 分流。说“这次不用 jstack”可跳过当前任务。")
+        print("  单纯定位、短译、改错字等低风险轻任务可直接完成；代码讲解、工程变更、设计、评审与协作任务按需经 route 选路。说“这次不用 jstack”可跳过当前任务。")
         print(f"  1. 用 git 提交 {'、'.join(commit_targets)}。")
         print("  2. 成员在 Claude Code 中首次打开项目时，信任对话框默认选中 No, exit，需选 Yes, I trust this folder；Pi 首次打开也需确认信任。")
         return 0

@@ -58,7 +58,7 @@ description: jstack 的任务分流与技能索引。用于代码理解、工程
 | 显式。整理外部反馈、查询待处理队列或对指定工单分诊 | `<matt>/skills/engineering/triage/SKILL.md` |
 | 显式。将已讨论的决定整理为规格并发布到指定跟踪系统 | `<matt>/skills/engineering/to-spec/SKILL.md` |
 | 显式。将对话、计划或规格拆成带依赖的工单并写入已配置的系统 | `<matt>/skills/engineering/to-tickets/SKILL.md` |
-| 独立评审分支、PR 或工作区改动，核对团队规范及已有需求，缺规格时说明 | `<matt>/skills/engineering/code-review/SKILL.md` |
+| 独立评审分支、PR 或工作区改动，核对团队规范及已有需求，缺工单配置或规格时说明并按现有材料评审 | `<matt>/skills/engineering/code-review/SKILL.md` |
 | 显式。为另一会话或协作者写临时交接材料 | `<matt>/skills/productivity/handoff/SKILL.md` |
 | 编写或精简 AGENTS.md、CLAUDE.md 和代理阅读的指引 | `<matt>/skills/productivity/writing-for-agents/SKILL.md` |
 | 显式。复盘会话，提出导航、工具或自动检查方面的改进建议 | `<matt>/skills/engineering/retro/SKILL.md` |

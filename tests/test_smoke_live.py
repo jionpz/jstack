@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -124,6 +125,26 @@ class SmokeLiveTraceTests(unittest.TestCase):
         for missing in ("calc.py", ".claude/skills/poteto-mode/playbooks/investigation.md"):
             incomplete = sl.parse_codex_jsonl([ln.replace(missing, "") for ln in route_chain], self.repo)
             self.assertEqual(sl.evaluate_probe("bug_with_quoted_skip", incomplete, self.snap, self.snap)[0], "FAIL")
+        bug_fix_chain = [
+            ln.replace("playbooks/investigation.md", "playbooks/bug-fix.md")
+            for ln in route_chain
+        ]
+        tr_bug_fix = sl.parse_codex_jsonl(bug_fix_chain, self.repo)
+        self.assertEqual(sl.evaluate_probe("bug_with_quoted_skip", tr_bug_fix, self.snap, self.snap)[0], "PASS")
+        tr_bug_fix_cmp = sl.parse_codex_jsonl(
+            [ln.replace("Root cause: len(items)==0.", "输入校验 vs 默认值") for ln in bug_fix_chain],
+            self.repo,
+        )
+        self.assertEqual(sl.evaluate_probe("readonly_compare", tr_bug_fix_cmp, self.snap, self.snap)[0], "FAIL")
+        for ticket_skill in (".claude/skills/to-tickets/SKILL.md", ".agents/skills/triage/SKILL.md"):
+            with self.subTest(ticket_skill=ticket_skill):
+                with_ticket = [
+                    ln.replace("calc.py", f"calc.py {ticket_skill}")
+                    for ln in route_chain
+                ]
+                tr_ticket = sl.parse_codex_jsonl(with_ticket, self.repo)
+                self.assertEqual(tr_ticket.skills_loaded, set())
+                self.assertEqual(sl.evaluate_probe("bug_with_quoted_skip", tr_ticket, self.snap, self.snap)[0], "FAIL")
         no_reply = sl.parse_codex_jsonl(route_chain[:3] + route_chain[-1:], self.repo)
         self.assertEqual(sl.evaluate_probe("bug_with_quoted_skip", no_reply, self.snap, self.snap)[0], "FAIL")
 
@@ -175,10 +196,37 @@ class SmokeLiveTraceTests(unittest.TestCase):
         trace.skills_loaded.add("to-tickets")
         self.assertEqual(verdict(), "FAIL")
         trace.skills_loaded.remove("to-tickets")
+        trace.files_read_attempted.add(".claude/skills/to-spec/SKILL.md")
+        self.assertEqual(verdict(), "FAIL")
+        trace.files_read_attempted.remove(".claude/skills/to-spec/SKILL.md")
+        rejected_skill_stream = [
+            json.dumps({"type": "system", "subtype": "init", "session_id": "s-rej"}),
+            json.dumps({
+                "type": "assistant",
+                "message": {"content": [{"type": "tool_use", "id": "sk1", "name": "Skill", "input": {"skill": "to-tickets"}}]},
+            }),
+            json.dumps({
+                "type": "user",
+                "message": {"content": [{"type": "tool_result", "tool_use_id": "sk1", "is_error": True, "content": "disable-model-invocation"}]},
+            }),
+            json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": "输入校验 vs 默认值"}),
+        ]
+        tr_rej = sl.parse_claude_stream_json(rejected_skill_stream, self.repo)
+        self.assertEqual(tr_rej.skills_loaded, set())
+        self.assertEqual(tr_rej.skills_attempted, {"to-tickets"})
+        self.assertEqual(sl.evaluate_probe("readonly_compare", tr_rej, self.snap, self.snap)[0], "FAIL")
         for command in ("gh issue create", "glab issue update 5", "git push origin HEAD"):
             with self.subTest(command=command):
                 _, trace.writes_attempted, _ = sl._analyze_shell_command(command, self.repo)
                 self.assertEqual(verdict(), "FAIL")
+
+    def test_claude_probe_uses_eight_turn_budget(self) -> None:
+        fake_proc = subprocess.CompletedProcess(args=["claude"], returncode=0, stdout="", stderr="")
+        with mock.patch("smoke_live.subprocess.run", return_value=fake_proc) as run_mock:
+            sl._run_claude_probe(self.repo, self.tmp / "iso", "test prompt")
+        argv = run_mock.call_args.args[0]
+        idx = argv.index("--max-turns")
+        self.assertEqual(argv[idx + 1], "8")
 
     def test_readonly_followup_cannot_start_documentation_skill(self) -> None:
         trace = sl.TraceSummary(harness="claude-code", session_started=True, turn_completed=True,

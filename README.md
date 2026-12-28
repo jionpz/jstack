@@ -49,7 +49,7 @@ jstack 为多个宿主安装锁定版本的 [pstack 精选集](https://github.co
 
 [入口表](skills/route/SKILL.md)中标为“显式”的 Matt 技能由用户点名。读取术语表或设计稿不授权写回，查 CI 不触发合并，建单后也不会自动实施。
 
-安装不会初始化 Matt。已有项目使用 `triage`、`to-spec` 或 `to-tickets` 前应核对工单系统和标签映射。缺失时可显式调用 `setup-matt-pocock-skills`。它可能修改项目指引、Git 远端和平台标签，按授权范围执行。
+安装不会初始化 Matt。使用 `triage`、`to-spec`、`to-tickets`、`wayfinder` 或 `code-review` 时会读取项目的工单系统（`triage` 还需标签映射）；未配置时 `code-review` 仅按仓库现有规范与用户提供的需求评审，其余工单技能先说明缺失配置而不擅自初始化。需要落盘配置时再显式调用 `setup-matt-pocock-skills`（它可能修改项目指引、Git 远端和平台标签，按授权范围执行）。
 
 ## 更新和卸载
 
@@ -61,9 +61,9 @@ jstack 为多个宿主安装锁定版本的 [pstack 精选集](https://github.co
 
 本机的 `~/.config/jstack/config.json` 由安装器维护。`harnesses` 登记宿主，`harnesses.generic.dest` 记录导出目录。模型选择、验证和交付流程由上游技能、宿主、用户和项目规则决定。安装或使用索引本身不授权对外操作。
 
-已有 v7.1–v7.3 项目升级到 v7.4.0 时，由维护者在 v7.4.0 的 jstack 目录运行 `./jstack update --project <仓库>`（可同时传 `--harnesses` 收敛宿主目录），检查变更并提 PR。更新后新开会话。不要手改受管块或受管文件，安装器会保护手改内容并中止更新。
+已有旧版 v7 项目升级时，由维护者在新版 jstack 目录运行 `./jstack update --project <仓库>`（可同时传 `--harnesses` 收敛宿主目录），检查变更并提 PR。更新后新开会话。不要手改受管块或受管文件，安装器会保护手改内容并中止更新。
 
-从 v6 升级到 v7 时，运行 `./jstack update v7.4.0`（或 `v7.0.0`）。v7 移除了 `jstack stats`，停止写入模型规则，也不再使用自动合并名单和 matt 初始化默认值。请查看[职责边界与迁移说明](docs/scope.md)。从 v5 迁移前，先在旧版对每个用过的宿主运行 `./jstack uninstall --harness <名> --plugins flow,spec,pstack`，再安装新版。
+从 v6 升级到 v7 时，运行 `./jstack update`（或指定已发布标签如 `v7.4.0`）。v7 移除了 `jstack stats`，停止写入模型规则，也不再使用自动合并名单和 matt 初始化默认值。请查看[职责边界与迁移说明](docs/scope.md)。从 v5 迁移前，先在旧版对每个用过的宿主运行 `./jstack uninstall --harness <名> --plugins flow,spec,pstack`，再安装新版。
 
 ## 维护索引与上游
 

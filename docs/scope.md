@@ -36,6 +36,11 @@
 
 只在任务范围内更新权威资料，例如财务口径及例外、难以逆转且需要背景才能理解的架构取舍、UI 交互理由和公共契约。计划、原型和交接按用途保留。使用 Matt 澄清需求后，对话本身即可交给 pstack，无需补写规格、工单或实施说明。
 
+## v7.5.0 工程主线与 Matt 协作选集扩展
+
+1. **选集扩展至 62 个技能与显式入口约束**：在锁定上游版本（pstack `0.15.51`、matt `1.3.2`）不变的前提下，通过 `./jstack upgrade` 增补 pstack `teach` 与 Matt `code-review`、`triage`、`writing-for-agents`、`retro`（共 47 个 pstack + 14 个 Matt + `route`）；8 个带 `disable-model-invocation: true` 的 Matt 技能标为“显式”，仅由用户点名触发。
+2. **按当前交付物单入口选路与离线场景矩阵**：日常工程调查、实施和验证统一走 pstack，领域术语、多轮需求澄清与工单协作按需衔接 Matt，默认不补写 Spec、不建单、不叠加独立复核；新增 `tests/fixtures/routing.jsonl` 与 `tests/test_routing.py` 离线校验全部 `workflow` 入口覆盖及显式调用约束。
+
 ## v7.4.0 个人与项目级 `.agents` 技能软链
 
 1. **个人级 `--harness agents`**：在 `AGENTS_HOME`（默认 `~/.agents`）下集中存放受管实体 `jstack/{pstack,matt,route}` 与 `.receipts/`，并在 `~/.agents/skills/<名>` 下平铺软链选集中的全部技能（未占用 `~/.agents/docs` 时同步建立词法相对路径桥接），供 Antigravity、Amp、Codex、Pi、OMP、OpenCode 2 等扫描 `~/.agents/skills/` 的宿主共享读取，保护用户自有技能并在 `doctor` 中提示与个人 `codex` 插件的重叠。

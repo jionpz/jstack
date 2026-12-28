@@ -17,7 +17,8 @@ class RoutingTests(unittest.TestCase):
     def test_matrix_covers_workflow_and_respects_matt_invocation_policy(self) -> None:
         entries = set()
         explicit = set()
-        for when, source, path in core.workflow_entries(core.load_jstack_json(REPO)):
+        cfg = core.load_jstack_json(REPO)
+        for when, source, path in core.workflow_entries(cfg):
             skill = REPO / "upstream" / source / path
             entry = f"{source}/{skill.parent.name}"
             entries.add(entry)
@@ -50,3 +51,9 @@ class RoutingTests(unittest.TestCase):
                         self.assertIn("/" + entry.split("/")[1], prompt.split())
                     covered.add(entry)
         self.assertSetEqual(covered, entries)
+        picked_matt = {
+            f"matt/{Path(pick).name}"
+            for pick in core.parse_source_picks(cfg, "matt")
+            if pick.startswith("skills/")
+        }
+        self.assertSetEqual({e for e in entries if e.startswith("matt/")}, picked_matt)
