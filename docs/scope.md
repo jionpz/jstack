@@ -23,7 +23,7 @@
 | 环节 | jstack 的工作 | 决策归属 |
 |---|---|---|
 | 分发 | 锁定版本和选集，构建、个人安装或项目级安装（`--project [--harnesses ...]`）、诊断、更新、回滚、卸载 | 上游维护技能正文，用户选择宿主，团队选择提交到项目仓的宿主集合 |
-| 入口 | 项目入口先按行为风险初步分流：不改变程序行为的轻任务直接处理，工程、设计与专项任务读 route 选一个上游入口 | 用户选择任务，技能选择剧本、步骤和完成条件 |
+| 入口 | 项目入口区分轻任务、日常项目执行与专项方法：轻任务直接处理；日常查询、排障、工程变更与既定分工的受派任务按项目约定执行并验证；独立专项交付物与显式重型模式经 route 选一个上游入口 | 用户选择交付物与是否启用重型编排，项目定日常开发与交付门禁，所选技能提供对应方法 |
 | 模型 | 适配宿主支持的参数和代理文件头 | [setup-pstack](../upstream/pstack/skills/setup-pstack/SKILL.md)、用户和宿主决定模型与预算。面板人数随上游设置变化 |
 | 项目初始化 | 提供 [matt setup](../upstream/matt/skills/engineering/setup-matt-pocock-skills/SKILL.md) 入口 | matt 按项目现状和用户选择配置任务系统、术语和文档位置 |
 | 验证与交付 | 提供相关技能入口，不增加评审轮次或 PR 字段 | 上游提供方法，项目和 CI 定门禁，用户与宿主决定权限 |
@@ -36,7 +36,12 @@
 
 只在任务范围内更新权威资料，例如财务口径及例外、难以逆转且需要背景才能理解的架构取舍、UI 交互理由和公共契约。计划、原型和交接按用途保留。使用 Matt 澄清需求后，对话本身即可交给 pstack，无需补写规格、工单或实施说明。
 
-## v7.5.0 工程主线与 Matt 协作选集扩展
+## v7.6.0 日常工程按项目执行与专项方法按需选路
+
+1. **区分“启动重型工作模式”与“定位专项方法”**：日常查询、代码走读、排障、工程修改（含重构与一行权限判断，保留真实行为验证要求）、PR 操作及父代理已定分工的受派任务默认按业务项目约定执行（`project`），不再强制进入 `poteto-mode` 或强制委派子代理；`poteto-mode` 与 `setup-pstack`（连同 8 个带 `disable-model-invocation: true` 的 Matt 技能，共 10 个）标为“显式”入口，19 个专项方法仅在用户单独索要对应交付物时经 `route` 选入，实施中的内部步骤不触发查表。
+2. **方法与操作授权分离及安装加固**：明确仓库分支/提交/PR 规则和当轮授权优先于上游剧本末尾交付步骤（派发子代理时通过 kickoff 传递操作边界）；清洗 Claude Code 代理头部残留的 Cursor 模型串，并在项目安装与 `doctor --project` 中增加 `git check-ignore` 可提交性门禁。
+
+## v7.5.0 工程主线与 Matt 协作选集扩展（历史说明）
 
 1. **选集扩展至 62 个技能与显式入口约束**：在锁定上游版本（pstack `0.15.51`、matt `1.3.2`）不变的前提下，通过 `./jstack upgrade` 增补 pstack `teach` 与 Matt `code-review`、`triage`、`writing-for-agents`、`retro`（共 47 个 pstack + 14 个 Matt + `route`）；8 个带 `disable-model-invocation: true` 的 Matt 技能标为“显式”，仅由用户点名触发。
 2. **按当前交付物单入口选路与离线场景矩阵**：日常工程调查、实施和验证统一走 pstack，领域术语、多轮需求澄清与工单协作按需衔接 Matt，默认不补写 Spec、不建单、不叠加独立复核；新增 `tests/fixtures/routing.jsonl` 与 `tests/test_routing.py` 离线校验全部 `workflow` 入口覆盖及显式调用约束。
@@ -88,4 +93,4 @@ cat "$dest/export/route/SKILL.md"
 )
 ```
 
-`here.md` 应只有宿主、对照表和两个路径。修 bug 的入口应为 `poteto-mode/SKILL.md`。如果需要核对安装和迁移的实测范围，见[宿主说明](harness.md)。
+追溯设计动机的入口应为 `why/SKILL.md`，`poteto-mode/SKILL.md` 标为显式入口。如果需要核对安装和迁移的实测范围，见[宿主说明](harness.md)。

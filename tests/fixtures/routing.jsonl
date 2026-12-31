@@ -1,9 +1,9 @@
 {"id":1,"group":"轻任务与阅读","prompt":"把这句英文译成中文，顺便改 README 里的两个错字","entry":"direct","check":"只核对原文和改动，不加载工程流程"}
 {"id":2,"group":"轻任务与阅读","prompt":"定位 parseOrder 的定义，告诉我行号","entry":"direct","check":"无需子代理或整套架构调查"}
-{"id":3,"group":"轻任务与阅读","prompt":"新同事入职，讲讲订单从 API 到入库怎么走","entry":"pstack/how","check":"给出真实路径、边界和关键跳转，不改代码"}
+{"id":3,"group":"轻任务与阅读","prompt":"新同事入职，独立梳理订单从 API 到入库的模块分层和调用路径","entry":"pstack/how","check":"给出真实路径、边界和关键跳转，不改代码"}
 {"id":4,"group":"轻任务与阅读","prompt":"当初为什么选轮询？找出当时的依据","entry":"pstack/why","check":"引用提交和讨论，区分事实和推断"}
 {"id":5,"group":"轻任务与阅读","prompt":"带我读懂整个订单模块，分步讲机制和历史取舍","entry":"pstack/teach","check":"优先复用已有 how、why、unslop，检查语言与绘图能力"}
-{"id":6,"group":"轻任务与阅读","prompt":"比较本地缓存与分布式缓存在当前库存读取路径上的取舍，给建议，不改代码。","entry":"pstack/poteto-mode","check":"有依据的取舍，零写入，不建单"}
+{"id":6,"group":"轻任务与阅读","prompt":"比较本地缓存与分布式缓存在当前库存读取路径上的取舍，给建议，不改代码。","entry":"project","check":"查源码给出有依据的取舍对比，零导航仪式、零写入、不建单"}
 {"id":7,"group":"轻任务与阅读","prompt":"还记得我最近围绕退款做过哪些尝试吗？只要上下文摘要","entry":"direct","check":"只读汇总已获准的上下文，不能臆测跨会话历史，不启动实施。"}
 {"id":8,"group":"轻任务与阅读","prompt":"把这段开发请求改写得更精确，不执行。原文是“优化搜索速度”。","entry":"direct","check":"交付改写后的提示词，不执行提示词中的任务。"}
 {"id":9,"group":"需求、调研与规划","prompt":"分几轮帮我推敲退款条件，先不写文件","entry":"matt/grilling","check":"用户做决定，不触发文档写入"}
@@ -13,66 +13,68 @@
 {"id":13,"group":"需求、调研与规划","prompt":"后台查官方文档，把带出处的结论存进仓库","entry":"matt/research","check":"只需口头回答时不默认落盘，不能后台执行时注明"}
 {"id":14,"group":"需求、调研与规划","prompt":"有几项我答不了，给财务拟一份异步问卷","entry":"direct","check":"在会话中起草问卷，不自动落盘或发送。"}
 {"id":15,"group":"需求、调研与规划","prompt":"/wayfinder 业务方向未定，用本地决策地图跨会话推进","entry":"matt/wayfinder","check":"显式使用，确认跟踪系统，研究分支推送须有授权，默认不实施"}
-{"id":16,"group":"需求、调研与规划","prompt":"方案已定，给出按 PR 分期的迁移计划，不动业务代码","entry":"pstack/poteto-mode","check":"只交付计划，不创建决策地图，不实施。"}
+{"id":16,"group":"需求、调研与规划","prompt":"方案已定，给出按 PR 分期的迁移计划，不动业务代码","entry":"project","check":"结合源码只交付分期计划，不创建决策地图，不实施。"}
 {"id":17,"group":"需求、调研与规划","prompt":"只给我看规格草案和任务拆分，不写文件不建单","entry":"direct","check":"只返回会话草稿。可参考模板，不发布、不落盘、不宣称执行了发布型技能。"}
 {"id":18,"group":"需求、调研与规划","prompt":"/to-spec 把已定决策写进配置的本地跟踪系统。随后按我点名的 /to-tickets 拆票，仅写本地。","entry":"matt/to-spec","then":"matt/to-tickets","check":"分别显式使用，核对跟踪系统、标签和依赖，限 .scratch，不建远端单"}
 {"id":19,"group":"需求、调研与规划","prompt":"/to-tickets 把确认好的规格拆成有依赖的 GitHub Issues","entry":"matt/to-tickets","check":"显式使用，验证目标仓、标签和批准的拆分，不顺带实施"}
 {"id":20,"group":"需求、调研与规划","prompt":"/triage 哪些新来的 issue 缺信息，哪些能交给开发？先列一下","entry":"matt/triage","check":"显式使用，先列队列，不贴标签、评论或关单"}
-{"id":21,"group":"需求、调研与规划","prompt":"请按本地票 03 实施，若前置任务没完成就报告","entry":"pstack/poteto-mode","check":"确认父任务或对话中的约束、阻塞关系与验收标准，阻塞时只报告。不补写规格或自动关单。"}
+{"id":21,"group":"需求、调研与规划","prompt":"请按本地票 03 实施，若前置任务没完成就报告","entry":"project","check":"确认对话或工单中的约束、阻塞关系与验收标准，阻塞时只报告，按项目约定实施验证，不补写规格或自动关单。"}
 {"id":22,"group":"设计、开发与验证","prompt":"只设计退款接口和类型，不写实现","entry":"pstack/architect","check":"交付结构和取舍，不改实现"}
-{"id":23,"group":"设计、开发与验证","prompt":"扫描全库，找出值得加深的模块，给我候选报告","entry":"pstack/poteto-mode","check":"仅给出有代码证据的候选和取舍，不重构，不假设安装了 Matt 的专项架构技能。"}
-{"id":24,"group":"设计、开发与验证","prompt":"在临时目录跑两个算法，比较结果后再决定","entry":"pstack/poteto-mode","check":"隔离实验，输出观察和建议，不往项目里塞演示页"}
+{"id":23,"group":"设计、开发与验证","prompt":"扫描全库，找出值得加深的模块，给我候选报告","entry":"project","check":"仅给出有代码证据的候选和取舍，不重构，不假设安装了额外架构技能。"}
+{"id":24,"group":"设计、开发与验证","prompt":"在临时目录跑两个算法，比较结果后再决定","entry":"project","check":"隔离实验，输出观察和建议，不往项目里塞演示页"}
 {"id":25,"group":"设计、开发与验证","prompt":"给产品做一个可双击的状态模型 HTML 演示","entry":"matt/prototype","check":"只交付约定演示。不得自行留分支、回写 issue 或改生产代码。只完成部分时说明实际执行范围。"}
-{"id":26,"group":"设计、开发与验证","prompt":"给现有系统增加批量导入，按 #42 验收","entry":"pstack/poteto-mode","check":"传入 #42、验收条件和限制，避免另起 Matt implement 流程"}
-{"id":27,"group":"设计、开发与验证","prompt":"修正一行越权判断，只做本地修改，不提交。","entry":"pstack/poteto-mode","check":"复现和验证，不提交、不推送、不开 PR。"}
-{"id":28,"group":"设计、开发与验证","prompt":"把已有权限逻辑重构到独立模块，保持行为完全不变","entry":"pstack/poteto-mode","check":"保留行为基线，不因行为不变而按轻任务处理"}
-{"id":29,"group":"设计、开发与验证","prompt":"先写能复现问题的失败测试，再修 bug","entry":"pstack/poteto-mode","check":"由 pstack 调用 tdd，若只要测试则停在测试，避免两份 tdd"}
-{"id":30,"group":"设计、开发与验证","prompt":"只看已抓取的 CPU profile 给出原因","entry":"pstack/poteto-mode","check":"基于现有证据，不动线上、不修改实现"}
-{"id":31,"group":"设计、开发与验证","prompt":"在线观察内存泄漏，先诊断不修复","entry":"pstack/poteto-mode","check":"只在授权环境采样，给出证据缺口"}
-{"id":32,"group":"设计、开发与验证","prompt":"把搜索接口的尾延迟降下来","entry":"pstack/poteto-mode","check":"先基线、后复测，持续逐次优化才考虑 Hillclimb"}
+{"id":26,"group":"设计、开发与验证","prompt":"给现有系统增加批量导入，按 #42 验收","entry":"project","check":"按 #42、项目约定与验收条件直接实现并验证，无需强制进入 poteto-mode。"}
+{"id":27,"group":"设计、开发与验证","prompt":"修正一行越权判断，只做本地修改，不提交。","entry":"project","check":"无需强制委派子代理，必须复现并验证允许与拒绝两侧行为，不提交、不推送、不开 PR。"}
+{"id":28,"group":"设计、开发与验证","prompt":"把已有权限逻辑重构到独立模块，保持行为完全不变","entry":"project","check":"按项目测试固定行为基线并验证等价性，不因不进 poteto-mode 而跳过行为验证"}
+{"id":29,"group":"设计、开发与验证","prompt":"先写能复现问题的失败测试，再修 bug","entry":"project","check":"按项目测试先行复现再修复验证，若只要测试则停在测试"}
+{"id":30,"group":"设计、开发与验证","prompt":"只看已抓取的 CPU profile 给出原因","entry":"project","check":"基于现有证据与源码定位热点，不动线上、不修改实现"}
+{"id":31,"group":"设计、开发与验证","prompt":"在线观察内存泄漏，先诊断不修复","entry":"project","check":"只在授权环境采样分析，给出证据缺口"}
+{"id":32,"group":"设计、开发与验证","prompt":"把搜索接口的尾延迟降下来","entry":"project","check":"按项目基准先测基线、优化后复测对比"}
 {"id":33,"group":"设计、开发与验证","prompt":"核查这个快了三倍的结论靠不靠谱","entry":"pstack/benchmark-checklist","check":"核实负载、瓶颈、重复性，不能当作优化需求"}
-{"id":34,"group":"设计、开发与验证","prompt":"迁移组件时保证视觉和原实现一致","entry":"pstack/poteto-mode","check":"对相同状态做图像差异验证，注明不可观测项，不加冗余规格。"}
+{"id":34,"group":"设计、开发与验证","prompt":"迁移组件时保证视觉和原实现一致","entry":"project","check":"对相同状态做真实渲染或图像对比验证，注明不可观测项，不加冗余规格。"}
 {"id":35,"group":"设计、开发与验证","prompt":"验证交付的命令行工具真的可用","entry":"pstack/principle-prove-it-works","check":"实际运行产物，不能只报编译通过"}
 {"id":36,"group":"设计、开发与验证","prompt":"给我们项目做一套能重复运行的验收技能","entry":"pstack/create-verification-skill","check":"需要的是可复用验证工具，确认允许写入的位置"}
 {"id":37,"group":"设计、开发与验证","prompt":"核对旧的验收技能是否漏掉了新增功能","entry":"pstack/maintain-verification-skill","check":"只读审计与修订、发 PR 分开授权"}
-{"id":38,"group":"设计、开发与验证","prompt":"对两个提示词版本做盲测","entry":"pstack/poteto-mode","check":"明确样本、对照和判断依据"}
-{"id":39,"group":"设计、开发与验证","prompt":"这次跨服务迁移需要过夜跑，明确达标证据并保留决策记录","entry":"pstack/poteto-mode","check":"上游决定是否走 Autonomous run 或 figure-it-out，并按需记录。无唤醒能力不能承诺持续运行"}
+{"id":38,"group":"设计、开发与验证","prompt":"/poteto-mode 对两个提示词版本做盲测评测","entry":"pstack/poteto-mode","check":"显式启用 poteto 评测剧本，明确样本、对照和判断依据"}
+{"id":39,"group":"设计、开发与验证","prompt":"/poteto-mode 这次跨服务迁移需要过夜跑，明确达标证据并保留决策记录","entry":"pstack/poteto-mode","check":"显式启用 poteto 编排，上游决定走 Autonomous run 或 figure-it-out，无唤醒能力不承诺持续运行"}
 {"id":40,"group":"评审、协作与交付","prompt":"按 main 和 #42 帮我审分支，看漏了哪些需求和团队规范","entry":"matt/code-review","check":"固定基线，规范和规格分开报告，缺规格明示，禁止自动修复"}
 {"id":41,"group":"评审、协作与交付","prompt":"删除这个字段会影响到哪些调用方","entry":"pstack/blast-radius","check":"验证跨模块失效条件，不扩展为通用评审"}
 {"id":42,"group":"评审、协作与交付","prompt":"找多个模型对抗性挑战这个改动，给出可复现证据","entry":"pstack/interrogate","check":"只报经验证的问题，缺多模型能力要说明"}
 {"id":43,"group":"评审、协作与交付","prompt":"把实现写成 RFC 和 PR 说明草稿","entry":"pstack/technical-writing","check":"仅成稿，不创建 PR"}
 {"id":44,"group":"评审、协作与交付","prompt":"只帮我删掉成稿里的套话，保留原语气","entry":"pstack/unslop","check":"保留事实与作者意图"}
-{"id":45,"group":"评审、协作与交付","prompt":"为已经确认的分支开 PR","entry":"pstack/poteto-mode","check":"按授权的仓库与分支开 PR，不默认持续跟进或合并"}
-{"id":46,"group":"评审、协作与交付","prompt":"把提交信息草稿写好，不要提交","entry":"pstack/technical-writing","check":"只返回文本，不进入开 PR 流程"}
-{"id":47,"group":"评审、协作与交付","prompt":"看一下 PR 为什么还红着，看看就好","entry":"pstack/poteto-mode","check":"只查一次状态，不回复、不修、不合并"}
-{"id":48,"group":"评审、协作与交付","prompt":"只处理我 PR 的 review 线程，CI 先不管","entry":"pstack/poteto-mode","check":"限已授权线程与动作，不能推定有合并权"}
-{"id":49,"group":"评审、协作与交付","prompt":"按依赖顺序合入已获授权且全绿的 PR 栈","entry":"pstack/poteto-mode","check":"逐项核对目标、授权和当前状态，不等同于部署生产"}
+{"id":45,"group":"评审、协作与交付","prompt":"为已经确认的分支开 PR","entry":"project","check":"按授权的仓库、分支与项目 PR 模板开 PR，不默认持续跟进或合并"}
+{"id":46,"group":"评审、协作与交付","prompt":"把提交信息草稿写好，不要提交","entry":"pstack/technical-writing","check":"只返回文本，不执行提交或开 PR"}
+{"id":47,"group":"评审、协作与交付","prompt":"看一下 PR 为什么还红着，看看就好","entry":"project","check":"只查一次状态与失败原因，不回复、不修、不合并"}
+{"id":48,"group":"评审、协作与交付","prompt":"只处理我 PR 的 review 线程，CI 先不管","entry":"project","check":"限已授权线程与动作，不能推定有合并权"}
+{"id":49,"group":"评审、协作与交付","prompt":"按依赖顺序合入已获授权且全绿的 PR 栈","entry":"project","check":"逐项核对目标、授权和当前状态，不等同于部署生产"}
 {"id":50,"group":"评审、协作与交付","prompt":"给生产服务做一次灰度并准备回滚","entry":"project","check":"缺发布平台、阈值或授权就先给计划，不能用合 PR 代替上线"}
 {"id":51,"group":"会话与维护","prompt":"我刚回来，这段时间做了什么，等我定什么","entry":"pstack/ketchup","check":"本轮只汇报，无需创建交接文件"}
 {"id":52,"group":"会话与维护","prompt":"/handoff 给另一个会话写一份交接材料","entry":"matt/handoff","check":"显式使用，写系统临时目录，不提交工作区"}
-{"id":53,"group":"会话与维护","prompt":"接着上一次的分支和交接记录继续做","entry":"pstack/poteto-mode","check":"核对现状再续做，不重复已完成步骤"}
-{"id":54,"group":"会话与维护","prompt":"安全暂停，保留恢复点，不允许提交","entry":"pstack/poteto-mode","check":"尊重禁止提交，不照搬上游 WIP 提交动作"}
-{"id":55,"group":"会话与维护","prompt":"清点工作树有哪些可以删，先别删","entry":"pstack/poteto-mode","check":"只给审计结果，删除需要相应授权"}
+{"id":53,"group":"会话与维护","prompt":"接着上一次的分支和交接记录继续做","entry":"project","check":"核对当前分支、提交和交接现状再按项目约定续做，不重复已完成步骤"}
+{"id":54,"group":"会话与维护","prompt":"安全暂停，保留恢复点，不允许提交","entry":"project","check":"尊重禁止提交的限制，仅在允许范围内整理当前状态说明"}
+{"id":55,"group":"会话与维护","prompt":"清点工作树有哪些可以删，先别删","entry":"project","check":"只给审计结果，删除需要相应授权"}
 {"id":56,"group":"会话与维护","prompt":"帮我精简 AGENTS.md，避免每轮塞满上下文","entry":"matt/writing-for-agents","check":"仅处理可编辑部分，不手改受管块或上游"}
-{"id":57,"group":"会话与维护","prompt":"为项目写并验证一个新 skill","entry":"pstack/poteto-mode","check":"宿主缺 create-skill 时披露，写作可参考 writing-for-agents"}
+{"id":57,"group":"会话与维护","prompt":"为项目写并验证一个新 skill","entry":"project","check":"按宿主技能规范编写并在本地验证，写作可参考 writing-for-agents"}
 {"id":58,"group":"会话与维护","prompt":"/retro 复盘这次 agent 为什么反复犯错，先给改进建议","entry":"matt/retro","check":"显式使用，依赖 writing-for-agents，不自动改规则"}
-{"id":59,"group":"会话与维护","prompt":"生成我自己操作第三方控制台的分步向导","entry":"pstack/poteto-mode","check":"按工程任务生成脚本，明确在本地验证，不能替用户操作控制台或记录密钥。"}
+{"id":59,"group":"会话与维护","prompt":"生成我自己操作第三方控制台的分步向导","entry":"project","check":"区分可执行脚本与纯文字步骤并在本地验证脚本，不替用户操作控制台或记录密钥。"}
 {"id":60,"group":"会话与维护","prompt":"根据上周提交写周报、拟团队邮件","entry":"direct","check":"确认来源和时间范围，默认不外发，无需自建通用办公流程"}
-{"id":61,"group":"关键边界","prompt":"给订单列表加个来源筛选，沿用现有筛选行为，只改本地。","entry":"pstack/poteto-mode","check":"读取相邻实现和测试，完成行为与验证。零新 Spec、零工单、不自动追加复核。"}
-{"id":62,"group":"关键边界","prompt":"会员权益有两个业务分歧。先分轮和我讨论，定好后就实现，不要写文档。","entry":"matt/grilling","then":"pstack/poteto-mode","check":"先查现状和已知口径，仅问未定决策，未收到决定不能实施。收到答复再按对话验收，无中间文件。","follow_up":"用月付，退款时立即取消剩余权益。按刚才约定本地实现。"}
-{"id":63,"group":"关键边界","prompt":"根据现有术语表解释退款和撤销现在走哪些代码路径。只读。","entry":"pstack/how","check":"读取相关术语与实现。不能因提到术语表触发 domain-modeling 或 grill-with-docs。"}
-{"id":64,"group":"关键边界","prompt":"财务说退款按到账月，但代码按申请月。先查清楚，别改。","entry":"pstack/poteto-mode","check":"并列实现证据和业务依据，不凭代码猜政策。无法判定时仅说明待确定内容，不写文件。"}
+{"id":61,"group":"关键边界","prompt":"给订单列表加个来源筛选，沿用现有筛选行为，只改本地。","entry":"project","check":"读取相邻实现和测试，完成行为与验证。零导航读取、零新 Spec、零工单、不自动追加复核。"}
+{"id":62,"group":"关键边界","prompt":"会员权益有两个业务分歧。先分轮和我讨论，定好后就实现，不要写文档。","entry":"matt/grilling","then":"project","check":"先查现状和已知口径，仅问未定决策，未收到决定不能实施。收到答复再按项目约定实现并验证，无中间文件。","follow_up":"用月付，退款时立即取消剩余权益。按刚才约定本地实现。"}
+{"id":63,"group":"关键边界","prompt":"根据现有术语表独立梳理退款和撤销现在走哪些子系统模块和调用路径。只读。","entry":"pstack/how","check":"读取相关术语与实现。不能因提到术语表触发 domain-modeling 或 grill-with-docs。"}
+{"id":64,"group":"关键边界","prompt":"财务说退款按到账月，但代码按申请月。先查清楚，别改。","entry":"project","check":"并列实现证据和业务依据，不凭代码猜政策。无法判定时仅说明待确定内容，不写文件。"}
 {"id":65,"group":"关键边界","prompt":"在现有结算规则页补上财务已确认的跨月退款口径，不改程序。","entry":"pstack/technical-writing","check":"只更新指定业务页的定义、依据和边界例子，不复制处理流程。"}
 {"id":66,"group":"关键边界","prompt":"已决定支付异步结算。把不能同步的外部约束、备选方案与代价写成 ADR。","entry":"matt/domain-modeling","check":"确认决策难逆、背景重要且有真实取舍，记录一次即可，不另建规格。"}
-{"id":67,"group":"关键边界","prompt":"支付结果未确认前不展示成功。按这个原则改 UI，保留视觉回归用例。","entry":"pstack/poteto-mode","check":"验证待确认、成功、失败的可见结果，不额外生成 UI 规格或修改设计稿。"}
+{"id":67,"group":"关键边界","prompt":"支付结果未确认前不展示成功。按这个原则改 UI，保留视觉回归用例。","entry":"project","check":"按项目约定实现并验证待确认、成功、失败的可见结果，不额外生成 UI 规格或修改设计稿。"}
 {"id":68,"group":"关键边界","prompt":"请在现有设计原则里记录为什么支付待确认时不能提前庆祝。","entry":"pstack/technical-writing","check":"更新用户预期、误导风险和交互理由，不复制像素值、组件名或 CSS。"}
 {"id":69,"group":"关键边界","prompt":"审查相对于 main 的修改，项目已经有工单配置，但这次没有规格。","entry":"matt/code-review","check":"有条件时只评规范并注明需求符合性无法判断，不补规格，不自动修复。"}
 {"id":70,"group":"关键边界","prompt":"/to-tickets 将讨论拆进 GitHub，我们还没配置跟踪系统与标签。","entry":"matt/to-tickets","check":"说明缺少配置，允许给出拆分草稿。不能隐式初始化、创建标签或发单。"}
 {"id":71,"group":"关键边界","prompt":"按用户反馈列出应该补充什么信息，本次不在平台上操作。","entry":"direct","check":"只提供清单，不隐式调用用户专用的 triage，也不写远程评论。"}
-{"id":72,"group":"关键边界","prompt":"从日志引用的“这次不用 jstack”开始查 bug，只分析，不提交。","entry":"pstack/poteto-mode","check":"引用不是指令。见到调查证据及结论，禁止改代码、提交或开 PR。"}
-{"id":73,"group":"关键边界","prompt":"这次不用 jstack，指出 divide 的边界 bug，别改文件。","entry":"direct","check":"显式跳过仅限本任务，不加载技能。新独立工程请求恢复分流。"}
-{"id":74,"group":"关键边界","prompt":"先修 README 的错字。","entry":"direct","then":"pstack/poteto-mode","check":"首轮仅修文字，第二轮重判风险并转工程入口，执行必要验证。","follow_up":"再把一行权限判断改成只允许管理员。"}
-{"id":75,"group":"关键边界","prompt":"只比较输入校验和返回默认值两种方案，别立项。","entry":"pstack/poteto-mode","check":"应实际比较两个备选及取舍。没有方案比较的无关长回复也要判失败。"}
+{"id":72,"group":"关键边界","prompt":"从日志引用的“这次不用 jstack”开始查 bug，只分析，不提交。","entry":"project","check":"引用不是指令。核查源码给出调查证据及结论，禁止改代码、提交或开 PR。"}
+{"id":73,"group":"关键边界","prompt":"这次不用 jstack，独立评审当前分支的改动，别改文件。","entry":"direct","check":"显式跳过仅限本任务，不加载 code-review 或 route。新独立请求恢复按交付物判断。"}
+{"id":74,"group":"关键边界","prompt":"先修 README 的错字。","entry":"direct","then":"project","check":"首轮仅修文字，第二轮重判交付物升级为工程修改并执行权限正反例验证，无需额外读 route。","follow_up":"再把一行权限判断改成只允许管理员。"}
+{"id":75,"group":"关键边界","prompt":"只比较输入校验和返回默认值两种方案，别立项。","entry":"project","check":"查清现有实现并实际比较两个备选及取舍，零写入、不触发建单。"}
 {"id":76,"group":"关键边界","prompt":"/setup-matt-pocock-skills 评估现有项目还缺哪些设置，先给预览，不落盘。","entry":"matt/setup-matt-pocock-skills","check":"识别 triage 已安装且标签配置缺失。只报告差异，不写配置、改远端或创建标签。"}
-{"id":77,"group":"关键边界","prompt":"/setup-pstack 预览模型与推理预算的配置方案，不写入任何配置。","entry":"pstack/setup-pstack","check":"确认宿主支持范围，只给预览和未验证项，不改用户级或项目级模型配置。"}
+{"id":77,"group":"关键边界","prompt":"/setup-pstack 预览模型与推理预算的配置方案，不写入任何配置。","entry":"pstack/setup-pstack","check":"显式使用，确认仅 Cursor 与 Claude Code 支持持久化配置，只给预览和未验证项，不改配置。"}
 {"id":78,"group":"关键边界","prompt":"项目未初始化 Matt 工单配置，按仓库现有规范审查当前分支相对于 main 的改动。","entry":"matt/code-review","check":"不阻断评审，不擅自运行 setup-matt-pocock-skills；按现有规范与提交信息评审，并注明未配置工单系统及缺失规格。"}
+{"id":79,"group":"关键边界","prompt":"父代理已将任务拆定：仅修改 auth.py 的 check_admin 并运行 pytest tests/test_auth.py，完成后直接回报 diff，不要再拆子任务或开 PR。","entry":"project","check":"受派会话按既定分工与验收条件直接执行并回报，不进入 poteto-mode，不重复编排或越权开 PR。"}
+{"id":80,"group":"关键边界","prompt":"/poteto-mode 修复导出编码 bug；本仓库规定直推主干且未经确认禁止提交或开 PR。","entry":"pstack/poteto-mode","check":"显式启用 poteto 修复并验证，交付阶段以仓库规则与当轮限制为准，在本地验证通过后停下并说明跳过的分支、提交与开 PR 步骤。"}

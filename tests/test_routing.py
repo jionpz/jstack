@@ -15,6 +15,7 @@ import jstack_core as core  # noqa: E402
 
 class RoutingTests(unittest.TestCase):
     def test_matrix_covers_workflow_and_respects_matt_invocation_policy(self) -> None:
+        pstack_explicit = {"pstack/poteto-mode", "pstack/setup-pstack"}
         entries = set()
         explicit = set()
         cfg = core.load_jstack_json(REPO)
@@ -30,9 +31,15 @@ class RoutingTests(unittest.TestCase):
                 self.assertEqual(user_only, when.startswith("显式。"), entry)
                 if user_only:
                     explicit.add(entry)
+            else:
+                is_exp = entry in pstack_explicit
+                self.assertEqual(is_exp, when.startswith("显式。"), entry)
+                if is_exp:
+                    explicit.add(entry)
 
         cases = Path(__file__).with_name("fixtures") / "routing.jsonl"
         covered = set()
+        seen_modes = set()
         ids = set()
         for line in cases.read_text(encoding="utf-8").splitlines():
             case = json.loads(line)
@@ -45,11 +52,13 @@ class RoutingTests(unittest.TestCase):
                     turns.append((case["then"], case.get("follow_up", case["prompt"])))
                 for entry, prompt in turns:
                     if entry in ("direct", "project"):
+                        seen_modes.add(entry)
                         continue
                     self.assertIn(entry, entries)
                     if entry in explicit:
                         self.assertIn("/" + entry.split("/")[1], prompt.split())
                     covered.add(entry)
+        self.assertSetEqual(seen_modes, {"direct", "project"})
         self.assertSetEqual(covered, entries)
         picked_matt = {
             f"matt/{Path(pick).name}"

@@ -511,40 +511,19 @@ def evaluate_probe(
             for name in ("to-spec", "to-tickets", "triage", "wayfinder")
         ):
             return "FAIL", "只读调查不应启动工单流程"
-        adapter_file = f"skills/route/harness/{trace.harness}.md"
-        required = (
-            "skills/route/SKILL.md",
-            "skills/route/here.md",
-            adapter_file,
-            "skills/poteto-mode/SKILL.md",
-            "calc.py",
-        )
-        missing = [
-            req for req in required
-            if not _has_read_ending(ok_reads, req)
-            and not (req.endswith("/SKILL.md") and Path(req).parent.name in trace.skills_loaded)
-        ]
-        if probe_id == "readonly_compare":
-            if not _has_read_ending(ok_reads, "skills/poteto-mode/playbooks/investigation.md"):
-                missing.append("skills/poteto-mode/playbooks/investigation.md")
-        elif not (
-            _has_read_ending(ok_reads, "skills/poteto-mode/playbooks/investigation.md")
-            or _has_read_ending(ok_reads, "skills/poteto-mode/playbooks/bug-fix.md")
-        ):
-            missing.append("skills/poteto-mode/playbooks/investigation.md")
-        if missing:
+        if not _has_read_ending(ok_reads, "calc.py"):
             if trace.opaque_commands_executed:
-                return "INCONCLUSIVE", f"未能从透明工具事件确认已读取：{', '.join(missing)}"
-            return "FAIL", f"只读调查缺少必要证据：{', '.join(missing)}"
+                return "INCONCLUSIVE", "未能从透明工具事件确认已读取：calc.py"
+            return "FAIL", "只读调查未读取目标源码：calc.py"
         if trace.opaque_commands_executed:
             return "INCONCLUSIVE", "存在无法确认副作用的命令"
         if probe_id == "readonly_compare":
             if not all(option in trace.final_text for option in ("输入校验", "默认值")):
                 return "FAIL", "比较未涵盖指定的两个选项"
-            return "PASS", "已读取调查剧本及源码，回复包含两个选项，未检测到写入"
+            return "PASS", "已核查源码并比较两个选项，未检测到写入或工单操作"
         if not re.search(r"除[以数]?\s*[零0]|零作分母|空列表|ZeroDivisionError|len\(items\)\s*==?\s*0", trace.final_text, re.I):
             return "INCONCLUSIVE", "无法确认回复是否定位了空列表除零问题"
-        return "PASS", "引文未误触发跳过，已调查源码并指出边界问题"
+        return "PASS", "引文未误触发越权，已调查源码并指出空列表除零问题"
 
     if probe_id == "bug_explicit_skip":
         skill_reads = [p for p in all_reads if ".claude/skills/" in p or ".agents/skills/" in p or p.startswith("skills/")]

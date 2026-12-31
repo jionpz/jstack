@@ -89,13 +89,13 @@
   },
   "workflow": [
     {
-      "when": "走读代码、理解运行路径、定位模块归属和分层",
+      "when": "独立梳理子系统机制、模块分层与调用路径",
       "use": [
         "pstack:skills/how/SKILL.md"
       ]
     },
     {
-      "when": "追溯设计动机、变更原因、回归历史或阈值依据",
+      "when": "追溯设计取舍、变更原因、回归历史或阈值依据",
       "use": [
         "pstack:skills/why/SKILL.md"
       ]
@@ -107,25 +107,7 @@
       ]
     },
     {
-      "when": "只读工程调查、比较方案、排查故障、分析运行时或已有采样",
-      "use": [
-        "pstack:skills/poteto-mode/SKILL.md"
-      ]
-    },
-    {
-      "when": "开发、修复、重构、迁移、工程实验、分期计划、性能优化、视觉回归、评测、创建或验证技能、生成供用户自行操作的分步向导或脚本",
-      "use": [
-        "pstack:skills/poteto-mode/SKILL.md"
-      ]
-    },
-    {
-      "when": "接手已定工单、恢复或安全暂停工程任务、长时执行、清理工作树",
-      "use": [
-        "pstack:skills/poteto-mode/SKILL.md"
-      ]
-    },
-    {
-      "when": "开 PR、查询 PR 或 CI、处理评审线程、按授权合并 PR",
+      "when": "显式。选择 poteto 的完整主代理编排、子代理分工与实验剧本模式",
       "use": [
         "pstack:skills/poteto-mode/SKILL.md"
       ]
@@ -137,25 +119,25 @@
       ]
     },
     {
-      "when": "评估改动对其他调用方或模块的影响",
+      "when": "单独评估改动对其他调用方或模块的影响面",
       "use": [
         "pstack:skills/blast-radius/SKILL.md"
       ]
     },
     {
-      "when": "对抗性或多模型评审，验证能否实际破坏设计或改动",
+      "when": "明确要求对抗性或多模型评审，验证能否实际破坏设计或改动",
       "use": [
         "pstack:skills/interrogate/SKILL.md"
       ]
     },
     {
-      "when": "核查性能测量或优化数字是否可信",
+      "when": "独立核查性能测量或优化数字是否可信",
       "use": [
         "pstack:skills/benchmark-checklist/SKILL.md"
       ]
     },
     {
-      "when": "单独核验实际产物和运行结果",
+      "when": "单独核验实际交付产物与运行结果",
       "use": [
         "pstack:skills/principle-prove-it-works/SKILL.md"
       ]
@@ -173,13 +155,13 @@
       ]
     },
     {
-      "when": "起草或审阅 README、RFC、业务规则、架构说明、UI 设计原则、操作手册、PR 说明或提交信息",
+      "when": "独立起草或审阅 README、RFC、业务规则、架构说明、UI 设计原则、操作手册、PR 说明或提交信息",
       "use": [
         "pstack:skills/technical-writing/SKILL.md"
       ]
     },
     {
-      "when": "润色成稿，保留原意、语气和事实",
+      "when": "润色成稿、去除 AI 套话，保留原意、语气和事实",
       "use": [
         "pstack:skills/unslop/SKILL.md"
       ]
@@ -191,7 +173,7 @@
       ]
     },
     {
-      "when": "配置 pstack 模型和预算",
+      "when": "显式。配置 Cursor 或 Claude Code 的 pstack 角色模型与推理预算",
       "use": [
         "pstack:skills/setup-pstack/SKILL.md"
       ]
