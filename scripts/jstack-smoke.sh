@@ -122,6 +122,12 @@ _smoke_lifecycle() {
 	local here_p
 	here_p=$(jq -r '.here.path' "${log}.doctor")
 	[ "$(wc -l <"${here_p}")" -eq 4 ] || { say "✗ ${label}: here.md 应只含宿主与路径"; return 1; }
+	local route_sk_p
+	route_sk_p="$(dirname "${here_p}")/SKILL.md"
+	if grep -qE '<(pstack|matt)>/' "${route_sk_p}"; then
+		say "✗ ${label}: 已装 route/SKILL.md 仍包含未投影的 <pstack>/<matt> 占位符"
+		return 1
+	fi
 	cp "${here_p}" "${log}.here" || return 1
 	jq --arg h "${harness}" '.harnesses[$h].main = "smoke-model high" | .self_merge = ["org/repo"]' "${cfg_file}" >"${cfg_file}.tmp" && mv "${cfg_file}.tmp" "${cfg_file}" || return 1
 	JSTACK_NO_PULL=1 "${ROOT}/jstack" update >"${log}.update" 2>&1 || {
@@ -376,6 +382,7 @@ smoke_generic() {
 	_smoke_make_clean_repo "${repo}" || return 1
 	(cd "${repo}" && _smoke_lifecycle "Generic" generic "${dir}/gen" --dest "${export_dir}") || return 1
 	grep -q '`<pstack>`：upstream/pstack' "${export_dir}/route/here.md" || { say "✗ Generic: here.md 未使用相对路径"; return 1; }
+	grep -q '\[why\](upstream/pstack/skills/why/SKILL.md)' "${export_dir}/route/SKILL.md" || { say "✗ Generic: route/SKILL.md 未使用相对 Markdown 链接"; return 1; }
 	cp -R "${export_dir}/route" "${moved_dir}/route"
 	"${ROOT}/jstack" doctor --harness generic --dest "${moved_dir}" --json >"${dir}/moved.doctor" 2>&1 || {
 		say "✗ Generic: 搬移目录后 doctor 失败"
@@ -420,6 +427,11 @@ smoke_project() {
 		sed 's/^/  /' "${dir}/doctor.log"
 		return 1
 	}
+	[ ! -e "${clone}/.claude/skills/route/here.md" ] || { say "✗ Project: 不应再生成项目级 here.md"; return 1; }
+	if grep -qE '<(pstack|matt)>/' "${clone}/.claude/skills/route/SKILL.md" || ! grep -q '`\.claude/skills/why/SKILL.md`' "${clone}/.claude/skills/route/SKILL.md"; then
+		say "✗ Project: .claude/skills/route/SKILL.md 未投影为具体仓库相对路径"
+		return 1
+	fi
 
 	local expected_skills_file="${dir}/expected-skills.json"
 	python3 - "${ROOT}" "${clone}" "${expected_skills_file}" <<'PY' || { say "✗ Project: 技能集合校验失败"; return 1; }

@@ -22,7 +22,9 @@ from jstack_core import (
     build_dist,
     is_dist_fresh_and_intact,
     load_jstack_json,
+    project_installed_route_skill_md,
     sync_route_workflow_table,
+    workflow_entries,
 )
 
 ROOT = Path(os.environ["JSTACK_ROOT"]).resolve() if os.environ.get("JSTACK_ROOT") else Path(__file__).resolve().parent.parent
@@ -65,43 +67,6 @@ CLAUDE_PROJECT_LAYOUT_NOTE = (
     "使用裸名 `poteto-agent` / `comment-sicko` 并按对照表映射 `model` 与 `effort`（`auto` 或 `inherit-parent` 改派 `general-purpose`）。"
 )
 CLAUDE_RULE_BYTES = (PROJECT_RULE + "\n\n" + CLAUDE_PROJECT_LAYOUT_NOTE + "\n").encode("utf-8")
-
-
-def render_project_here_md(harnesses: tuple[str, ...] = PROJECT_HARNESSES) -> bytes:
-    h_set = set(harnesses)
-    desc_parts: list[str] = []
-    direct_labels = [
-        label
-        for key, label in (
-            ("claude-code", "Claude Code"),
-            ("omp", "OMP"),
-            ("opencode", "OpenCode"),
-            ("cursor", "Cursor"),
-        )
-        if key in h_set
-    ]
-    if direct_labels:
-        loc_note = "本目录与 .agents/skills/" if any(h in AGENTS_MD_HARNESSES for h in harnesses) else "本目录"
-        desc_parts.append(f"{'、'.join(direct_labels)} 直接读取{loc_note}")
-    if "pi" in h_set:
-        desc_parts.append("Pi 经 .agents/skills/ 与 .pi/settings.json 读取")
-    if "codex" in h_set:
-        desc_parts.append("Codex 经 .agents/skills/ 与 AGENTS.md 读取（代理定义位于 ../../docs/agents/）")
-
-    adapter_order = [h for h in ("claude-code", "omp", "pi", "opencode", "cursor", "codex") if h in h_set]
-    if any(h in AGENTS_MD_HARNESSES for h in harnesses):
-        adapter_order.append("agents")
-    adapters_str = "、".join(f"harness/{h}.md" for h in adapter_order)
-    lines = [
-        f"- 宿主：项目级安装（{'，'.join(desc_parts)}），按当前宿主选对照表",
-        f"- 对照表：{adapters_str}",
-        "- `<pstack>`：../..",
-        "- `<matt>`：matt 技能已平铺，`<matt>/skills/<分类>/<名>/` 对应 `../<名>/`",
-    ]
-    return ("\n".join(lines) + "\n").encode("utf-8")
-
-
-HERE_MD = render_project_here_md(PROJECT_HARNESSES)
 
 HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
 
@@ -881,10 +846,18 @@ def build_project_layout(harnesses: tuple[str, ...] = PROJECT_HARNESSES) -> Proj
     files: dict[str, tuple[bytes, bool]] = {}
     skills_base, skill_count = _collect_skills_tree()
     h_set = set(harnesses)
+    try:
+        wf_entries = workflow_entries(load_jstack_json(ROOT))
+        raw_route_md, route_exec = skills_base["route/SKILL.md"]
+        skills_base["route/SKILL.md"] = (
+            project_installed_route_skill_md(raw_route_md.decode("utf-8"), wf_entries, mode="project"),
+            route_exec,
+        )
+    except (KeyError, UnicodeDecodeError, CoreError) as exc:
+        raise ProjectError(f"生成项目级 route/SKILL.md 路径投影失败：{exc}") from exc
 
     for rel, entry in skills_base.items():
         files[f".claude/skills/{rel}"] = entry
-    files[".claude/skills/route/here.md"] = (render_project_here_md(harnesses), False)
 
     for rel, data, is_exec in _walk_files(ROOT / "dist/claude-code/pstack/docs"):
         files[f".claude/docs/{rel}"] = (data, is_exec)

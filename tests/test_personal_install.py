@@ -410,12 +410,20 @@ class PersonalInstallV6Tests(unittest.TestCase):
         # Agents layout checks: skills symlinked flat under ~/.agents/skills/<name>, backing store in ~/.agents/jstack/.
         ag_home = Path(self.env["AGENTS_HOME"])
         self.assertTrue((ag_home / "jstack/route/here.md").is_file())
+        ag_route_txt = (ag_home / "jstack/route/SKILL.md").read_text(encoding="utf-8")
+        self.assertNotIn("<pstack>", ag_route_txt)
+        self.assertNotIn("<matt>", ag_route_txt)
+        self.assertIn(f"`{(ag_home / 'jstack/pstack/skills/why/SKILL.md').resolve(strict=False).as_posix()}`", ag_route_txt)
+        self.assertIn(f"`{(ag_home / 'jstack/matt/skills/engineering/code-review/SKILL.md').resolve(strict=False).as_posix()}`", ag_route_txt)
         ag_poteto_fm = (ag_home / "jstack/pstack/agents/poteto-agent.md").read_text(encoding="utf-8").split("---", 2)[1]
         self.assertNotIn("\nmodel:", "\n" + ag_poteto_fm)
         self.assertNotIn("\nis_background:", "\n" + ag_poteto_fm)
         self.assertNotIn("\nbackground:", "\n" + ag_poteto_fm)
         cur_poteto_fm = (self.iso.home / ".cursor/plugins/local/pstack/agents/poteto-agent.md").read_text(encoding="utf-8").split("---", 2)[1]
         self.assertIn("model: claude-opus-5-5-xhigh-fast", cur_poteto_fm)
+        cur_route_txt = (self.iso.home / ".cursor/plugins/local/jstack/skills/route/SKILL.md").read_text(encoding="utf-8")
+        self.assertNotIn("<pstack>", cur_route_txt)
+        self.assertIn(f"`{(self.iso.home / '.cursor/plugins/local/pstack/skills/why/SKILL.md').resolve(strict=False).as_posix()}`", cur_route_txt)
         self.assertTrue((ag_home / "skills/route").is_symlink())
         self.assertTrue((ag_home / "skills/poteto-mode").is_symlink())
         self.assertTrue((ag_home / "skills/grilling").is_symlink())
@@ -427,13 +435,21 @@ class PersonalInstallV6Tests(unittest.TestCase):
         actual_links = {p.name for p in (ag_home / "skills").iterdir() if p.is_symlink() and (p / "SKILL.md").is_file()}
         self.assertEqual(actual_links, expected_links)
 
-        # Generic self-contained portability: copy <dest>/route to a brand-new folder and run doctor there.
-        relocated = self.iso.base / "moved-generic"
+        # Generic self-contained portability: copy <dest>/route to a brand-new folder (even with spaces & '#') and verify relative Markdown links + doctor.
+        relocated = self.iso.base / "moved #generic dir"
         relocated.mkdir()
         shutil.copytree(export_dir / "route", relocated / "route")
         gen_here = (relocated / "route/here.md").read_text(encoding="utf-8")
         self.assertIn("- `<pstack>`：upstream/pstack\n", gen_here)
         self.assertIn("- `<matt>`：upstream/matt\n", gen_here)
+        gen_route_txt = (relocated / "route/SKILL.md").read_text(encoding="utf-8")
+        self.assertNotIn("<pstack>", gen_route_txt)
+        self.assertNotIn("<matt>", gen_route_txt)
+        import re as _re
+        gen_links = _re.findall(r"\[[\w-]+\]\((upstream/(?:pstack|matt)/skills/[^)\s]+/SKILL\.md)\)", gen_route_txt)
+        self.assertEqual(len(gen_links), 29)
+        for rel_lnk in gen_links:
+            self.assertTrue(((relocated / "route") / rel_lnk).is_file(), rel_lnk)
         d_moved = run_cmd([str(JSTACK), "doctor", "--harness", "generic", "--dest", str(relocated), "--json"], env=self.env)
         self.assertEqual(d_moved.returncode, 0, d_moved.stdout + d_moved.stderr)
         self.assertTrue(json.loads(d_moved.stdout)["here"]["ok"])
