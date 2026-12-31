@@ -167,11 +167,17 @@ def split_frontmatter(text: str) -> tuple[list[str], str]:
 
 def transform_agent_markdown(raw_text: str, harness: str) -> str:
     """Only transform frontmatter per harness; body after closing --- stays byte-for-byte identical."""
-    if harness in ("claude-code", "cursor"):
+    if harness == "cursor":
         return raw_text
     fm_lines, body = split_frontmatter(raw_text)
     if not fm_lines:
         return raw_text
+    if harness == "claude-code":
+        kept = [
+            ln for ln in fm_lines
+            if not re.match(r"^(?:model|is_background)\s*:", ln.strip())
+        ]
+        return "---\n" + "".join(kept) + "---\n" + body
     if harness == "opencode":
         # OpenCode 2: keep only `description`, add `mode: subagent`, drop `model`/`name`/`is_background`.
         desc_lines: list[str] = []

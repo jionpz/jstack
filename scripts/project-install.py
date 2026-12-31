@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import stat
 import subprocess
 import sys
@@ -55,8 +56,9 @@ PROJECT_RULE = (
 )
 AGENTS_BLOCK = f"{AGENTS_START}\n{PROJECT_RULE}\n{AGENTS_END}"
 CLAUDE_PROJECT_LAYOUT_NOTE = (
-    "Claude Code 项目布局补充：本项目以裸名安装技能与子代理（无 `pstack:` / `matt:` 前缀）；"
-    "即使直接调用 `/poteto-mode` 等技能，执行前也请一并读取 `.claude/skills/route/harness/claude-code.md`，"
+    "Claude Code 项目布局补充：本项目以裸名安装技能与子代理（无 `pstack:` / `matt:` 前缀），"
+    "`.claude/agents/` 已去除上游 Cursor 专属 `model` 与 `is_background` 字段，未显式传 `model` 时子代理跟随当前会话或用户设置；"
+    "调用 `/poteto-mode` 等需指定角色模型的技能前，请读取 `.claude/skills/route/harness/claude-code.md`，"
     "使用裸名 `poteto-agent` / `comment-sicko` 并按对照表映射 `model` 与 `effort`（`auto` 或 `inherit-parent` 改派 `general-purpose`）。"
 )
 CLAUDE_RULE_BYTES = (PROJECT_RULE + "\n\n" + CLAUDE_PROJECT_LAYOUT_NOTE + "\n").encode("utf-8")
@@ -710,6 +712,86 @@ def _jstack_git_commit() -> str:
     except (OSError, subprocess.SubprocessError):
         pass
     return "unknown"
+
+
+def _inspect_git_ignored_managed_paths(
+    project: Path,
+    rel_paths: set[str],
+) -> tuple[str, list[tuple[str, str, str, str]], str]:
+    """Check whether Git ignores any untracked required managed paths.
+
+    Returns (status, hits, detail) where status is 'ok' | 'not_git' | 'no_git_bin' | 'error'
+    and each hit is (rel_path, source, line, pattern).
+    """
+    if not rel_paths:
+        return "ok", [], ""
+    git_bin = shutil.which("git")
+    if not git_bin:
+        return "no_git_bin", [], "提示：未找到 git 命令，跳过 Git 忽略规则检查（团队冷克隆可复现性未验证）"
+    git_env = {**os.environ, "LC_ALL": "C", "GIT_OPTIONAL_LOCKS": "0"}
+    try:
+        rev = subprocess.run(
+            [git_bin, "-C", str(project), "rev-parse", "--is-inside-work-tree"],
+            env=git_env,
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return "error", [], f"无法执行 git rev-parse：{exc}"
+
+    if rev.returncode != 0 or rev.stdout.strip() != "true":
+        err_low = (rev.stderr or "").lower()
+        dot_git = project / ".git"
+        if "not a git repository" in err_low and not dot_git.exists() and not dot_git.is_symlink():
+            return "not_git", [], "提示：目标目录不是 Git 仓库，未检查 Git 忽略规则（团队冷克隆可复现性未验证）"
+        detail = (rev.stderr or rev.stdout).strip() or f"exit {rev.returncode}"
+        return "error", [], f"无法检查 Git 工作树状态：{detail}"
+
+    payload = b"".join(os.fsencode(rel) + b"\0" for rel in sorted(rel_paths))
+    try:
+        chk = subprocess.run(
+            [git_bin, "-C", str(project), "check-ignore", "--stdin", "-z", "-v"],
+            env=git_env,
+            input=payload,
+            capture_output=True,
+            timeout=20,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return "error", [], f"执行 git check-ignore 失败：{exc}"
+
+    if chk.returncode not in (0, 1):
+        detail = chk.stderr.decode("utf-8", errors="replace").strip() or f"exit {chk.returncode}"
+        return "error", [], f"git check-ignore 检查异常：{detail}"
+
+    tokens = chk.stdout.split(b"\0")
+    if tokens and tokens[-1] == b"":
+        tokens = tokens[:-1]
+    if len(tokens) % 4 != 0:
+        return "error", [], "git check-ignore 输出格式异常"
+
+    hits: list[tuple[str, str, str, str]] = []
+    for i in range(0, len(tokens), 4):
+        src = os.fsdecode(tokens[i])
+        ln = os.fsdecode(tokens[i + 1])
+        pat = os.fsdecode(tokens[i + 2])
+        rel_p = os.fsdecode(tokens[i + 3])
+        if pat.startswith("!"):
+            continue
+        hits.append((rel_p, src, ln, pat))
+    return "ok", hits, ""
+
+
+def _format_git_ignore_hits(hits: list[tuple[str, str, str, str]], *, limit: int = 10) -> list[str]:
+    lines = [
+        f"{rel_p}（命中 {src}:{ln} 的 {pat!r}）" if (src and ln) else f"{rel_p}（命中 {pat!r}）"
+        for rel_p, src, ln, pat in hits[:limit]
+    ]
+    if len(hits) > limit:
+        lines.append(f"……另有 {len(hits) - limit} 个受管路径被忽略（请调整 .gitignore 或排除规则后重试）")
+    return lines
 
 
 def _walk_files(base: Path) -> list[tuple[str, bytes, bool]]:
@@ -1443,7 +1525,18 @@ def cmd_install(
                                 agents_action = "write"
                                 agents_new_bytes = stripped if stripped is not None else b""
 
-        if conflicts or modified:
+        required_git_rels: set[str] = set(expected_files) | set(expected_symlinks) | {LOCK_REL}
+        if layout.needs_agents_md:
+            required_git_rels.add(AGENTS_MD_REL)
+        if layout.needs_pi_settings:
+            required_git_rels.add(PI_SETTINGS_REL)
+        git_st, git_hits, git_msg = _inspect_git_ignored_managed_paths(project, required_git_rels)
+        if git_st == "error":
+            raise ProjectError(git_msg, code=1)
+        if git_st in ("not_git", "no_git_bin") and git_msg:
+            notices.append(git_msg)
+
+        if conflicts or modified or git_hits:
             lines: list[str] = ["项目级安装校验未通过，未修改任何文件："]
             if conflicts:
                 lines.append("冲突（目标已存在且内容不一致或格式无效）：")
@@ -1451,6 +1544,9 @@ def cmd_install(
             if modified:
                 lines.append("已改动（与锁文件记录的摘要不符）：")
                 lines.extend(f"  - {m}" for m in modified)
+            if git_hits:
+                lines.append("被 Git 忽略（将导致提交遗漏、新克隆缺失受管文件或软链）：")
+                lines.extend(f"  - {ig}" for ig in _format_git_ignore_hits(git_hits))
             raise ProjectError("\n".join(lines), code=1)
 
         new_lock_obj: dict[str, Any] = {
@@ -1490,6 +1586,8 @@ def cmd_install(
             and not lock_needs_write
             and not tx_cleanup_only
         ):
+            for n in notices:
+                print(n)
             print(f"无改动（{project} 已是 jstack {jstack_ver}，共 {skill_count} 个技能）")
             return 0
 
@@ -2106,7 +2204,21 @@ def cmd_doctor(project: Path) -> int:
         warnings.append(f"提示：当前项目锁尚未建立 .agents/ 技能软链，可运行 ./jstack update --project {project} 补齐")
     warnings.extend(_warn_personal_overlap(harnesses))
 
-    ok = not missing and not modified
+    ignored: list[str] = []
+    required_git_rels: set[str] = set(lock_files) | set(lock_symlinks) | {LOCK_REL}
+    if any(h in AGENTS_MD_HARNESSES for h in harnesses):
+        required_git_rels.add(AGENTS_MD_REL)
+    if "pi" in h_set:
+        required_git_rels.add(PI_SETTINGS_REL)
+    git_st, git_hits, git_msg = _inspect_git_ignored_managed_paths(project, required_git_rels)
+    if git_st == "error":
+        ignored.append(git_msg)
+    elif git_st in ("not_git", "no_git_bin") and git_msg:
+        warnings.append(git_msg)
+    elif git_hits:
+        ignored.extend(_format_git_ignore_hits(git_hits))
+
+    ok = not missing and not modified and not ignored
     if ok:
         sym_part = f"、软链 {len(lock_symlinks)} 个" if lock_symlinks else ""
         print(f"✓ 项目级安装健康：{project}（jstack {lock_ver}，受管文件 {len(lock_files)} 个{sym_part}）")
@@ -2120,6 +2232,10 @@ def cmd_doctor(project: Path) -> int:
             print("已改动：")
             for m in modified:
                 print(f"  - {m}")
+        if ignored:
+            print("被 Git 忽略（提交将遗漏，新克隆会缺失）：")
+            for ig in ignored:
+                print(f"  - {ig}")
     for w in warnings:
         print(w)
     return 0 if ok else 1

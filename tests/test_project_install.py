@@ -537,9 +537,20 @@ class ProjectInstallTests(unittest.TestCase):
             if "claude-code" in h_set:
                 self.assertIn(".claude/agents/poteto-agent.md", fkeys)
                 self.assertIn(".claude/rules/jstack.md", fkeys)
+                cc_ag_fm, cc_ag_body = layout.files[".claude/agents/poteto-agent.md"][0].decode("utf-8").split("---", 2)[1:]
+                self.assertNotIn("\nmodel:", "\n" + cc_ag_fm)
+                self.assertNotIn("\nis_background:", "\n" + cc_ag_fm)
+                self.assertNotIn("\nbackground:", "\n" + cc_ag_fm)
+                self.assertEqual(cc_ag_body, up_bodies["poteto-agent.md"])
             else:
                 self.assertNotIn(".claude/agents/poteto-agent.md", fkeys)
                 self.assertNotIn(".claude/rules/jstack.md", fkeys)
+
+            if "cursor" in h_set:
+                cur_ag_fm, cur_ag_body = layout.files[".cursor/agents/poteto-agent.md"][0].decode("utf-8").split("---", 2)[1:]
+                self.assertIn("model: claude-opus-5-5-xhigh-fast", cur_ag_fm)
+                self.assertIn("is_background: true", cur_ag_fm)
+                self.assertEqual(cur_ag_body, up_bodies["poteto-agent.md"])
 
             self.assertEqual(layout.needs_pi_settings, "pi" in h_set)
             self.assertEqual(layout.needs_agents_md, any(h != "claude-code" for h in comb))
@@ -930,6 +941,83 @@ class ProjectInstallTests(unittest.TestCase):
         self.assertEqual(doc_v73.returncode, 0)
         self.assertIn("尚未建立 .agents/ 技能软链", doc_v73.stdout)
         self.assertNotIn("检测到个人安装", doc_v73.stdout)
+
+    def test_gitignore_gate_blocks_ignored_managed_paths_and_respects_negations_tracked_and_nongit(self) -> None:
+        # 1. `.agents/*` in .gitignore blocks default/non-claude-code install without writing any files,
+        #    while `--harnesses claude-code` (zero .agents/ symlinks) succeeds cleanly!
+        gi = self.repo / ".gitignore"
+        gi.write_text(".agents/*\n", encoding="utf-8")
+
+        r_blk = self.run_jstack("install", "--project", str(self.repo))
+        self.assertEqual(r_blk.returncode, 1)
+        self.assertIn("被 Git 忽略", r_blk.stderr)
+        self.assertIn(".agents/", r_blk.stderr)
+        self.assertIn(".gitignore", r_blk.stderr)
+        self.assertFalse((self.repo / ".claude").exists())
+        self.assertFalse((self.repo / ".agents").exists())
+        self.assertFalse((self.repo / "AGENTS.md").exists())
+
+        r_cc = self.run_jstack("install", "--project", str(self.repo), "--harnesses", "claude-code")
+        self.assertEqual(r_cc.returncode, 0, r_cc.stderr + r_cc.stdout)
+        self.assertEqual(self.run_jstack("doctor", "--project", str(self.repo)).returncode, 0)
+        self.assertEqual(self.run_jstack("uninstall", "--project", str(self.repo)).returncode, 0)
+
+        # 2. Negative `!` rule (`git check-ignore -v` returns exit 0 with `!pattern`) must NOT false-positive!
+        gi.write_text(".claude/skills/*\n!.claude/skills/*\n", encoding="utf-8")
+        r_neg = self.run_jstack("install", "--project", str(self.repo))
+        self.assertEqual(r_neg.returncode, 0, r_neg.stderr + r_neg.stdout)
+        self.assertEqual(self.run_jstack("doctor", "--project", str(self.repo)).returncode, 0)
+
+        # 3. Adding `.agents/*` AFTER install causes both `doctor --project` and re-run `install`/`update` to fail!
+        gi.write_text(".agents/*\n", encoding="utf-8")
+        r_doc_ig = self.run_jstack("doctor", "--project", str(self.repo))
+        self.assertEqual(r_doc_ig.returncode, 1)
+        self.assertIn("被 Git 忽略", r_doc_ig.stdout)
+        self.assertIn(".agents/", r_doc_ig.stdout)
+
+        r_re_ig = self.run_jstack("update", "--project", str(self.repo))
+        self.assertEqual(r_re_ig.returncode, 1)
+        self.assertIn("被 Git 忽略", r_re_ig.stderr)
+
+        gi.unlink()
+        self.assertEqual(self.run_jstack("doctor", "--project", str(self.repo)).returncode, 0)
+        self.assertEqual(self.run_jstack("uninstall", "--project", str(self.repo)).returncode, 0)
+
+        # 4. Already-tracked root `/AGENTS.md` (`git add -f`) passes even if `/AGENTS.md` is listed in .gitignore,
+        #    while an untracked ignored lock or agent file still blocks.
+        (self.repo / "AGENTS.md").write_text("# Team\n", encoding="utf-8")
+        gi.write_text("/AGENTS.md\n", encoding="utf-8")
+        subprocess.run(["git", "-C", str(self.repo), "add", "-f", "AGENTS.md", ".gitignore"], check=True)
+        subprocess.run(["git", "-C", str(self.repo), "commit", "-qm", "track agents"], check=True)
+        r_trk = self.run_jstack("install", "--project", str(self.repo), "--harnesses", "codex")
+        self.assertEqual(r_trk.returncode, 0, r_trk.stderr + r_trk.stdout)
+        self.assertEqual(self.run_jstack("doctor", "--project", str(self.repo)).returncode, 0)
+        self.assertEqual(self.run_jstack("uninstall", "--project", str(self.repo)).returncode, 0)
+
+        gi.write_text("/AGENTS.md\n.claude/jstack.lock.json\n", encoding="utf-8")
+        r_lock_ig = self.run_jstack("install", "--project", str(self.repo), "--harnesses", "codex")
+        self.assertEqual(r_lock_ig.returncode, 1)
+        self.assertIn(".claude/jstack.lock.json", r_lock_ig.stderr)
+        gi.write_text("/AGENTS.md\n", encoding="utf-8")
+
+        # 5. Global gitignore (`$XDG_CONFIG_HOME/git/ignore`) ignoring `.agents/*` also blocks and names source.
+        global_gi = Path(self.env["XDG_CONFIG_HOME"]) / "git/ignore"
+        global_gi.parent.mkdir(parents=True, exist_ok=True)
+        global_gi.write_text(".agents/*\n", encoding="utf-8")
+        r_glob = self.run_jstack("install", "--project", str(self.repo), "--harnesses", "opencode")
+        self.assertEqual(r_glob.returncode, 1)
+        self.assertIn("git/ignore", r_glob.stderr)
+        global_gi.unlink()
+
+        # 6. Non-Git directory succeeds with reproducibility warning on install and doctor.
+        nongit = self.tmp / "plain-dir"
+        nongit.mkdir()
+        r_ng = self.run_jstack("install", "--project", str(nongit), "--harnesses", "codex")
+        self.assertEqual(r_ng.returncode, 0, r_ng.stderr + r_ng.stdout)
+        self.assertIn("不是 Git 仓库", r_ng.stdout)
+        r_ng_doc = self.run_jstack("doctor", "--project", str(nongit))
+        self.assertEqual(r_ng_doc.returncode, 0, r_ng_doc.stderr + r_ng_doc.stdout)
+        self.assertIn("不是 Git 仓库", r_ng_doc.stdout)
 
 
 if __name__ == "__main__":

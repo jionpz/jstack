@@ -410,6 +410,12 @@ class PersonalInstallV6Tests(unittest.TestCase):
         # Agents layout checks: skills symlinked flat under ~/.agents/skills/<name>, backing store in ~/.agents/jstack/.
         ag_home = Path(self.env["AGENTS_HOME"])
         self.assertTrue((ag_home / "jstack/route/here.md").is_file())
+        ag_poteto_fm = (ag_home / "jstack/pstack/agents/poteto-agent.md").read_text(encoding="utf-8").split("---", 2)[1]
+        self.assertNotIn("\nmodel:", "\n" + ag_poteto_fm)
+        self.assertNotIn("\nis_background:", "\n" + ag_poteto_fm)
+        self.assertNotIn("\nbackground:", "\n" + ag_poteto_fm)
+        cur_poteto_fm = (self.iso.home / ".cursor/plugins/local/pstack/agents/poteto-agent.md").read_text(encoding="utf-8").split("---", 2)[1]
+        self.assertIn("model: claude-opus-5-5-xhigh-fast", cur_poteto_fm)
         self.assertTrue((ag_home / "skills/route").is_symlink())
         self.assertTrue((ag_home / "skills/poteto-mode").is_symlink())
         self.assertTrue((ag_home / "skills/grilling").is_symlink())
