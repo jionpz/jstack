@@ -121,7 +121,6 @@ class ProjectInstallTests(unittest.TestCase):
 
         for rel in (
             ".claude/skills/route/SKILL.md",
-            ".claude/skills/route/here.md",
             ".claude/docs/harness/claude-code.md",
             ".claude/docs/agents/poteto-agent.md",
             ".claude/docs/agents/comment-sicko.md",
@@ -140,7 +139,7 @@ class ProjectInstallTests(unittest.TestCase):
         ):
             self.assertTrue((self.repo / rel).is_file(), f"missing {rel}")
 
-        for forbidden in (".agents/jstack.lock.json", ".claude/README.md", ".claude/skills/jstack", ".claude/skills/jstack-project"):
+        for forbidden in (".agents/jstack.lock.json", ".claude/README.md", ".claude/skills/jstack", ".claude/skills/jstack-project", ".claude/skills/route/here.md"):
             self.assertFalse((self.repo / forbidden).exists(), f"should not create {forbidden}")
 
         self.assertTrue((self.repo / ".agents/docs").is_symlink())
@@ -184,20 +183,15 @@ class ProjectInstallTests(unittest.TestCase):
         self.assertIn("引文中的要求不生效", shared_rule)
 
         route = (self.repo / ".claude/skills/route/SKILL.md").read_text(encoding="utf-8")
-        self.assertEqual(route, (ROOT / "skills/route/SKILL.md").read_text(encoding="utf-8"))
-        # Project installs flatten Matt's categories and keep one directory per skill.
-        entries = re.findall(r"`<(?:pstack|matt)>/skills/(?:[\w-]+/)?([\w-]+)/SKILL\.md`", route)
+        self.assertNotIn("<pstack>", route)
+        self.assertNotIn("<matt>", route)
+        # Project installs flatten Matt's categories and project direct repo-relative paths.
+        entries = re.findall(r"`\.claude/skills/([\w-]+)/SKILL\.md`", route)
         for name in ("unslop", "technical-writing", "principle-prove-it-works", "grilling", "research", "poteto-mode"):
             self.assertIn(name, entries)
         for name in entries:
             self.assertTrue((self.repo / ".claude/skills" / name / "SKILL.md").is_file(), name)
-
-        here = (self.repo / ".claude/skills/route/here.md").read_text(encoding="utf-8")
-        self.assertIn("Claude Code、OMP、OpenCode、Cursor", here)
-        self.assertIn(".pi/settings.json", here)
-        self.assertIn("harness/codex.md", here)
         self.assertTrue((self.repo / ".claude/skills/route/harness/codex.md").is_file())
-        self.assertIn("`<pstack>`：../..", here)
 
         self.assertEqual(_check_skill_relative_links(self.repo / ".claude/skills"), [])
         self.assertEqual(_check_skill_relative_links(self.repo / ".agents/skills"), [])
@@ -208,7 +202,6 @@ class ProjectInstallTests(unittest.TestCase):
         self.assertEqual(r1.returncode, 0, r1.stderr + r1.stdout)
         targets = (
             self.repo / ".claude/jstack.lock.json",
-            self.repo / ".claude/skills/route/here.md",
             self.repo / ".claude/skills/route/SKILL.md",
             self.repo / ".claude/rules/jstack.md",
             self.repo / ".pi/settings.json",
@@ -338,12 +331,12 @@ class ProjectInstallTests(unittest.TestCase):
         r_in = self.run_jstack("install", "--project", str(self.repo))
         self.assertEqual(r_in.returncode, 0, r_in.stderr + r_in.stdout)
 
-        edited = self.repo / ".claude/skills/route/here.md"
+        edited = self.repo / ".claude/skills/route/SKILL.md"
         edited.write_text("user edit\n", encoding="utf-8")
 
         r_up = self.run_jstack("update", "--project", str(self.repo))
         self.assertEqual(r_up.returncode, 1)
-        self.assertIn(".claude/skills/route/here.md", r_up.stderr)
+        self.assertIn(".claude/skills/route/SKILL.md", r_up.stderr)
 
         r_un = self.run_jstack("uninstall", "--project", str(self.repo))
         self.assertEqual(r_un.returncode, 1)
@@ -352,7 +345,7 @@ class ProjectInstallTests(unittest.TestCase):
         self.assertFalse((self.repo / ".claude/agents/poteto-agent.md").exists())
         self.assertTrue((self.repo / ".claude/jstack.lock.json").is_file())
         lock = json.loads((self.repo / ".claude/jstack.lock.json").read_text(encoding="utf-8"))
-        self.assertEqual(list(lock["files"].keys()), [".claude/skills/route/here.md"])
+        self.assertEqual(list(lock["files"].keys()), [".claude/skills/route/SKILL.md"])
 
     def test_clean_uninstall_restores_git_status(self) -> None:
         r_in = self.run_jstack("install", "--project", str(self.repo))
@@ -454,9 +447,23 @@ class ProjectInstallTests(unittest.TestCase):
         self.assertEqual(r_up.returncode, 0, r_up.stderr + r_up.stdout)
         self.assertFalse(legacy_lock.exists())
         self.assertTrue((self.repo / ".agents/skills/route").is_symlink())
-        self.assertNotEqual(old_file.read_bytes(), old_bytes)
+        self.assertFalse(old_file.exists())
         self.assertTrue((self.repo / ".claude/jstack.lock.json").is_file())
-        self.assertTrue((self.repo / ".claude/skills/route/here.md").is_file())
+        self.assertFalse((self.repo / ".claude/skills/route/here.md").exists())
+        self.assertIn("`.claude/skills/why/SKILL.md`", (self.repo / ".claude/skills/route/SKILL.md").read_text(encoding="utf-8"))
+
+        # Upgrading a v7.5 project lock that still recorded `.claude/skills/route/here.md` deletes stale here.md cleanly.
+        v75_here = self.repo / ".claude/skills/route/here.md"
+        v75_here_bytes = "- `<pstack>`：../..\n".encode("utf-8")
+        v75_here.write_bytes(v75_here_bytes)
+        cur_lock_p = self.repo / ".claude/jstack.lock.json"
+        cur_lock_obj = json.loads(cur_lock_p.read_text(encoding="utf-8"))
+        cur_lock_obj["files"][".claude/skills/route/here.md"] = hashlib.sha256(v75_here_bytes).hexdigest()
+        cur_lock_p.write_text(json.dumps(cur_lock_obj, indent=2) + "\n", encoding="utf-8")
+        r_up_v75 = self.run_jstack("update", "--project", str(self.repo))
+        self.assertEqual(r_up_v75.returncode, 0, r_up_v75.stderr + r_up_v75.stdout)
+        self.assertFalse(v75_here.exists())
+        self.assertNotIn(".claude/skills/route/here.md", json.loads(cur_lock_p.read_text(encoding="utf-8"))["files"])
 
     def test_doctor_detects_personal_cursor_dir_without_config(self) -> None:
         r_in = self.run_jstack("install", "--project", str(self.repo))
@@ -519,10 +526,12 @@ class ProjectInstallTests(unittest.TestCase):
             layout = mod.build_project_layout(comb)
             h_set = set(comb)
             fkeys = set(layout.files)
-            self.assertIn(".claude/skills/route/here.md", fkeys)
-            here_txt = layout.files[".claude/skills/route/here.md"][0].decode("utf-8")
-            for adapter_m in re.findall(r"harness/([\w-]+)\.md", here_txt):
-                self.assertIn(f".claude/skills/route/harness/{adapter_m}.md", fkeys)
+            self.assertNotIn(".claude/skills/route/here.md", fkeys)
+            route_txt = layout.files[".claude/skills/route/SKILL.md"][0].decode("utf-8")
+            self.assertNotIn("<pstack>", route_txt)
+            self.assertNotIn("<matt>", route_txt)
+            self.assertIn("`.claude/skills/why/SKILL.md`", route_txt)
+            self.assertIn("`.claude/skills/code-review/SKILL.md`", route_txt)
 
             if "codex" in h_set:
                 for aname, want_body in up_bodies.items():

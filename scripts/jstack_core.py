@@ -131,6 +131,58 @@ def render_workflow_table(entries: list[tuple[str, str, str]]) -> str:
     return "\n".join(rows)
 
 
+def render_projected_workflow_table(
+    entries: list[tuple[str, str, str]],
+    *,
+    mode: str,
+    pstack_ref: str = "",
+    matt_ref: str = "",
+) -> str:
+    rows = ["| 需要什么 | 上游入口 |", "|---|---|"]
+    for task, source, path in entries:
+        skill_name = Path(path).parent.name
+        if mode == "project":
+            cell = f"`.claude/skills/{skill_name}/SKILL.md`"
+        elif mode == "generic":
+            cell = f"[{skill_name}](upstream/{source}/{path})"
+        elif mode == "personal":
+            base = pstack_ref if source == "pstack" else matt_ref
+            joined = Path(base) / path
+            resolved = joined.as_posix() if ("/" in base and "\\" not in base) else str(joined)
+            cell = f"`{resolved}`"
+        else:
+            raise CoreError(f"未知的 route 投影模式：{mode!r}")
+        rows.append(f"| {task} | {cell} |")
+    return "\n".join(rows)
+
+
+def project_installed_route_skill_md(
+    raw_route_text: str,
+    entries: list[tuple[str, str, str]],
+    *,
+    mode: str,
+    pstack_ref: str = "",
+    matt_ref: str = "",
+) -> bytes:
+    if extract_route_workflow_table(raw_route_text) is None:
+        raise CoreError("route/SKILL.md 缺少 workflow 标记块，无法投影具体路径")
+    projected_tbl = render_projected_workflow_table(
+        entries,
+        mode=mode,
+        pstack_ref=pstack_ref,
+        matt_ref=matt_ref,
+    )
+    replacement = f"{WORKFLOW_START}\n{projected_tbl}\n{WORKFLOW_END}"
+    updated = re.sub(
+        re.escape(WORKFLOW_START) + r"\n.*?\n" + re.escape(WORKFLOW_END),
+        lambda _: replacement,
+        raw_route_text,
+        count=1,
+        flags=re.S,
+    )
+    return updated.encode("utf-8")
+
+
 def extract_route_workflow_table(route_text: str) -> str | None:
     pattern = re.compile(re.escape(WORKFLOW_START) + r"\n(.*?)\n" + re.escape(WORKFLOW_END), re.S)
     m = pattern.search(route_text)

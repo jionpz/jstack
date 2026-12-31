@@ -23,8 +23,10 @@ from jstack_core import (
     is_dist_fresh_and_intact,
     load_jstack_json,
     parse_source_picks,
+    project_installed_route_skill_md,
     read_build_stamp,
     sync_route_workflow_table,
+    workflow_entries,
 )
 
 ROOT = Path(os.environ["JSTACK_ROOT"]).resolve() if os.environ.get("JSTACK_ROOT") else Path(__file__).resolve().parent.parent
@@ -275,6 +277,33 @@ def render_here_md(harness: str, pstack_ref: str, matt_ref: str) -> bytes:
     return ("\n".join(lines) + "\n").encode("utf-8")
 
 
+def render_personal_route_overlays(
+    repo_cfg: dict[str, Any],
+    route_skill_src: Path,
+    harness: str,
+    pstack_ref: str,
+    matt_ref: str,
+    *,
+    rel_prefix: str = "skills/route/",
+) -> dict[str, bytes]:
+    here_bytes = render_here_md(harness, pstack_ref, matt_ref)
+    mode = "generic" if harness == "generic" else "personal"
+    try:
+        route_bytes = project_installed_route_skill_md(
+            route_skill_src.read_text(encoding="utf-8"),
+            workflow_entries(repo_cfg),
+            mode=mode,
+            pstack_ref=pstack_ref,
+            matt_ref=matt_ref,
+        )
+    except (OSError, UnicodeDecodeError, CoreError) as exc:
+        raise InstallError(f"渲染 {harness} 已装 route/SKILL.md 失败：{exc}") from exc
+    return {
+        f"{rel_prefix}here.md": here_bytes,
+        f"{rel_prefix}SKILL.md": route_bytes,
+    }
+
+
 def _has_any_skill_md(base_dir: Path) -> bool:
     sroot = base_dir / "skills"
     return base_dir.is_dir() and sroot.is_dir() and any(p.is_file() for p in sroot.rglob("SKILL.md"))
@@ -391,24 +420,30 @@ def verify_dir_matches(
     return diff_trees(scan_tree_files(dir_path, ignore_node_modules=ignore_node_modules, ignore_rel_paths=ignore_rel_paths), expected)
 
 
-def _is_jstack_generated_here_md(path: Path, harness: str) -> bool:
+def _parse_jstack_generated_here_md(path: Path, harness: str) -> tuple[str, str] | None:
     if path.is_symlink() or not path.is_file():
-        return False
+        return None
     try:
         text = path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError):
-        return False
+        return None
     lines = text.splitlines()
     if len(lines) != 4:
-        return False
+        return None
     pstack = lines[2].removeprefix("- `<pstack>`：")
     matt = lines[3].removeprefix("- `<matt>`：")
     if harness == "generic":
         if (pstack, matt) != ("upstream/pstack", "upstream/matt"):
-            return False
+            return None
     elif not (Path(pstack).is_absolute() and Path(matt).is_absolute()):
-        return False
-    return text.encode("utf-8") == render_here_md(harness, pstack, matt)
+        return None
+    if text.encode("utf-8") != render_here_md(harness, pstack, matt):
+        return None
+    return pstack, matt
+
+
+def _is_jstack_generated_here_md(path: Path, harness: str) -> bool:
+    return _parse_jstack_generated_here_md(path, harness) is not None
 
 
 def check_target_ownership(
@@ -439,11 +474,34 @@ def check_target_ownership(
         fb_ign = set(ignore_rel_paths or set())
         if fallback_here is not None:
             h_name, here_rel = fallback_here
-            if receipt is None and _is_jstack_generated_here_md(target / here_rel, h_name):
+            skill_rel = f"{here_rel[: -len('here.md')]}SKILL.md"
+            tgt_sk = target / skill_rel
+            src_sk = fallback_src / skill_rel
+            parsed_here = _parse_jstack_generated_here_md(target / here_rel, h_name)
+            if receipt is None and parsed_here is not None:
                 fb_ign.add(here_rel)
+                if tgt_sk.is_file() and not tgt_sk.is_symlink() and src_sk.is_file():
+                    pstack_ref, matt_ref = parsed_here
+                    try:
+                        proj_sk = project_installed_route_skill_md(
+                            src_sk.read_text(encoding="utf-8"),
+                            workflow_entries(load_jstack_json(ROOT)),
+                            mode=("generic" if h_name == "generic" else "personal"),
+                            pstack_ref=pstack_ref,
+                            matt_ref=matt_ref,
+                        )
+                    except (OSError, UnicodeDecodeError, CoreError):
+                        proj_sk = None
+                    raw_tgt_sk = tgt_sk.read_bytes()
+                    if raw_tgt_sk == src_sk.read_bytes() or (proj_sk is not None and raw_tgt_sk == proj_sk):
+                        fb_ign.add(skill_rel)
+            elif receipt is not None and isinstance(receipt.get("files"), dict):
+                rec_files = receipt["files"]
+                if tgt_sk.is_file() and not tgt_sk.is_symlink() and rec_files.get(skill_rel) == _here_file_entry(tgt_sk.read_bytes()):
+                    fb_ign.add(skill_rel)
         diffs = diff_trees(
             scan_tree_files(target, ignore_node_modules=ignore_node_modules, ignore_rel_paths=fb_ign),
-            scan_tree_files(fallback_src, ignore_node_modules=ignore_node_modules),
+            scan_tree_files(fallback_src, ignore_node_modules=ignore_node_modules, ignore_rel_paths=(fb_ign & {f"{fallback_here[1][: -len('here.md')]}SKILL.md"} if fallback_here else None)),
         )
         if not diffs:
             return True, []
@@ -630,25 +688,30 @@ def cursor_sync(repo_cfg: dict[str, Any]) -> bool:
     _, j_sdir, j_ver, j_target, j_rpath, j_receipt, _ = plans[2]
     pstack_target = pdir / "local/pstack"
     matt_target = pdir / "local/matt"
-    here_bytes = render_here_md(
+    overlays = render_personal_route_overlays(
+        repo_cfg,
+        j_sdir / "skills/route/SKILL.md",
         "cursor",
         str(pstack_target.resolve(strict=False)),
         str(matt_target.resolve(strict=False)),
     )
     expected_j_files = scan_tree_files(j_sdir)
-    expected_j_files["skills/route/here.md"] = _here_file_entry(here_bytes)
+    for rel_k, payload in overlays.items():
+        expected_j_files[rel_k] = _here_file_entry(payload)
 
     if j_target.is_dir() and not diff_trees(scan_tree_files(j_target), expected_j_files):
         if j_receipt is None or j_receipt.get("version") != j_ver or j_receipt.get("files") != expected_j_files or "model_rule_sha256" in j_receipt:
             write_receipt(j_rpath, {"harness": "cursor", "plugin": "jstack", "version": j_ver, "install_path": str(j_target), "files": expected_j_files})
         print(f"✓ Cursor jstack 已是当前版本 {j_ver}（无变化）")
     else:
-        base_only = scan_tree_files(j_sdir)
-        actual_no_here = scan_tree_files(j_target, ignore_rel_paths={"skills/route/here.md"}) if j_target.is_dir() else None
-        if actual_no_here is not None and not diff_trees(actual_no_here, base_only):
-            atomic_write_bytes(j_target / "skills/route/here.md", here_bytes, mode=0o644)
+        ov_keys = set(overlays)
+        base_only = scan_tree_files(j_sdir, ignore_rel_paths=ov_keys)
+        actual_no_ov = scan_tree_files(j_target, ignore_rel_paths=ov_keys) if j_target.is_dir() else None
+        if actual_no_ov is not None and not diff_trees(actual_no_ov, base_only):
+            for rel_k, payload in overlays.items():
+                atomic_write_bytes(j_target / rel_k, payload, mode=0o644)
         else:
-            replace_dir_atomic(j_sdir, j_target, extra_files={"skills/route/here.md": here_bytes})
+            replace_dir_atomic(j_sdir, j_target, extra_files=overlays)
         write_receipt(j_rpath, {"harness": "cursor", "plugin": "jstack", "version": j_ver, "install_path": str(j_target), "files": expected_j_files})
         action = "已更新" if j_receipt is not None else "已安装"
         fresh_any = fresh_any or (j_receipt is None)
@@ -790,27 +853,33 @@ def opencode_sync(repo_cfg: dict[str, Any]) -> bool:
         fresh_any = fresh_any or (m_receipt is None)
         print(f"✓ OpenCode matt {action}至 {matt_target}（{m_ver}）")
 
-    # 3. route -> skills/route + here.md
+    # 3. route -> skills/route + here.md + projected SKILL.md
     r_ver = JSTACK_VERSION
-    here_bytes = render_here_md(
+    overlays = render_personal_route_overlays(
+        repo_cfg,
+        route_sdir / "SKILL.md",
         "opencode",
         str(pstack_target.resolve(strict=False)),
         str(matt_target.resolve(strict=False)),
+        rel_prefix="",
     )
     expected_r_files = scan_tree_files(route_sdir)
-    expected_r_files["here.md"] = _here_file_entry(here_bytes)
+    for rel_k, payload in overlays.items():
+        expected_r_files[rel_k] = _here_file_entry(payload)
 
     if route_target.is_dir() and not diff_trees(scan_tree_files(route_target), expected_r_files):
         if r_receipt is None or r_receipt.get("version") != r_ver or r_receipt.get("files") != expected_r_files:
             write_receipt(receipts_dir / "jstack.json", {"harness": "opencode", "plugin": "jstack", "version": r_ver, "install_path": str(route_target), "files": expected_r_files})
         print(f"✓ OpenCode jstack 已是当前版本 {r_ver}（无变化）")
     else:
-        base_only = scan_tree_files(route_sdir)
-        actual_no_here = scan_tree_files(route_target, ignore_rel_paths={"here.md"}) if route_target.is_dir() else None
-        if actual_no_here is not None and not diff_trees(actual_no_here, base_only):
-            atomic_write_bytes(route_target / "here.md", here_bytes, mode=0o644)
+        ov_keys = set(overlays)
+        base_only = scan_tree_files(route_sdir, ignore_rel_paths=ov_keys)
+        actual_no_ov = scan_tree_files(route_target, ignore_rel_paths=ov_keys) if route_target.is_dir() else None
+        if actual_no_ov is not None and not diff_trees(actual_no_ov, base_only):
+            for rel_k, payload in overlays.items():
+                atomic_write_bytes(route_target / rel_k, payload, mode=0o644)
         else:
-            replace_dir_atomic(route_sdir, route_target, extra_files={"here.md": here_bytes})
+            replace_dir_atomic(route_sdir, route_target, extra_files=overlays)
         write_receipt(receipts_dir / "jstack.json", {"harness": "opencode", "plugin": "jstack", "version": r_ver, "install_path": str(route_target), "files": expected_r_files})
         action = "已更新" if r_receipt is not None else "已安装"
         fresh_any = fresh_any or (r_receipt is None)
@@ -1074,10 +1143,13 @@ def agents_sync(repo_cfg: dict[str, Any]) -> bool:
 
     existing_jstack_links = _scan_existing_jstack_skill_links(skills_dir)
     fresh_any = False
-    here_bytes = render_here_md(
+    ag_overlays = render_personal_route_overlays(
+        repo_cfg,
+        route_sdir / "SKILL.md",
         "agents",
         str(pstack_target.resolve(strict=False)),
         str(matt_target.resolve(strict=False)),
+        rel_prefix="",
     )
 
     for p, sdir, target, rec, ign_nm in (
@@ -1088,7 +1160,8 @@ def agents_sync(repo_cfg: dict[str, Any]) -> bool:
         ver = JSTACK_VERSION if p == "jstack" else plugin_version(repo_cfg, p)
         expected_files = scan_tree_files(sdir, ignore_node_modules=ign_nm)
         if p == "jstack":
-            expected_files["here.md"] = _here_file_entry(here_bytes)
+            for rel_k, payload in ag_overlays.items():
+                expected_files[rel_k] = _here_file_entry(payload)
         want_links = desired_links[p]
         recorded_links = dict((rec or {}).get("skill_links") or {})
         stale_links = sorted((set(recorded_links.keys()) | set(existing_jstack_links[p].keys())) - set(want_links.keys()))
@@ -1118,12 +1191,14 @@ def agents_sync(repo_cfg: dict[str, Any]) -> bool:
 
         if not tree_ok:
             if p == "jstack":
-                base_only = scan_tree_files(sdir)
-                actual_no_here = scan_tree_files(target, ignore_rel_paths={"here.md"}) if target.is_dir() else None
-                if actual_no_here is not None and not diff_trees(actual_no_here, base_only):
-                    atomic_write_bytes(target / "here.md", here_bytes, mode=0o644)
+                ov_keys = set(ag_overlays)
+                base_only = scan_tree_files(sdir, ignore_rel_paths=ov_keys)
+                actual_no_ov = scan_tree_files(target, ignore_rel_paths=ov_keys) if target.is_dir() else None
+                if actual_no_ov is not None and not diff_trees(actual_no_ov, base_only):
+                    for rel_k, payload in ag_overlays.items():
+                        atomic_write_bytes(target / rel_k, payload, mode=0o644)
                 else:
-                    replace_dir_atomic(sdir, target, extra_files={"here.md": here_bytes})
+                    replace_dir_atomic(sdir, target, extra_files=ag_overlays)
             else:
                 replace_dir_atomic(sdir, target)
 
@@ -1307,9 +1382,17 @@ def generic_sync(
         raise InstallError("；".join(errs_m))
 
     fresh_any = False
-    here_bytes = render_here_md("generic", "upstream/pstack", "upstream/matt")
+    gen_overlays = render_personal_route_overlays(
+        repo_cfg,
+        route_sdir / "SKILL.md",
+        "generic",
+        "upstream/pstack",
+        "upstream/matt",
+        rel_prefix="",
+    )
     expected_r_files = scan_tree_files(route_sdir)
-    expected_r_files["here.md"] = _here_file_entry(here_bytes)
+    for rel_k, payload in gen_overlays.items():
+        expected_r_files[rel_k] = _here_file_entry(payload)
 
     # Sync route base files first without disturbing route/upstream if already present
     r_ver = JSTACK_VERSION
@@ -1333,7 +1416,8 @@ def generic_sync(
                 copy_tree(item, dst_item)
             else:
                 shutil.copy2(item, dst_item)
-        atomic_write_bytes(route_target / "here.md", here_bytes, mode=0o644)
+        for rel_k, payload in gen_overlays.items():
+            atomic_write_bytes(route_target / rel_k, payload, mode=0o644)
         write_receipt(receipts_dir / "jstack.json", {"harness": "generic", "plugin": "jstack", "version": r_ver, "install_path": str(route_target), "files": expected_r_files})
         action = "已更新" if r_receipt is not None else "已安装"
         fresh_any = fresh_any or (r_receipt is None)
@@ -1566,13 +1650,16 @@ def pi_sync(repo_cfg: dict[str, Any]) -> bool:
             _, j_sdir, j_ver, j_pkg_dir, j_rpath, j_receipt = plans[2]
             pstack_pkg = agent_dir / "jstack/pstack"
             matt_pkg = agent_dir / "jstack/matt"
-            here_bytes = render_here_md(
+            pi_overlays = render_personal_route_overlays(
+                repo_cfg,
+                j_sdir / "skills/route/SKILL.md",
                 "pi",
                 str(pstack_pkg.resolve(strict=False)),
                 str(matt_pkg.resolve(strict=False)),
             )
             expected_j_files = scan_tree_files(j_sdir)
-            expected_j_files["skills/route/here.md"] = _here_file_entry(here_bytes)
+            for rel_k, payload in pi_overlays.items():
+                expected_j_files[rel_k] = _here_file_entry(payload)
             j_registered = pi_settings_has_pkg(agent_dir, j_pkg_dir)
             j_tree_ok = j_pkg_dir.is_dir() and not diff_trees(scan_tree_files(j_pkg_dir), expected_j_files)
 
@@ -1580,12 +1667,14 @@ def pi_sync(repo_cfg: dict[str, Any]) -> bool:
                 print(f"✓ Pi jstack 已是当前版本 {j_ver}（无变化）")
             else:
                 orig_mode = stat.S_IMODE(settings_path.stat().st_mode) if settings_path.is_file() and not settings_path.is_symlink() else None
-                base_only = scan_tree_files(j_sdir)
-                actual_no_here = scan_tree_files(j_pkg_dir, ignore_rel_paths={"skills/route/here.md"}) if j_pkg_dir.is_dir() else None
-                if actual_no_here is not None and not diff_trees(actual_no_here, base_only):
-                    atomic_write_bytes(j_pkg_dir / "skills/route/here.md", here_bytes, mode=0o644)
+                ov_keys = set(pi_overlays)
+                base_only = scan_tree_files(j_sdir, ignore_rel_paths=ov_keys)
+                actual_no_ov = scan_tree_files(j_pkg_dir, ignore_rel_paths=ov_keys) if j_pkg_dir.is_dir() else None
+                if actual_no_ov is not None and not diff_trees(actual_no_ov, base_only):
+                    for rel_k, payload in pi_overlays.items():
+                        atomic_write_bytes(j_pkg_dir / rel_k, payload, mode=0o644)
                 else:
-                    replace_dir_atomic(j_sdir, j_pkg_dir, extra_files={"skills/route/here.md": here_bytes})
+                    replace_dir_atomic(j_sdir, j_pkg_dir, extra_files=pi_overlays)
                 written_pkg_files["jstack"] = expected_j_files
                 write_receipt(j_rpath, {
                     "harness": "pi",
@@ -1842,9 +1931,12 @@ def claude_sync(repo_cfg: dict[str, Any]) -> bool:
 
     def _sync_local_mp_stage() -> None:
         existing_here = (mp_root / "jstack/skills/route/here.md").read_bytes() if (mp_root / "jstack/skills/route/here.md").is_file() else None
+        existing_sk = (mp_root / "jstack/skills/route/SKILL.md").read_bytes() if (existing_here is not None and (mp_root / "jstack/skills/route/SKILL.md").is_file()) else None
         replace_dir_atomic(dist_src, mp_root)
         if existing_here is not None:
             atomic_write_bytes(mp_root / "jstack/skills/route/here.md", existing_here, mode=0o644)
+        if existing_sk is not None:
+            atomic_write_bytes(mp_root / "jstack/skills/route/SKILL.md", existing_sk, mode=0o644)
 
     def _ensure_claude_marketplace() -> None:
         cfg_dir.mkdir(parents=True, exist_ok=True)
@@ -1914,33 +2006,38 @@ def claude_sync(repo_cfg: dict[str, Any]) -> bool:
 
     _, j_pid, j_sdir, j_ver, j_rpath, j_receipt, _ = plans[2]
     j_existing = {e["id"]: e for e in claude_user_entries(cfg_dir, env_extra)}.get(j_pid)
-    here_bytes = render_here_md(
+    cc_overlays = render_personal_route_overlays(
+        repo_cfg,
+        j_sdir / "skills/route/SKILL.md",
         "claude-code",
         str(installed_paths["pstack"].resolve(strict=False)),
         str(installed_paths["matt"].resolve(strict=False)),
     )
+    ov_keys = set(cc_overlays)
     expected_j_files = scan_tree_files(j_sdir)
-    expected_j_files["skills/route/here.md"] = _here_file_entry(here_bytes)
+    for rel_k, payload in cc_overlays.items():
+        expected_j_files[rel_k] = _here_file_entry(payload)
 
     j_disabled = claude_is_disabled(cfg_dir, j_pid)
     j_ep = Path(j_existing["installPath"]) if (j_existing and j_existing.get("installPath")) else None
     j_cdirs = claude_cache_dirs(cfg_dir, "jstack")
     j_single_ok = bool(j_ep and j_ep.is_dir() and len(j_cdirs) == 1 and j_cdirs[0].resolve(strict=False) == j_ep.resolve(strict=False))
-    mp_here = mp_root / "jstack/skills/route/here.md"
+    mp_ov_ok = all((mp_root / "jstack" / rk).is_file() and (mp_root / "jstack" / rk).read_bytes() == pv for rk, pv in cc_overlays.items())
 
     if (
         j_existing and j_existing.get("version") == j_ver and not j_disabled
         and j_single_ok and not diff_trees(scan_tree_files(j_ep), expected_j_files)
-        and mp_here.is_file() and mp_here.read_bytes() == here_bytes
+        and mp_ov_ok
     ):
         if j_receipt is None or j_receipt.get("version") != j_ver or j_receipt.get("files") != expected_j_files or "model_rule_sha256" in j_receipt:
             write_receipt(j_rpath, {"harness": "claude-code", "plugin": "jstack", "version": j_ver, "install_path": str(j_ep), "files": expected_j_files})
         j_ip = j_ep
         print(f"✓ Claude Code jstack 已是当前版本 {j_ver}（无变化）")
-    elif j_existing and j_existing.get("version") == j_ver and not j_disabled and j_single_ok and not diff_trees(scan_tree_files(j_ep, ignore_rel_paths={"skills/route/here.md"}), scan_tree_files(j_sdir)):
-        atomic_write_bytes(j_ep / "skills/route/here.md", here_bytes, mode=0o644)
-        if (mp_root / "jstack/skills/route").is_dir():
-            atomic_write_bytes(mp_here, here_bytes, mode=0o644)
+    elif j_existing and j_existing.get("version") == j_ver and not j_disabled and j_single_ok and not diff_trees(scan_tree_files(j_ep, ignore_rel_paths=ov_keys), scan_tree_files(j_sdir, ignore_rel_paths=ov_keys)):
+        for rel_k, payload in cc_overlays.items():
+            atomic_write_bytes(j_ep / rel_k, payload, mode=0o644)
+            if (mp_root / "jstack/skills/route").is_dir():
+                atomic_write_bytes(mp_root / "jstack" / rel_k, payload, mode=0o644)
         write_receipt(j_rpath, {"harness": "claude-code", "plugin": "jstack", "version": j_ver, "install_path": str(j_ep), "files": expected_j_files})
         j_ip = j_ep
         print(f"✓ Claude Code jstack 已更新（{j_ver}）")
@@ -1949,7 +2046,8 @@ def claude_sync(repo_cfg: dict[str, Any]) -> bool:
             _ensure_claude_marketplace()
             mp_ready = True
             j_existing = {e["id"]: e for e in claude_user_entries(cfg_dir, env_extra)}.get(j_pid)
-        atomic_write_bytes(mp_here, here_bytes, mode=0o644)
+        for rel_k, payload in cc_overlays.items():
+            atomic_write_bytes(mp_root / "jstack" / rel_k, payload, mode=0o644)
         if j_existing:
             run_cli(["claude", "plugin", "uninstall", j_pid, "--scope", "user"], env_extra=env_extra)
             if j_existing.get("installPath") and Path(j_existing["installPath"]).is_dir() and not Path(j_existing["installPath"]).is_symlink():
@@ -1965,7 +2063,8 @@ def claude_sync(repo_cfg: dict[str, Any]) -> bool:
             actual_v = j_after.get("version") if j_after else "缺失"
             raise InstallError(f"Claude Code {j_pid} 安装后版本为 {actual_v}，预期 {j_ver}")
         j_ip = Path(j_after["installPath"])
-        atomic_write_bytes(j_ip / "skills/route/here.md", here_bytes, mode=0o644)
+        for rel_k, payload in cc_overlays.items():
+            atomic_write_bytes(j_ip / rel_k, payload, mode=0o644)
         files = scan_tree_files(j_ip)
         if diffs := diff_trees(files, expected_j_files):
             raise InstallError(f"Claude Code {j_pid} 安装后内容与当前选集不一致：{'；'.join(diffs[:5])}")
@@ -2139,9 +2238,12 @@ def omp_sync(repo_cfg: dict[str, Any]) -> bool:
 
     def _sync_omp_mp_stage() -> None:
         existing_here = (mp_root / "jstack/skills/route/here.md").read_bytes() if (mp_root / "jstack/skills/route/here.md").is_file() else None
+        existing_sk = (mp_root / "jstack/skills/route/SKILL.md").read_bytes() if (existing_here is not None and (mp_root / "jstack/skills/route/SKILL.md").is_file()) else None
         replace_dir_atomic(dist_src, mp_root)
         if existing_here is not None:
             atomic_write_bytes(mp_root / "jstack/skills/route/here.md", existing_here, mode=0o644)
+        if existing_sk is not None:
+            atomic_write_bytes(mp_root / "jstack/skills/route/SKILL.md", existing_sk, mode=0o644)
 
     def _omp_current_mp_source() -> Path | None:
         mp_list = run_cli(["omp", "plugin", "marketplace", "list"], env_extra=env_extra, check_ok=False)
@@ -2210,29 +2312,33 @@ def omp_sync(repo_cfg: dict[str, Any]) -> bool:
 
     _, j_pid, j_sdir, j_ver, j_rpath, j_receipt, _ = plans[2]
     j_existing = omp_user_entries(env_extra).get(j_pid)
-    here_bytes = render_here_md(
+    omp_overlays = render_personal_route_overlays(
+        repo_cfg,
+        j_sdir / "skills/route/SKILL.md",
         "omp",
         str(installed_paths["pstack"].resolve(strict=False)),
         str(installed_paths["matt"].resolve(strict=False)),
     )
+    ov_keys = set(omp_overlays)
     expected_j_files = scan_tree_files(j_sdir)
-    expected_j_files["skills/route/here.md"] = _here_file_entry(here_bytes)
+    for rel_k, payload in omp_overlays.items():
+        expected_j_files[rel_k] = _here_file_entry(payload)
     j_ep = Path(j_existing["installPath"]) if (j_existing and j_existing.get("installPath")) else None
     j_cdirs = omp_cache_dirs(pdir, "jstack")
     j_single_ok = bool(j_ep and j_ep.is_dir() and len(j_cdirs) == 1 and j_cdirs[0].resolve(strict=False) == j_ep.resolve(strict=False))
     j_disabled = _omp_is_disabled(pdir, "jstack")
     j_link_ok = bool(j_ep and _omp_runtime_link_ok(pdir, "jstack", j_ep))
-    mp_here = mp_root / "jstack/skills/route/here.md"
 
     if j_existing and j_existing.get("version") == j_ver and not j_disabled and j_link_ok and j_single_ok and not diff_trees(scan_tree_files(j_ep), expected_j_files):
         if j_receipt is None or j_receipt.get("version") != j_ver or j_receipt.get("files") != expected_j_files:
             write_receipt(j_rpath, {"harness": "omp", "plugin": "jstack", "version": j_ver, "install_path": str(j_ep), "files": expected_j_files})
         j_ip = j_ep
         print(f"✓ OMP jstack 已是当前版本 {j_ver}（无变化）")
-    elif j_existing and j_existing.get("version") == j_ver and not j_disabled and j_link_ok and j_single_ok and not diff_trees(scan_tree_files(j_ep, ignore_rel_paths={"skills/route/here.md"}), scan_tree_files(j_sdir)):
-        atomic_write_bytes(j_ep / "skills/route/here.md", here_bytes, mode=0o644)
-        if (mp_root / "jstack/skills/route").is_dir():
-            atomic_write_bytes(mp_here, here_bytes, mode=0o644)
+    elif j_existing and j_existing.get("version") == j_ver and not j_disabled and j_link_ok and j_single_ok and not diff_trees(scan_tree_files(j_ep, ignore_rel_paths=ov_keys), scan_tree_files(j_sdir, ignore_rel_paths=ov_keys)):
+        for rel_k, payload in omp_overlays.items():
+            atomic_write_bytes(j_ep / rel_k, payload, mode=0o644)
+            if (mp_root / "jstack/skills/route").is_dir():
+                atomic_write_bytes(mp_root / "jstack" / rel_k, payload, mode=0o644)
         write_receipt(j_rpath, {"harness": "omp", "plugin": "jstack", "version": j_ver, "install_path": str(j_ep), "files": expected_j_files})
         j_ip = j_ep
         print(f"✓ OMP jstack 已更新（{j_ver}）")
@@ -2241,7 +2347,8 @@ def omp_sync(repo_cfg: dict[str, Any]) -> bool:
             _ensure_omp_marketplace()
             mp_ready = True
             j_existing = omp_user_entries(env_extra).get(j_pid)
-        atomic_write_bytes(mp_here, here_bytes, mode=0o644)
+        for rel_k, payload in omp_overlays.items():
+            atomic_write_bytes(mp_root / "jstack" / rel_k, payload, mode=0o644)
         if j_existing:
             run_cli(["omp", "plugin", "uninstall", j_pid, "--scope", "user"], env_extra=env_extra)
         for cd in omp_targets_for_plugin(pdir, "jstack", j_existing):
@@ -2257,7 +2364,8 @@ def omp_sync(repo_cfg: dict[str, Any]) -> bool:
         j_ip = Path(j_after["installPath"])
         if not _omp_runtime_link_ok(pdir, "jstack", j_ip):
             raise InstallError(f"OMP {j_pid} 安装后运行时链接损坏：{pdir / 'node_modules/jstack'}")
-        atomic_write_bytes(j_ip / "skills/route/here.md", here_bytes, mode=0o644)
+        for rel_k, payload in omp_overlays.items():
+            atomic_write_bytes(j_ip / rel_k, payload, mode=0o644)
         files = scan_tree_files(j_ip)
         if diffs := diff_trees(files, expected_j_files):
             raise InstallError(f"OMP {j_pid} 安装后内容与当前选集不一致：{'；'.join(diffs[:5])}")
@@ -2269,9 +2377,13 @@ def omp_sync(repo_cfg: dict[str, Any]) -> bool:
     cur_omp_mp = _omp_current_mp_source()
     if not mp_ready and (cur_omp_mp is None or cur_omp_mp.resolve(strict=False) != mp_root.resolve(strict=False) or not (mp_root / ".claude-plugin/marketplace.json").is_file()):
         _ensure_omp_marketplace()
-        atomic_write_bytes(mp_here, here_bytes, mode=0o644)
-    elif (mp_root / "jstack/skills/route").is_dir() and (not mp_here.is_file() or mp_here.read_bytes() != here_bytes):
-        atomic_write_bytes(mp_here, here_bytes, mode=0o644)
+        for rel_k, payload in omp_overlays.items():
+            atomic_write_bytes(mp_root / "jstack" / rel_k, payload, mode=0o644)
+    elif (mp_root / "jstack/skills/route").is_dir():
+        for rel_k, payload in omp_overlays.items():
+            mp_f = mp_root / "jstack" / rel_k
+            if not mp_f.is_file() or mp_f.read_bytes() != payload:
+                atomic_write_bytes(mp_f, payload, mode=0o644)
 
     verify_here_paths_exist(j_ip / "skills/route", "omp", installed_paths["pstack"], installed_paths["matt"])
     return fresh_any
@@ -2442,9 +2554,12 @@ def _stage_codex_marketplace(codex_home: Path) -> Path:
         except CoreError as exc:
             raise InstallError(str(exc)) from exc
     existing_here = (mp_stage / "jstack/skills/route/here.md").read_bytes() if (mp_stage / "jstack/skills/route/here.md").is_file() else None
+    existing_sk = (mp_stage / "jstack/skills/route/SKILL.md").read_bytes() if (existing_here is not None and (mp_stage / "jstack/skills/route/SKILL.md").is_file()) else None
     replace_dir_atomic(dist_src, mp_stage)
     if existing_here is not None:
         atomic_write_bytes(mp_stage / "jstack/skills/route/here.md", existing_here, mode=0o644)
+    if existing_sk is not None:
+        atomic_write_bytes(mp_stage / "jstack/skills/route/SKILL.md", existing_sk, mode=0o644)
     return mp_stage
 
 
@@ -2581,15 +2696,18 @@ def codex_sync(repo_cfg: dict[str, Any]) -> bool:
     _, j_pid, j_sdir, j_ver, j_rpath, j_receipt, _, _ = plans[2]
     j_existing = codex_installed_entries(codex_home, env_extra).get(j_pid)
     j_cdirs = codex_cache_dirs(codex_home, "jstack")
-    here_bytes = render_here_md(
+    cx_overlays = render_personal_route_overlays(
+        repo_cfg,
+        j_sdir / "skills/route/SKILL.md",
         "codex",
         str(installed_paths["pstack"].resolve(strict=False)),
         str(installed_paths["matt"].resolve(strict=False)),
     )
+    ov_keys = set(cx_overlays)
     expected_j_files = scan_tree_files(j_sdir)
-    expected_j_files["skills/route/here.md"] = _here_file_entry(here_bytes)
+    for rel_k, payload in cx_overlays.items():
+        expected_j_files[rel_k] = _here_file_entry(payload)
     j_active = bool(j_existing and j_existing.get("installed") is not False and j_existing.get("enabled") is not False)
-    mp_here = mp_root / "jstack/skills/route/here.md"
 
     if (
         j_active and len(j_cdirs) == 1 and not j_cdirs[0].is_symlink()
@@ -2603,11 +2721,12 @@ def codex_sync(repo_cfg: dict[str, Any]) -> bool:
     elif (
         j_active and len(j_cdirs) == 1 and not j_cdirs[0].is_symlink()
         and (read_json(j_cdirs[0] / ".claude-plugin/plugin.json") or {}).get("version") == j_ver
-        and not diff_trees(scan_tree_files(j_cdirs[0], ignore_rel_paths={"skills/route/here.md"}), scan_tree_files(j_sdir))
+        and not diff_trees(scan_tree_files(j_cdirs[0], ignore_rel_paths=ov_keys), scan_tree_files(j_sdir, ignore_rel_paths=ov_keys))
     ):
-        atomic_write_bytes(j_cdirs[0] / "skills/route/here.md", here_bytes, mode=0o644)
-        if (mp_root / "jstack/skills/route").is_dir():
-            atomic_write_bytes(mp_here, here_bytes, mode=0o644)
+        for rel_k, payload in cx_overlays.items():
+            atomic_write_bytes(j_cdirs[0] / rel_k, payload, mode=0o644)
+            if (mp_root / "jstack/skills/route").is_dir():
+                atomic_write_bytes(mp_root / "jstack" / rel_k, payload, mode=0o644)
         write_receipt(j_rpath, {"harness": "codex", "plugin": "jstack", "version": j_ver, "install_path": str(j_cdirs[0]), "files": expected_j_files})
         j_ip = j_cdirs[0]
         print(f"✓ Codex jstack 已更新（{j_ver}）")
@@ -2616,7 +2735,8 @@ def codex_sync(repo_cfg: dict[str, Any]) -> bool:
             _ensure_codex_marketplace()
             mp_ready = True
             j_existing = codex_installed_entries(codex_home, env_extra).get(j_pid)
-        atomic_write_bytes(mp_here, here_bytes, mode=0o644)
+        for rel_k, payload in cx_overlays.items():
+            atomic_write_bytes(mp_root / "jstack" / rel_k, payload, mode=0o644)
         if j_existing:
             run_cli(["codex", "plugin", "remove", j_pid, "--json"], env_extra=env_extra, check_ok=True)
         for cd in codex_cache_dirs(codex_home, "jstack"):
@@ -2630,7 +2750,8 @@ def codex_sync(repo_cfg: dict[str, Any]) -> bool:
         if not matched:
             raise InstallError(f"Codex jstack 缓存未发现版本 {j_ver}")
         j_ip = matched[0]
-        atomic_write_bytes(j_ip / "skills/route/here.md", here_bytes, mode=0o644)
+        for rel_k, payload in cx_overlays.items():
+            atomic_write_bytes(j_ip / rel_k, payload, mode=0o644)
         files = scan_tree_files(j_ip)
         if diffs := diff_trees(files, expected_j_files):
             raise InstallError(f"Codex {j_pid} 安装后内容与当前选集不一致：{'；'.join(diffs[:5])}")
@@ -2642,9 +2763,13 @@ def codex_sync(repo_cfg: dict[str, Any]) -> bool:
     cur_codex_mp = _codex_configured_jstack_mp_source(codex_home)
     if not mp_ready and (cur_codex_mp is None or cur_codex_mp.resolve(strict=False) != mp_root.resolve(strict=False) or not (mp_root / ".claude-plugin/marketplace.json").is_file()):
         _ensure_codex_marketplace()
-        atomic_write_bytes(mp_here, here_bytes, mode=0o644)
-    elif (mp_root / "jstack/skills/route").is_dir() and (not mp_here.is_file() or mp_here.read_bytes() != here_bytes):
-        atomic_write_bytes(mp_here, here_bytes, mode=0o644)
+        for rel_k, payload in cx_overlays.items():
+            atomic_write_bytes(mp_root / "jstack" / rel_k, payload, mode=0o644)
+    elif (mp_root / "jstack/skills/route").is_dir():
+        for rel_k, payload in cx_overlays.items():
+            mp_f = mp_root / "jstack" / rel_k
+            if not mp_f.is_file() or mp_f.read_bytes() != payload:
+                atomic_write_bytes(mp_f, payload, mode=0o644)
 
     verify_here_paths_exist(j_ip / "skills/route", "codex", installed_paths["pstack"], installed_paths["matt"])
     return fresh_any
