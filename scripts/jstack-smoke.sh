@@ -156,6 +156,21 @@ smoke_claude_code() {
 	printf '{"model":"sonnet"}\n' >"${CLAUDE_CONFIG_DIR}/settings.json"
 	_smoke_make_clean_repo "${repo}" || return 1
 	(cd "${repo}" && _smoke_lifecycle "Claude Code" claude-code "${dir}/cc") || return 1
+	local cc_pstack_ip
+	cc_pstack_ip=$(jq -r '.here.entries.pstack.path // empty' "${dir}/cc.doctor")
+	if [ -f "${cc_pstack_ip}/agents/poteto-agent.md" ] && grep -qE '^(model|is_background):' "${cc_pstack_ip}/agents/poteto-agent.md"; then
+		say "✗ Claude Code: 已装 poteto-agent.md 仍残留 Cursor model/is_background 字段"
+		return 1
+	fi
+	for cc_plug in pstack matt jstack; do
+		local cc_ip
+		cc_ip=$(jq -r ".plugins.${cc_plug}.sources[0].path // empty" "${dir}/cc.doctor")
+		if [ -n "${cc_ip}" ] && ! claude plugin validate "${cc_ip}" >"${dir}/validate-${cc_plug}.log" 2>&1; then
+			say "✗ Claude Code: 个人插件 ${cc_plug} plugin validate 失败"
+			sed 's/^/  /' "${dir}/validate-${cc_plug}.log"
+			return 1
+		fi
+	done
 	[ ! -e "${CLAUDE_CONFIG_DIR}/rules/pstack-models.md" ] || { say "✗ Claude Code: 不应生成 pstack-models.md"; return 1; }
 	"${ROOT}/jstack" uninstall --harness claude-code >"${dir}/uninstall.log" 2>&1 || { say "✗ Claude Code: 卸载失败"; return 1; }
 	[ ! -e "${CLAUDE_CONFIG_DIR}/plugins/cache/jstack" ] && [ ! -e "${CLAUDE_CONFIG_DIR}/plugins/.jstack-marketplace" ] || { say "✗ Claude Code: 卸载残留缓存或 marketplace"; return 1; }
@@ -599,7 +614,11 @@ PY
 		say "- Project/OpenCode: 未安装 opencode，跳过"
 	fi
 
-	# Claude plugin validate
+	# Claude plugin validate & sanitized agent header check
+	if [ -f "${clone}/.claude/agents/poteto-agent.md" ] && grep -qE '^(model|is_background):' "${clone}/.claude/agents/poteto-agent.md"; then
+		say "✗ Project/Claude: .claude/agents/poteto-agent.md 仍残留 Cursor model/is_background 字段"
+		return 1
+	fi
 	if command -v claude >/dev/null 2>&1; then
 		local h_claude="${dir}/home-claude"
 		mkdir -p "${h_claude}"
