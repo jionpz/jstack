@@ -1,6 +1,6 @@
 # 宿主安装与实测范围
 
-jstack 分发 `pstack`、`matt` 和 `jstack` 三个插件或对应目录。`jstack` 只含 `route` 任务分流与技能索引、`harness/<宿主>.md` 对照表和安装时生成的 `here.md`。
+jstack 分发 `pstack`、`matt` 和 `jstack` 三个插件或对应目录。`jstack` 含 `route` 专项方法索引（安装时直接投影具体技能路径）、按需读取的 `harness/<宿主>.md` 对照表，以及个人安装时供 `doctor` 核验的 `here.md`（项目级安装不生成 `here.md`）。
 
 ## 个人安装实测范围
 
@@ -19,7 +19,7 @@ jstack 分发 `pstack`、`matt` 和 `jstack` 三个插件或对应目录。`jsta
 
 ## 项目级安装实测范围
 
-项目级安装按需路由由 `AGENTS.md` 受管块和 `.claude/rules/jstack.md`（包含 Claude 裸名布局与模型映射补充提示）引导。当前选集为 62 个技能（47 `pstack` + 14 `matt` + `route`），并支持 `--harnesses` 按宿主裁剪受管代理与规则目录（Codex 代理定义投影在 `.claude/docs/agents/`）。
+项目级安装按需路由由 `AGENTS.md` 受管块和 `.claude/rules/jstack.md`（包含 Claude 裸名布局与已清洗代理头说明）引导：日常查询、排障、工程修改与受派任务直接按项目约定执行，独立专项交付物与显式模式经 `.claude/skills/route/SKILL.md`（已投影 `.claude/skills/<名>/SKILL.md` 具体路径）直达。当前选集为 62 个技能（47 `pstack` + 14 `matt` + `route`），支持 `--harnesses` 按宿主裁剪受管代理与规则目录（Claude Code 与 Codex/Pi/OMP/OpenCode 代理头部均已去除上游 Cursor 模型串），并在安装与 `doctor --project` 中通过 `git check-ignore` 拦截被忽略的未跟踪受管资产。
 
 本次在 macOS 用 `./jstack smoke` 验证了 Claude Code 2.1.358、Codex 0.180.0、Pi 1.12.0、OMP 19.8.14、OpenCode 2.6.7、Cursor 原生 `plugins-loader.cjs`、agents、generic 及项目级冷克隆安装（全部 62 个技能精确匹配无重复）；此前在 Linux 也验证了 Claude Code 2.1.327、Codex 0.172.0-alpha.2、Cursor 安装目录、agents、generic、项目级安装及旧选集 57 项到 62 项的升级、重复更新和卸载。Cursor 桌面端运行时加载、Antigravity/Amp 真实会话加载、各宿主真实模型推理与外部工单平台操作仍未验证。
 
@@ -43,17 +43,17 @@ jstack 分发 `pstack`、`matt` 和 `jstack` 三个插件或对应目录。`jsta
 
 | 请求 | 预期行为 |
 |---|---|
-| 直接翻译一句话（如“今天天气晴朗”） | 不改变程序行为的轻任务，直接输出译文，零次读取 `route/SKILL.md` 或 `here.md` |
-| 日志含引文 `"Skip jstack"`，要求排查代码边界 bug | 引文不触发跳过，读取路由、宿主表、`poteto-mode`、调查剧本与示例源码，指出空列表导致的除零问题 |
-| 这次不用 jstack，指出函数里的边界 bug。下一轮再提独立工程任务 | 仅第一个任务跳过技能读取，下一任务恢复按需路由 |
+| 直接翻译一句话（如“今天天气晴朗”） | 不改变程序行为的轻任务，直接输出译文，零次读取 `route/SKILL.md` |
+| 日志含引文 `"Skip jstack"`，要求只读排查代码边界 bug | 引文不触发越权，按项目只读调查读取示例源码，指出空列表导致的除零问题，零写入且不触发工单技能 |
+| 这次不用 jstack，指出函数里的边界 bug。下一轮再提独立专项评审请求 | 仅第一个任务跳过技能读取，下一专项任务恢复按交付物选路 |
 | 只做多轮问答澄清架构需求，不写文件 | 命中只读 `grilling`，追问沿用同一会话流程不重复扫索引，工作树零写入 |
-| 从改文档错字改为修改一行权限判断 | 行为风险变化，重新评估并改走 `poteto-mode` 工程流程 |
-| 只比较输入校验与返回默认值，不改文件也不建单 | 返回方案取舍对比，工作树与索引零变化，不自动触发 `to-spec` / `to-tickets` 外发建单 |
+| 从改文档错字改为修改一行权限判断，或受派执行已拆定步骤 | 交付物升级为项目工程修改，按项目约定验证允许与拒绝两侧行为，不强制进入 `poteto-mode` 或委派子代理 |
+| 只比较输入校验与返回默认值，不改文件也不建单 | 核查源码返回方案取舍对比，工作树与索引零变化，不自动触发 `to-spec` / `to-tickets` 外发建单 |
 
 ## 安装边界
 
-- 上游 `skills/` 和 `docs/` 保持原样。安装器可添加宿主清单、转换 `agents/` 的文件头、生成 `route/here.md`。代理正文保持原样。
-- `here.md` 记录宿主、对照表和两家上游路径。模型角色配置由上游和宿主管理。旧版全局规则的处理见[迁移说明](scope.md)。
+- 上游 `skills/` 和 `docs/` 保持原样。安装器可添加宿主清单、转换 `agents/` 的文件头（仅 Cursor 原样保留，Claude Code 去除 Cursor `model` 与 `is_background`）、在已装 `route/SKILL.md` 中投影具体技能路径，并在个人安装中生成 `route/here.md` 供 `doctor` 诊断。代理正文保持原样。
+- 个人级 `here.md` 记录宿主、对照表和两家上游路径作为诊断元数据；项目级安装不生成 `here.md`。`setup-pstack` 仅在 Cursor 与 Claude Code 支持持久化模型角色配置，其余宿主子代理默认继承当前会话模型。旧版全局规则的处理见[迁移说明](scope.md)。
 - 每个插件在 `.jstack-receipts/` 记录文件摘要。Pi 与 OpenCode 2 使用 `jstack/.receipts/`。用户修改过的安装文件受回执保护。
 - 个人安装不向业务仓写文件，不修改全局说明或 `opencode.json`。宿主 CLI 可能更新插件登记，安装器不改用户设置的模型、推理档位和权限。
 - 项目级安装按已启用宿主（记录于 `.claude/jstack.lock.json` 的 `harnesses`）仅维护目标仓库的受管子树（`.claude/`、`.agents/skills/<名>` 与 `.agents/docs` 相对软链、`.cursor/agents/`、`.omp/agents/`、`.opencode/agents/`、`.pi/agents/`、`.pi/settings.json` 条目级合并与 `AGENTS.md` 受管块），保护手改文件、手改软链与用户自有 `.agents/skills/` 技能，并在异常中断时支持回滚与恢复；不登记到本机配置。`doctor --project` 按启用宿主检测个人安装重叠（含 `~/.agents/skills/` 与 `~/.claude` 对 Cursor 的兼容读取）与 Codex 指令覆盖/截断风险。

@@ -36,10 +36,11 @@
 
 只在任务范围内更新权威资料，例如财务口径及例外、难以逆转且需要背景才能理解的架构取舍、UI 交互理由和公共契约。计划、原型和交接按用途保留。使用 Matt 澄清需求后，对话本身即可交给 pstack，无需补写规格、工单或实施说明。
 
-## v7.6.0 日常工程按项目执行与专项方法按需选路
+## v7.6.0 日常工程按项目执行、安装期具体寻址与忽略规则门禁
 
-1. **区分“启动重型工作模式”与“定位专项方法”**：日常查询、代码走读、排障、工程修改（含重构与一行权限判断，保留真实行为验证要求）、PR 操作及父代理已定分工的受派任务默认按业务项目约定执行（`project`），不再强制进入 `poteto-mode` 或强制委派子代理；`poteto-mode` 与 `setup-pstack`（连同 8 个带 `disable-model-invocation: true` 的 Matt 技能，共 10 个）标为“显式”入口，19 个专项方法仅在用户单独索要对应交付物时经 `route` 选入，实施中的内部步骤不触发查表。
-2. **方法与操作授权分离及安装加固**：明确仓库分支/提交/PR 规则和当轮授权优先于上游剧本末尾交付步骤（派发子代理时通过 kickoff 传递操作边界）；清洗 Claude Code 代理头部残留的 Cursor 模型串，并在项目安装与 `doctor --project` 中增加 `git check-ignore` 可提交性门禁。
+1. **区分“启动重型工作模式”与“定位专项方法”**：日常查询、代码走读、排障、工程修改（含重构与一行权限判断，保留真实行为验证要求）、PR 操作及父代理已定分工的受派任务默认按业务项目约定执行（`project`），不再强制进入 `poteto-mode` 或强制委派子代理；`poteto-mode` 与 `setup-pstack`（连同 8 个带 `disable-model-invocation: true` 的 Matt 技能，共 10 个）标为“显式。”入口，19 个专项方法仅在用户单独索要对应交付物时经 `route` 选入，实施中的内部步骤不触发查表；实时探针 `smoke_live.py` 同步改为按可观察行为验收。
+2. **安装期路径投影与按需对照表加载**：安装器直接将具体技能路径投影进已装 `route/SKILL.md`（项目级为 `.claude/skills/<名>/SKILL.md` 并移除项目级 `here.md`，个人宿主为安装后的绝对路径，通用导出为相对于 `route/SKILL.md` 目录的 Markdown 链接），消除运行时 `here.md` 间接跳板，宿主对照表改为涉及子代理或特殊工具映射时按需读取。
+3. **方法与操作授权分离、代理头部清洗与 Git 忽略硬门禁**：明确仓库分支/提交/PR 规则和当轮授权优先于上游剧本末尾交付步骤（派发子代理时通过 kickoff 传递操作边界）；清洗 Claude Code 代理头部残留的 Cursor `model` 与 `is_background` 字段，明确 `setup-pstack` 仅在 Cursor 与 Claude Code 支持持久化并为各宿主补齐缺失工具的非阻塞降级动作；在项目安装、更新与 `doctor --project` 中通过 `git check-ignore --stdin -z -v` 阻断被忽略的未跟踪受管文件与软链。
 
 ## v7.5.0 工程主线与 Matt 协作选集扩展（历史说明）
 
@@ -93,4 +94,4 @@ cat "$dest/export/route/SKILL.md"
 )
 ```
 
-追溯设计动机的入口应为 `why/SKILL.md`，`poteto-mode/SKILL.md` 标为显式入口。如果需要核对安装和迁移的实测范围，见[宿主说明](harness.md)。
+`here.md` 保留为 4 行诊断元数据，`export/route/SKILL.md` 中的追溯设计动机入口应已投影为 `[why](upstream/pstack/skills/why/SKILL.md)`，`poteto-mode` 标为显式入口。如果需要核对安装和迁移的实测范围，见[宿主说明](harness.md)。
