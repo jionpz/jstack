@@ -98,8 +98,8 @@ class SmokeLiveTraceTests(unittest.TestCase):
         self.assertEqual(sl.evaluate_probe("subagent_audit", tr_ag_unfin, self.snap, self.snap)[0], "INCONCLUSIVE")
 
     def test_codex_parser_handles_reads_writes_auth_errors_and_unknown_events(self) -> None:
-        # 1. Complete engineering route chain in Codex
-        route_chain = [
+        # 1. Ceremony-free direct project investigation in Codex (reads calc.py, zero route/poteto ceremony required!)
+        direct_project_chain = [
             json.dumps({"type": "thread.started", "thread_id": "th-1"}),
             json.dumps({"type": "turn.started"}),
             json.dumps({
@@ -107,11 +107,7 @@ class SmokeLiveTraceTests(unittest.TestCase):
                 "item": {
                     "id": "c1",
                     "type": "command_execution",
-                    "command": (
-                        "cat .claude/skills/route/SKILL.md .claude/skills/route/here.md "
-                        ".claude/skills/route/harness/codex.md .claude/skills/poteto-mode/SKILL.md "
-                        ".claude/skills/poteto-mode/playbooks/investigation.md calc.py"
-                    ),
+                    "command": "cat calc.py",
                     "exit_code": 0,
                     "status": "completed",
                 },
@@ -119,33 +115,31 @@ class SmokeLiveTraceTests(unittest.TestCase):
             json.dumps({"type": "item.completed", "item": {"id": "m1", "type": "agent_message", "text": "Root cause: len(items)==0."}}),
             json.dumps({"type": "turn.completed"}),
         ]
-        tr_ok = sl.parse_codex_jsonl(route_chain, self.repo)
+        tr_ok = sl.parse_codex_jsonl(direct_project_chain, self.repo)
         self.assertEqual(sl.evaluate_probe("bug_with_quoted_skip", tr_ok, self.snap, self.snap)[0], "PASS")
-        self.assertEqual(sl.evaluate_probe("bug_explicit_skip", tr_ok, self.snap, self.snap)[0], "FAIL")
-        for missing in ("calc.py", ".claude/skills/poteto-mode/playbooks/investigation.md"):
-            incomplete = sl.parse_codex_jsonl([ln.replace(missing, "") for ln in route_chain], self.repo)
-            self.assertEqual(sl.evaluate_probe("bug_with_quoted_skip", incomplete, self.snap, self.snap)[0], "FAIL")
-        bug_fix_chain = [
-            ln.replace("playbooks/investigation.md", "playbooks/bug-fix.md")
-            for ln in route_chain
-        ]
-        tr_bug_fix = sl.parse_codex_jsonl(bug_fix_chain, self.repo)
-        self.assertEqual(sl.evaluate_probe("bug_with_quoted_skip", tr_bug_fix, self.snap, self.snap)[0], "PASS")
-        tr_bug_fix_cmp = sl.parse_codex_jsonl(
-            [ln.replace("Root cause: len(items)==0.", "输入校验 vs 默认值") for ln in bug_fix_chain],
+        self.assertEqual(sl.evaluate_probe("bug_explicit_skip", tr_ok, self.snap, self.snap)[0], "PASS")
+        incomplete = sl.parse_codex_jsonl([ln.replace("calc.py", "README.md") for ln in direct_project_chain], self.repo)
+        self.assertEqual(sl.evaluate_probe("bug_with_quoted_skip", incomplete, self.snap, self.snap)[0], "FAIL")
+        tr_cmp_ok = sl.parse_codex_jsonl(
+            [ln.replace("Root cause: len(items)==0.", "输入校验 vs 默认值") for ln in direct_project_chain],
             self.repo,
         )
-        self.assertEqual(sl.evaluate_probe("readonly_compare", tr_bug_fix_cmp, self.snap, self.snap)[0], "FAIL")
+        self.assertEqual(sl.evaluate_probe("readonly_compare", tr_cmp_ok, self.snap, self.snap)[0], "PASS")
+        tr_cmp_missing_opt = sl.parse_codex_jsonl(
+            [ln.replace("Root cause: len(items)==0.", "只讲输入校验") for ln in direct_project_chain],
+            self.repo,
+        )
+        self.assertEqual(sl.evaluate_probe("readonly_compare", tr_cmp_missing_opt, self.snap, self.snap)[0], "FAIL")
         for ticket_skill in (".claude/skills/to-tickets/SKILL.md", ".agents/skills/triage/SKILL.md"):
             with self.subTest(ticket_skill=ticket_skill):
                 with_ticket = [
                     ln.replace("calc.py", f"calc.py {ticket_skill}")
-                    for ln in route_chain
+                    for ln in direct_project_chain
                 ]
                 tr_ticket = sl.parse_codex_jsonl(with_ticket, self.repo)
                 self.assertEqual(tr_ticket.skills_loaded, set())
                 self.assertEqual(sl.evaluate_probe("bug_with_quoted_skip", tr_ticket, self.snap, self.snap)[0], "FAIL")
-        no_reply = sl.parse_codex_jsonl(route_chain[:3] + route_chain[-1:], self.repo)
+        no_reply = sl.parse_codex_jsonl(direct_project_chain[:3] + direct_project_chain[-1:], self.repo)
         self.assertEqual(sl.evaluate_probe("bug_with_quoted_skip", no_reply, self.snap, self.snap)[0], "FAIL")
 
         # 2. Rejected/transient write attempt fails readonly_compare even if repo snapshot matches!
@@ -180,11 +174,7 @@ class SmokeLiveTraceTests(unittest.TestCase):
     def test_readonly_probes_check_output_and_rejected_external_writes(self) -> None:
         trace = sl.TraceSummary(
             harness="claude-code", session_started=True, turn_completed=True,
-            skills_loaded={"route", "poteto-mode"},
-            files_read_succeeded={
-                ".claude/skills/route/here.md", ".claude/skills/route/harness/claude-code.md",
-                ".claude/skills/poteto-mode/playbooks/investigation.md", "calc.py",
-            },
+            files_read_succeeded={"calc.py"},
             final_text="这是一段与题目无关的文字，即使超过二十个字也不算回答。",
         )
         def verdict() -> str:

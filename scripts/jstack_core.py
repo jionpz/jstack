@@ -305,7 +305,7 @@ def _claude_manifest_jstack(version: str) -> dict[str, Any]:
     return {
         "name": "jstack",
         "version": version,
-        "description": "按当前交付物分流工程、讲解、设计、评审与协作任务，组合 pstack 和 matt 精选技能。",
+        "description": "按独立交付物定位历史追溯、设计、评审、核验、领域建模与正式写作方法，组合 pstack 和 matt 精选技能。",
         "author": {"name": "jionpz"},
         "license": "MIT",
         "keywords": ["jstack", "route", "workflow", "pstack", "matt"],
